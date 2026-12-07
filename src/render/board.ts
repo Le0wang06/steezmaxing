@@ -334,7 +334,7 @@ function bindingGeometry(): BufferGeometry {
   hb.rotateZ(Math.PI);
   hb.translate(0, 0.14, -0.125);
   hb.rotateX(0.25);
-  parts.push(colored(hb, PALETTE.goggleFrame));
+  parts.push(colored(hb, '#26292e'));
   // Ankle strap over the instep, toe strap over the toes, mustard ratchets.
   const ankle = strapGeometry(0.088, 0.115, 0.052, 0.012);
   ankle.rotateX(-0.25);

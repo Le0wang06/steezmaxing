@@ -1,9 +1,10 @@
-// Fallback tracks: a ribbon laid on the snow along each line of stamps, a
-// little darker and bluer than the snow, fading with age. It implements the
+// Fallback tracks: a ribbon laid on the snow along each line of stamps that
+// darkens the lit snow under it (multiply blend) a little towards blue,
+// fading with age. It implements the
 // same SnowTrails interface as the terrain's pressed-in grooves, so either can
 // be wired into the game.
 
-import { BufferAttribute, BufferGeometry, Color, DynamicDrawUsage, Mesh, ShaderMaterial } from 'three';
+import { BufferAttribute, BufferGeometry, Color, CustomBlending, DstColorFactor, DynamicDrawUsage, Mesh, ShaderMaterial, ZeroFactor } from 'three';
 import type { SnowTrails, TrailStamp } from './snowTrailsApi.ts';
 
 export const RIBBON = {
@@ -49,12 +50,10 @@ varying float vShade;
 varying float vEdge;
 void main() {
   // Darkest in the middle of the groove, a light lip at each side.
+  // Multiplied onto the snow: 1 leaves it as it is, uColor is the deepest groove.
   float x = abs(vEdge);
-  float groove = 1.0 - smoothstep(0.55, 1.0, x);
-  float lip = smoothstep(0.7, 0.9, x) * (1.0 - smoothstep(0.9, 1.0, x));
-  float a = vShade * (0.55 * groove);
-  gl_FragColor = vec4(mix(uColor, vec3(1.0), lip), a + lip * vShade * 0.25);
-  #include <colorspace_fragment>
+  float groove = (1.0 - smoothstep(0.5, 1.0, x)) * vShade;
+  gl_FragColor = vec4(mix(vec3(1.0), uColor, groove), 1.0);
 }`;
 
 export class RibbonTrails implements SnowTrails {
@@ -91,10 +90,14 @@ export class RibbonTrails implements SnowTrails {
       fragmentShader: FRAG,
       transparent: true,
       depthWrite: false,
+      blending: CustomBlending,
+      // result = src * dst: a multiply.
+      blendSrc: DstColorFactor,
+      blendDst: ZeroFactor,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
-      uniforms: { uColor: { value: new Color('#8ea3c2') } },
+      uniforms: { uColor: { value: new Color(0.8, 0.84, 0.93) } },
     });
     this.mesh = new Mesh(this.geo, this.material);
     this.mesh.frustumCulled = false;

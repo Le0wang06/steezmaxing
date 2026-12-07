@@ -18,20 +18,20 @@ export const SPRAY = {
   /** Particles in the pool. */
   pool: 520,
   /** Particles per second at full carve load and full skid. */
-  carveRate: 160,
-  skidRate: 420,
+  carveRate: 120,
+  skidRate: 240,
   /** Carve load (g) that counts as full. */
   fullCarveG: 1.6,
   /** Spray life (s), size (m), launch speed share of the rider's speed, drag (1/s). */
-  life: 0.9,
-  size: 0.22,
+  life: 0.7,
+  size: 0.13,
   launch: 0.35,
   drag: 2.6,
   gravity: 6,
   /** Landing puff: particles per m/s of impact, cap, and size. */
-  puffPerImpact: 14,
-  puffMax: 140,
-  puffSize: 0.45,
+  puffPerImpact: 10,
+  puffMax: 110,
+  puffSize: 0.3,
 } as const;
 
 const VERT = /* glsl */ `
@@ -184,7 +184,7 @@ export class SnowSpray {
             this.side.x * out + s.vel.x * 0.55,
             this.side.y * out * 0.8 + 0.6 + this.rand() * 1.4,
             this.side.z * out + s.vel.z * 0.55,
-            SPRAY.size * (0.5 + this.rand() + s.skid * 0.6),
+            SPRAY.size * (0.5 + this.rand() + s.skid * 0.4),
             SPRAY.life * (0.6 + this.rand() * 0.6),
           );
         }
@@ -215,8 +215,8 @@ export class SnowSpray {
       this.pos[k + 1] = (this.pos[k + 1] ?? 0) + vy * dt;
       this.pos[k + 2] = (this.pos[k + 2] ?? 0) + vz * dt;
       // Puffs grow as they spread and fade out.
-      this.size[i] = (this.size0[i] ?? 0) * (1 + 1.6 * t);
-      this.alpha[i] = 0.75 * Math.min(1, t * 8) * (1 - t) * (1 - t);
+      this.size[i] = (this.size0[i] ?? 0) * (1 + 1.1 * t);
+      this.alpha[i] = 0.5 * Math.min(1, t * 8) * (1 - t) * (1 - t);
     }
     for (const name of ['position', 'aAlpha', 'aSize']) {
       const a = this.geo.getAttribute(name) as BufferAttribute;
