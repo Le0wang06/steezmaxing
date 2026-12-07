@@ -149,14 +149,52 @@ The game wires the ribbon as its `SnowTrails` until the terrain provides real gr
 | Field of view | widens with speed | 60 degrees + 12 at 100 km/h, eased at 2/s |
 | Roll | with the rider's lean on the ground | 0.08 x lean, max 0.07 rad, eased at 3/s |
 | Shake | trauma (0..1) added on landings (0.07 per m/s of impact) and crashes (0.75); offset and roll are noise x trauma^2; trauma decays | decay 4/s, 0.22 m and 0.035 rad at full trauma, 19 Hz |
+| Framing | the view pitches so the rider's chest sits below the centre of the frame: held at 0.22 of the half height in the air (eased in at 7/s from takeoff, out at 2.5/s after landing), and kept between 0.08 and 0.42 at all times. Pitch = elevation to the chest + atan(share x tan(fov / 2)) | `frameAir`, `frameMin`, `frameMax`, `frameIn`, `frameOut`, `chest` 0.9 m |
 | Hit-stop | the action holds on landings harder than 7 m/s and on crashes; the camera keeps shaking | 70 ms, 110 ms |
 
-## Ski plan
+## Skis
 
-Not built yet. The seams are in place: `type Discipline = 'snowboard' | 'ski'` (`src/game/discipline.ts`), the `steez:discipline` window event and `?discipline=ski` are read, ski track stamps exist and are tested, and `playable()` maps ski to snowboard until `BUILT.ski` is true. What a follow-up needs to do:
+Skiing is a second discipline with its own physics table, character, animator and tracks. `?discipline=ski` or the `steez:discipline` window event picks it; a pick takes effect at the next restart (`Game.restart()`), where the model, the physics table and the track stamps change together.
 
-1. **Physics.** Move the board-specific constants of `PHYS` into a per-discipline table (`PHYS_BY_DISCIPLINE[d]`) and pass the discipline into `stepRider`. Ski values: `sidecutRadius` 15 m, `maxEdge` about 1.0 rad, stance always forward (no switch), no heel/toe asymmetry (edge sign = steer sign), brake = snowplough (both skis edged inward: friction up, edge grip low, no yaw swing), tuck drag about 0.003. Spins and grabs stay; landing requires the skis along the travel line (forward only, or switch scoring as a bonus).
-2. **Character.** Same base body and outfit; swap boots for ski boots (taller, stiffer shell: a `SKI_BOOTS` garment spec with a 0.33 m top and a flat toe/heel welt) and drop the board for two skis (1.7 m, 7 cm waist, 15 m sidecut, tip rise; build in `src/render/skis.ts` like `board.ts`) and two poles (1.25 m tubes with baskets and grips, held by the hand bones).
-3. **Animation.** A ski pose library beside the board one (same `Pose` shape plus per-foot offsets): parallel stance facing downhill, feet hip-width; carving puts both skis on edge with the inside leg folded more than the outside one (two leg IK targets on two ski frames); a pole plant as each turn starts (the inside hand reaches forward and down to a stamp point, then swings back); tuck with the poles under the arms; snowplough with knees in and tails out; air with skis together (a mute grab or a tail cross as a bonus).
-4. **Effects.** Two spray sources (one per ski edge), two track stamps plus `polePlantStamp` dots (already written), smaller landing puff.
-5. **Switch.** Build the model for the discipline in `Game` and rebuild it on `steez:discipline` at the next restart (the listener is already there).
+**Physics** (`SKI_PHYS` in `src/game/physics.ts`, read through `PHYS_BY_DISCIPLINE[rider.discipline]`; same formulas as the board):
+
+| Constant | Ski | Board | Why |
+| --- | --- | --- | --- |
+| sidecutRadius | 15 m | 7.6 m | a 170 cm ski, R = 15 x cos(edge) |
+| maxEdge | 1.05 rad | PHYS | |
+| gripG / flatGrip / edgeGrip | 2.9 / 0.5 / 34 | 2.4 / 0.55 / 30 | two edges hold more before they skid |
+| skidPivot / maxSkidSlip | 0.5 / 0.26 | 0.6 / 0.3 | |
+| dragUpright / dragTuck | 0.0062 / 0.003 | PHYS | a slipperier tuck |
+| brakeYaw / brakeEdge / brakePivot / brakeG | 1.3 / 0.55 / 7.5 / 1.25 | PHYS | hockey stop to either side |
+| ploughMaxSpeed | 9 m/s | 0 (never) | S below it is a snowplough, above it a hockey stop; chosen when S goes down |
+| ploughFriction / ploughDrag / ploughTurn | 0.42 g / 0.25 /s / 1.1 rad/s | 0 | |
+| poleLead / poleGap / poleMinSpeed | 0.12 s / 0.45 s / 3 m/s | none | |
+| poleAhead / poleOut | 0.35 m / 0.45 m | none | where the tip touches |
+
+- **Edges.** Edge sign = steer sign (+ is the right edges, a right turn). Both skis carve the same arc.
+- **Hockey stop.** At speed, S swings the skis across the travel line. The swing goes to the steered side, or else uphill, so the stop also turns the skier out of the fall line.
+- **Snowplough.** Below 9 m/s, S eases `plough` (0..1) in at 8/s. This adds `plough x (0.42 g x n_y + 0.25 x speed)` of deceleration and lets the steer turn the skier slowly.
+- **Pole plant.** It starts when the steer commits to the other side and the edges will really change over. A steering correction towards the edge already in use is not a turn. The tip touches `poleLead` later, at a point ahead and on the inside of the new turn. The `polePlant` event fires then, the game stamps a dot, and the animator pins the tip there.
+- **Grabs.** E or Shift alone grabs a safety. Adding W grabs a tail, and adding S grabs a mute.
+
+**Animation** (`src/character/skiAnimator.ts`, poses in `skiPoses.ts`; the shared machinery is in `animatorCore.ts`):
+
+- **Skis.** Each ski is rigid on its foot bone: the boot toe points along the ski, the sole sits `stack` 4.3 cm above the base and `mount` 4 cm behind centre, and the leg IK reaches it.
+- **Stance.** Skis sit 0.22 m apart. The inside ski leads by up to 4 cm in a carve. On a traverse the uphill edges hold.
+- **Roll cap.** Each ski's roll against the body is capped by knee bend, using the same `gearTiltMax` as the board.
+- **Body.** It banks from the turn actually made (`leanShare` 0.72, `leanMax` 0.55 rad). The chest turns up to 0.7 of the way to the fall line and the hips 0.3, so the skier angulates.
+- **Pole plant.** The inside hand swings the tip to the physics' touch point and holds it there for 0.3 s, or until it trails 0.6 m behind, then returns it to carry over 0.22 s.
+- **Grabs.** The grabbing hand lets go of its pole and reaches a point on the ski.
+- **Poses.** neutral, carveLeft, carveRight, tuck (poles under the arms), plough (tips in, inside edges down, knees in), hockeyLeft, hockeyRight, charge, pop, air (skis together), safety, mute, tail, landing, wipeout, getup.
+
+**Tracks and spray.** Each ski leaves its own stamp, 0.08 m wide, with the two 0.22 m apart. A snowplough spreads them 0.08 m further, widens each to 0.3 m and makes them 40% shallower. Pole plants leave dots. Spray comes off whichever ski is cutting.
+
+**Autopilot.** The same deterministic plan rides both disciplines. On skis it links carves both ways with a pole plant at each turn, pops an air with a safety grab, lands clean, links two more turns, and spins a 360 with a mute grab.
+
+**Tests** (`tests/unit/ski.test.ts`):
+
+- On a flat plane the travel line's radius matches 15 x cos(edge) within 2%, in both directions, at four edge angles.
+- On a 12 degree slope a snowplough from 6 m/s ends below 6 m/s, while coasting reaches above 8. At 15 m/s the brake is a hockey stop.
+- Over a 20 s autopilot run, every pole plant lands within 0.3 s of the edges changing onto its side. There are at least 8 plants, on both sides.
+- Over a 24 s run with airs, grabs, a wipeout and the get-up, both boot soles stay within 1 cm of their bindings on every frame, and each boot points along its ski.
+- A discipline switch swaps the outfit, the physics table and the number of track stamps.
