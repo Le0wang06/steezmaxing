@@ -9,6 +9,9 @@ const gpuArgs = process.env['SOFTWARE_GL']
     ? ['--use-angle=metal', '--ignore-gpu-blocklist']
     : ['--ignore-gpu-blocklist'];
 
+// Dev server port: 5180 by default; parallel worktrees pick another with STEEZ_PORT.
+const PORT = Number(process.env['STEEZ_PORT'] ?? 5180);
+
 export default defineConfig({
   testDir: 'tests/e2e',
   timeout: 180_000,
@@ -16,14 +19,14 @@ export default defineConfig({
   workers: 1,
   reporter: [['list']],
   use: {
-    baseURL: 'http://localhost:5180',
+    baseURL: `http://localhost:${PORT}`,
     viewport: { width: 1280, height: 720 },
     launchOptions: { args: gpuArgs },
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 720 } } }],
   webServer: {
-    command: 'npm run dev',
-    url: 'http://localhost:5180',
+    command: `npx vite --port ${PORT} --strictPort`,
+    url: `http://localhost:${PORT}`,
     reuseExistingServer: !process.env['CI'],
     timeout: 60_000,
   },

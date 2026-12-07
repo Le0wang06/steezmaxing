@@ -20,7 +20,7 @@ import { seedFromLonLat } from '../util/rng.ts';
 import { createSky } from './sky.ts';
 import { createTerrainMaterial } from './terrainMaterial.ts';
 import { buildTerrainGeometry } from './terrainMesh.ts';
-import { placeTrees, treeLineFor, TreeIndex, type Forest } from '../terrain/forest.ts';
+import { placeTrees, treeLineFor, TreeIndex, TREE_STRIDE, type Forest } from '../terrain/forest.ts';
 import { createTreeMeshes } from './trees.ts';
 
 /** Direction towards the sun: south-west, about 30 degrees up (z is south). */
@@ -113,6 +113,24 @@ export class World {
     this.scene.add(group);
     this.spot = { terrain, group, forest, treeIndex: new TreeIndex(forest) };
     return this.spot;
+  }
+
+  /** Debug/stills: the tree nearest (x, z) as [x, groundY, z, height], or null. */
+  nearestTree(x: number, z: number): [number, number, number, number] | null {
+    const f = this.spot?.forest;
+    if (!f) return null;
+    let best = -1;
+    let bestD = Infinity;
+    for (let k = 0; k < f.count; k++) {
+      const d = ((f.trees[k * TREE_STRIDE] ?? 0) - x) ** 2 + ((f.trees[k * TREE_STRIDE + 2] ?? 0) - z) ** 2;
+      if (d < bestD) {
+        bestD = d;
+        best = k;
+      }
+    }
+    if (best < 0) return null;
+    const o = best * TREE_STRIDE;
+    return [f.trees[o] ?? 0, f.trees[o + 1] ?? 0, f.trees[o + 2] ?? 0, f.trees[o + 3] ?? 0];
   }
 
   clearTerrain(): void {

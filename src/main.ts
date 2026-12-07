@@ -55,6 +55,8 @@ let state: AppState = 'menu';
 let lastTarget: RideTarget | null = null;
 let loadAbort: AbortController | null = null;
 const frameTimes: number[] = [];
+/** Debug/stills: a fixed camera that the game loop leaves alone while set. */
+let frozenView: { pos: [number, number, number]; target: [number, number, number] } | null = null;
 
 const keyboard = new KeyboardInput(window, (action) => {
   if (action === 'restart' && state === 'playing') game?.restart();
@@ -201,7 +203,11 @@ function loop(time: number): void {
   lastTime = time;
   frameTimes.push(elapsed * 1000);
   if (frameTimes.length > 600) frameTimes.shift();
-  if (game && state === 'playing') game.frame(elapsed);
+  if (game && state === 'playing' && !frozenView) game.frame(elapsed);
+  if (frozenView) {
+    world.camera.position.set(...frozenView.pos);
+    world.camera.lookAt(...frozenView.target);
+  }
   world.render();
   requestAnimationFrame(loop);
 }
@@ -252,6 +258,17 @@ window.__steez = {
       gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
     }
     return (performance.now() - t0) / frames;
+  },
+  /** Stills and debugging: the start spot with its fall line, ground height, and a fixed camera. */
+  start: () => {
+    if (!game) return null;
+    const s = game.sim.start;
+    return { x: s.x, y: s.y, z: s.z, heading: s.heading, fallLine: s.fallLine.points.map((p) => [p.x, p.y, p.z]) };
+  },
+  nearestTree: (x: number, z: number) => world.nearestTree(x, z),
+  heightAt: (x: number, z: number) => game?.sim.near.heightAt(x, z) ?? null,
+  view: (pos: [number, number, number] | null, target?: [number, number, number]) => {
+    frozenView = pos && target ? { pos, target } : null;
   },
   gl: () => {
     const gl = world.renderer.getContext();
