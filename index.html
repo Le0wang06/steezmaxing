@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="description" content="Snowboard real mountains in your browser, built live from real elevation data." />
     <meta name="theme-color" content="#0f1724" />
     <title>steezmaxing</title>
@@ -11,35 +11,107 @@
     <canvas id="view" aria-label="Mountain view"></canvas>
     <div class="vignette" aria-hidden="true"></div>
 
-    <div id="hud" class="hud" hidden>
-      <div class="hud-speed" aria-hidden="true">
+    <div id="hud" class="hud" data-mode="race" hidden>
+      <div class="hud-top-left">
+        <div class="chip hud-clock">
+          <div class="hud-clock-row">
+            <span id="hud-time" class="hud-time">0:00.00</span>
+            <span id="hud-penalty" class="hud-penalty" hidden></span>
+          </div>
+          <div class="hud-race-only">
+            <div class="hud-progress" aria-hidden="true"><div id="hud-progress-fill" class="hud-progress-fill"></div></div>
+            <div class="hud-gates">
+              <span>Gate <strong id="hud-gate">0</strong> of <span id="hud-gate-count">0</span></span>
+              <span id="hud-gate-dots" class="hud-gate-dots" aria-hidden="true"></span>
+            </div>
+          </div>
+          <dl class="hud-free-only hud-mini-stats">
+            <div><dt>Altitude</dt><dd><span id="hud-alt">0</span> m</dd></div>
+            <div><dt>Drop</dt><dd><span id="hud-drop">0</span> m</dd></div>
+          </dl>
+        </div>
+        <div id="hud-next" class="chip hud-next hud-race-only">
+          <svg id="hud-next-arrow" class="hud-next-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 20 20 12 15.5 4 20Z" /></svg>
+          <span id="hud-next-text">Next gate</span>
+        </div>
+      </div>
+
+      <div class="chip hud-score">
+        <div class="hud-label">Score</div>
+        <div class="hud-score-row">
+          <span id="hud-score" class="hud-score-value">0</span>
+          <span id="hud-combo" class="hud-combo" hidden>x1.5</span>
+        </div>
+        <div class="hud-combo-bar" aria-hidden="true"><div id="hud-combo-fill" class="hud-combo-fill"></div></div>
+      </div>
+
+      <div class="chip hud-speed" aria-hidden="true">
         <span id="hud-speed" class="hud-speed-value">0</span>
         <span class="hud-unit">km/h</span>
       </div>
-      <dl class="hud-stats">
-        <div><dt>Altitude</dt><dd><span id="hud-alt">0</span> m</dd></div>
-        <div><dt>Drop</dt><dd><span id="hud-drop">0</span> m</dd></div>
-        <div><dt>Score</dt><dd id="hud-score">0</dd></div>
-      </dl>
+
+      <div id="hud-fps" class="hud-fps" hidden>-- fps</div>
       <div id="hud-callouts" class="hud-callouts" aria-live="polite" aria-atomic="false"></div>
-      <p class="hud-hint">A / D carve · W tuck · S brake · hold Space to ollie · R restart · Esc menu</p>
+      <div id="hud-banner" class="hud-banner" role="status" aria-live="polite" hidden></div>
+      <div id="hud-hints" class="hud-hints" aria-hidden="true"></div>
+    </div>
+
+    <div id="touch" class="touch" hidden>
+      <button id="touch-pause" class="touch-pause" type="button" aria-label="Pause">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="5" width="4" height="14" rx="1" /></svg>
+      </button>
+      <div id="touch-steer" class="touch-steer" role="presentation">
+        <svg class="touch-chevron left" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7" /></svg>
+        <span id="touch-steer-knob" class="touch-steer-knob"></span>
+        <svg class="touch-chevron right" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg>
+        <span class="touch-steer-label">Slide to carve</span>
+      </div>
+      <div class="touch-actions">
+        <button id="touch-tuck" class="touch-btn" type="button">Tuck</button>
+        <button id="touch-brake" class="touch-btn" type="button">Brake</button>
+        <button id="touch-grab" class="touch-btn" type="button">Grab</button>
+        <button id="touch-ollie" class="touch-btn touch-ollie" type="button">Ollie<span>hold, release</span></button>
+      </div>
+    </div>
+
+    <div id="rotate" class="overlay rotate" role="alertdialog" aria-labelledby="rotate-title" hidden>
+      <div class="panel panel-small rotate-panel">
+        <svg class="rotate-icon" viewBox="0 0 48 48" aria-hidden="true"><rect x="9" y="14" width="30" height="20" rx="3" /><path d="M24 6a14 14 0 0 1 13 9" /><path d="m37 9 0 6-6 0" /></svg>
+        <h2 id="rotate-title">Turn your phone sideways</h2>
+        <p>The mountain needs a wide view. Your run is paused until you do.</p>
+      </div>
     </div>
 
     <div id="menu" class="overlay" role="dialog" aria-modal="true" aria-labelledby="menu-title">
       <div class="panel">
         <header class="brand">
           <h1 id="menu-title">steezmaxing</h1>
-          <p class="tagline">Ride real mountains. The terrain is built live from elevation data.</p>
+          <p class="tagline">Race real mountains. The terrain is built live from elevation data.</p>
         </header>
 
-        <p id="touch-note" class="touch-note" hidden>
-          steezmaxing is ridden with a keyboard. On a phone or tablet you can look around the menu, but you will need a computer with a keyboard to ride.
-        </p>
+        <button id="menu-globe" class="btn btn-primary globe-entry" type="button">
+          <svg class="globe-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c2.6 2.6 3.8 5.6 3.8 9s-1.2 6.4-3.8 9M12 3c-2.6 2.6-3.8 5.6-3.8 9s1.2 6.4 3.8 9" /></svg>
+          <span class="globe-entry-text"><strong>Explore the globe</strong><small>Spin the Earth and drop onto any mountain</small></span>
+        </button>
 
-        <button id="resume" class="btn btn-primary resume" type="button" hidden>Resume riding</button>
+        <div class="choose">
+          <fieldset class="discipline">
+            <legend class="choose-label">Ride on</legend>
+            <div class="segmented segmented-2">
+              <label><input type="radio" name="discipline" value="snowboard" checked /><span>Snowboard</span></label>
+              <label><input type="radio" name="discipline" value="ski" /><span>Ski</span></label>
+            </div>
+          </fieldset>
+        <fieldset class="mode" aria-describedby="mode-help">
+          <legend class="choose-label">Mode</legend>
+          <label class="mode-option"><input type="radio" name="mode" value="race" checked /><span><strong>Race</strong><small>Gates, a clock and a finish</small></span></label>
+          <label class="mode-option"><input type="radio" name="mode" value="free" /><span><strong>Free ride</strong><small>No clock, just you and the mountain</small></span></label>
+        </fieldset>
+        </div>
+        <p id="mode-help" class="sr-only">Pick a mode, then a mountain.</p>
 
         <section aria-labelledby="peaks-heading">
-          <h2 id="peaks-heading">Pick a mountain</h2>
+          <h2 id="peaks-heading">Pick a mountain <span class="kbd-hint">or press 1 to 5</span></h2>
           <ul id="peaks" class="peaks"></ul>
         </section>
 
@@ -60,20 +132,101 @@
         </section>
 
         <section class="keys" aria-labelledby="keys-heading">
-          <h2 id="keys-heading">Controls</h2>
-          <ul>
+          <div class="keys-head">
+            <h2 id="keys-heading">Controls</h2>
+            <button id="menu-settings" class="btn btn-quiet" type="button">Settings</button>
+          </div>
+          <ul class="keys-keyboard">
             <li><kbd>A</kbd><kbd>D</kbd> or <kbd>←</kbd><kbd>→</kbd> carve, spin in the air</li>
             <li><kbd>W</kbd> tuck · <kbd>S</kbd> brake</li>
             <li>hold <kbd>Space</kbd> to charge an ollie, release to pop</li>
-            <li><kbd>R</kbd> back to the top · <kbd>Esc</kbd> menu</li>
-            <li>land with the board lined up with where you are going</li>
+            <li><kbd>R</kbd> restart · <kbd>Esc</kbd> or <kbd>P</kbd> pause</li>
           </ul>
+          <p class="keys-more">Gamepads work too: left stick carves, <kbd>A</kbd> ollies, <kbd>B</kbd> grabs, Start pauses. On a phone, turn it sideways for touch controls.</p>
         </section>
 
         <footer class="credits">
-          Elevation data: <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Terrain Tiles</a> on AWS, made by Mapzen from SRTM, GMTED2010, ETOPO1, NED, CDEM, ArcticDEM and other sources listed in <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">tilezen/joerd attribution</a>.
+          Elevation data: <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Terrain Tiles</a> on AWS, made by Mapzen from SRTM, GMTED2010, ETOPO1, NED, CDEM, ArcticDEM and other sources listed in <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">tilezen/joerd attribution</a>. Sound is synthesised in the browser.
         </footer>
       </div>
+    </div>
+
+    <div id="pause" class="overlay overlay-dim" role="dialog" aria-modal="true" aria-labelledby="pause-title" hidden>
+      <div class="panel panel-small">
+        <h2 id="pause-title" class="panel-title">Paused</h2>
+        <p id="pause-where" class="panel-sub"></p>
+        <div class="stack">
+          <button id="pause-resume" class="btn btn-primary btn-wide" type="button">Resume <kbd>Esc</kbd></button>
+          <button id="pause-restart" class="btn btn-wide" type="button">Restart run <kbd>R</kbd></button>
+          <button id="pause-settings" class="btn btn-wide" type="button">Settings</button>
+          <button id="pause-globe" class="btn btn-wide" type="button">Explore the globe</button>
+          <button id="pause-quit" class="btn btn-wide btn-quiet" type="button">Quit to mountains</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="results" class="overlay overlay-dim" role="dialog" aria-modal="true" aria-labelledby="results-title" hidden>
+      <div class="panel results-panel">
+        <p id="results-where" class="panel-sub results-where"></p>
+        <h2 id="results-title" class="panel-title">Finished</h2>
+        <div class="results-hero">
+          <div class="results-time">
+            <span class="results-label">Time</span>
+            <span id="results-time" class="results-big">0:00.00</span>
+            <span id="results-time-detail" class="results-detail"></span>
+            <span id="results-time-best" class="results-best"></span>
+          </div>
+          <div class="results-score">
+            <span class="results-label">Score</span>
+            <span id="results-score" class="results-big">0</span>
+            <span id="results-score-detail" class="results-detail"></span>
+            <span id="results-score-best" class="results-best"></span>
+          </div>
+        </div>
+        <dl id="results-stats" class="results-stats"></dl>
+        <section aria-labelledby="goals-heading">
+          <h3 id="goals-heading" class="results-h3">Goals on this mountain</h3>
+          <ul id="results-goals" class="goals"></ul>
+        </section>
+        <div class="results-actions">
+          <button id="results-again" class="btn btn-primary" type="button">Ride again <kbd>Enter</kbd></button>
+          <button id="results-menu" class="btn" type="button">Change mountain <kbd>Esc</kbd></button>
+        </div>
+      </div>
+    </div>
+
+    <div id="settings" class="overlay overlay-dim" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
+      <form id="settings-form" class="panel panel-small settings">
+        <h2 id="settings-title" class="panel-title">Settings</h2>
+        <fieldset class="setting">
+          <legend>Graphics quality</legend>
+          <div class="segmented">
+            <label><input type="radio" name="quality" value="auto" /><span>Auto</span></label>
+            <label><input type="radio" name="quality" value="low" /><span>Low</span></label>
+            <label><input type="radio" name="quality" value="medium" /><span>Medium</span></label>
+            <label><input type="radio" name="quality" value="high" /><span>High</span></label>
+          </div>
+          <p class="setting-help">Auto picks for your device. Low runs on most laptops without a graphics card.</p>
+        </fieldset>
+        <fieldset class="setting">
+          <legend>Ride on</legend>
+          <div class="segmented segmented-2">
+            <label><input type="radio" name="discipline" value="snowboard" /><span>Snowboard</span></label>
+            <label><input type="radio" name="discipline" value="ski" /><span>Ski</span></label>
+          </div>
+          <p class="setting-help">Takes effect from your next run.</p>
+        </fieldset>
+        <div class="setting">
+          <label class="setting-row" for="settings-volume"><span>Volume</span><output id="settings-volume-out" for="settings-volume">80%</output></label>
+          <input id="settings-volume" name="volume" type="range" min="0" max="100" step="5" />
+        </div>
+        <label class="setting-check"><input id="settings-mute" name="muted" type="checkbox" /><span>Mute all sound</span></label>
+        <label class="setting-check"><input id="settings-invert" name="invertSteer" type="checkbox" /><span>Invert steering</span></label>
+        <label class="setting-check"><input id="settings-fps" name="showFps" type="checkbox" /><span>Show frames per second</span></label>
+        <div class="actions">
+          <button id="settings-done" class="btn btn-primary" type="submit">Done</button>
+        </div>
+      </form>
     </div>
 
     <div id="status" class="overlay status" hidden>
