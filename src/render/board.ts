@@ -223,8 +223,11 @@ export interface BoardMaterials {
 
 export function createBoardMaterials(envMap: Texture | null): BoardMaterials {
   return {
-    top: new MeshPhysicalMaterial({ map: topsheetTexture(), roughness: 0.32, clearcoat: 0.7, clearcoatRoughness: 0.12, envMap, envMapIntensity: 0.9 }),
-    base: new MeshPhysicalMaterial({ map: baseTexture(), roughness: 0.28, metalness: 0.0, clearcoat: 0.4, clearcoatRoughness: 0.2, envMap, envMapIntensity: 0.8 }),
+    // A lacquered topsheet, but not a mirror: a broad, low clearcoat lobe.
+    top: new MeshPhysicalMaterial({ map: topsheetTexture(), roughness: 0.5, clearcoat: 0.3, clearcoatRoughness: 0.16, envMap, envMapIntensity: 0.5 }),
+    // Sintered P-tex is waxed, not lacquered: no clearcoat, a satin sheen. The old glossy coat
+    // mirrored the bright snow horizon across the whole flat base whenever it tipped up into a grab.
+    base: new MeshPhysicalMaterial({ map: baseTexture(), roughness: 0.52, metalness: 0.0, envMap, envMapIntensity: 0.6 }),
     side: new MeshPhysicalMaterial({ color: new Color('#b9bcc0'), roughness: 0.25, metalness: 0.85, envMap, envMapIntensity: 1 }),
     binding: new MeshPhysicalMaterial({ vertexColors: true, roughness: 0.45, clearcoat: 0.25, envMap, envMapIntensity: 0.7 }),
   };

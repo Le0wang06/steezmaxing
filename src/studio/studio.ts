@@ -322,6 +322,17 @@ async function main(): Promise<void> {
 
   const s = createRider(0, 0, 0, 0, discipline);
   shot.state(s);
+  // ?yaw=<degrees> turns the whole shot (rider, travel and camera) about the vertical, to
+  // see the gear at every angle to the sun.
+  const yaw = (Number(params.get('yaw') ?? 0) * Math.PI) / 180;
+  if (yaw !== 0 && Number.isFinite(yaw)) {
+    const c = Math.cos(yaw);
+    const sn = Math.sin(yaw);
+    const vx = s.vel.x * c - s.vel.z * sn;
+    s.vel.z = s.vel.x * sn + s.vel.z * c;
+    s.vel.x = vx;
+    s.heading += yaw;
+  }
   if (shot.turn) {
     // Start the turn earlier so it arrives at the shot's heading on the last frame.
     const back = -shot.turn * 1.5;

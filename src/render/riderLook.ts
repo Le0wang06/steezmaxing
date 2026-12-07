@@ -272,7 +272,8 @@ export function createSkinMaterial(map: Texture | null): MeshPhysicalMaterial {
 
 /**
  * A small environment for reflections on the lens, helmet and board: deep sky
- * overhead, pale horizon, bright snow below and a warm sun. Prefiltered once.
+ * overhead, pale horizon, bright snow below and a warm glow round the sun (the
+ * sun's own highlight comes from the directional light). Prefiltered once.
  */
 export function createRiderEnvironment(renderer: WebGLRenderer, sunDir: Vector3): Texture {
   const scene = new Scene();
@@ -290,8 +291,11 @@ export function createRiderEnvironment(renderer: WebGLRenderer, sunDir: Vector3)
         vec3 horizon = vec3(0.62, 0.74, 0.88);
         vec3 snow = vec3(0.92, 0.94, 0.98);
         vec3 col = d.y > 0.0 ? mix(horizon, zenith, pow(d.y, 0.6)) : mix(horizon, snow, smoothstep(0.0, 0.08, -d.y));
+        // Only the glow round the sun: the sun itself is the scene's directional light, whose
+        // specular every material already gets. A disc here as well lit every glossy face twice,
+        // and prefiltered for rough surfaces it spread into a white sheet.
         float s = max(dot(d, sun), 0.0);
-        col += vec3(1.0, 0.9, 0.75) * (pow(s, 900.0) * 40.0 + pow(s, 20.0) * 0.35);
+        col += vec3(1.0, 0.9, 0.75) * (pow(s, 20.0) * 0.35 + pow(s, 200.0) * 1.5);
         gl_FragColor = vec4(col, 1.0);
       }`,
   });
