@@ -44,6 +44,8 @@ const RECENTRE_M = 12;
 const DECAY_EVERY_S = 0.5;
 const MAX_STAMPS = 512;
 const MIN_LENGTH_M = 0.35;
+/** Soft edge drawn past each stamp's half width (two texels), faded out in the stamp shader. */
+const EDGE_MARGIN_M = (TRAIL_SIZE_M / TRAIL_RES) * 2;
 
 /** Uniforms the terrain shader reads; shared objects, updated in place. */
 export const trailUniforms = {
@@ -93,8 +95,8 @@ export function stampCorners(s: TrailStamp, length: number): Array<[number, numb
 const STAMP_VERT = /* glsl */ `
 precision highp float;
 attribute vec2 position;
-attribute vec3 stamp; // across (-1..1), along (-1..1), depth (m)
-varying vec3 vStamp;
+attribute vec4 stamp; // across (m from the centre line), along (-1..1), depth (m), half width (m)
+varying vec4 vStamp;
 uniform vec2 uOrigin;
 uniform float uSize;
 void main() {
@@ -105,12 +107,19 @@ void main() {
 
 const STAMP_FRAG = /* glsl */ `
 precision highp float;
-varying vec3 vStamp;
+varying vec4 vStamp;
 void main() {
-  // A rounded U-shaped groove across the contact, soft at its ends.
-  float across = 1.0 - vStamp.x * vStamp.x;
+  // A rounded U-shaped groove across the contact, soft at its ends. Its edge is widened to at
+  // least a texel and a half, so a ski's 8 cm groove (two texels) comes out as a smooth line
+  // instead of a row of beads where the quads catch the texel grid.
+  float hw = vStamp.w;
+  float soft = ${((TRAIL_SIZE_M / TRAIL_RES) * 1.5).toFixed(4)};
+  float d = abs(vStamp.x);
+  float u = sqrt(max(1.0 - (d * d) / (hw * hw), 0.0));
+  float edge = 1.0 - smoothstep(max(hw - soft, 0.0), hw + soft * 0.5, d);
+  float across = max(u, edge * 0.85);
   float along = 1.0 - smoothstep(0.75, 1.0, abs(vStamp.y));
-  gl_FragColor = vec4(vStamp.z * sqrt(max(across, 0.0)) * along, 0.0, 0.0, 1.0);
+  gl_FragColor = vec4(vStamp.z * across * along, 0.0, 0.0, 1.0);
 }`;
 
 const COPY_VERT = /* glsl */ `
@@ -157,7 +166,7 @@ class TrailMap implements SnowTrails, SnowTrailsRenderer {
     this.renderer = renderer;
     this.stampGeo = new BufferGeometry();
     this.stampGeo.setAttribute('position', new BufferAttribute(new Float32Array(MAX_STAMPS * 4 * 2), 2));
-    this.stampGeo.setAttribute('stamp', new BufferAttribute(new Float32Array(MAX_STAMPS * 4 * 3), 3));
+    this.stampGeo.setAttribute('stamp', new BufferAttribute(new Float32Array(MAX_STAMPS * 4 * 4), 4));
     const idx = new Uint16Array(MAX_STAMPS * 6);
     for (let k = 0; k < MAX_STAMPS; k++) idx.set([k * 4, k * 4 + 1, k * 4 + 2, k * 4, k * 4 + 2, k * 4 + 3], k * 6);
     this.stampGeo.setIndex(new BufferAttribute(idx, 1));
@@ -288,18 +297,21 @@ class TrailMap implements SnowTrails, SnowTrailsRenderer {
       for (let k = 0; k < n; k++) {
         const s = this.pending[k];
         if (!s) continue;
-        const corners = stampCorners(s, Math.max(MIN_LENGTH_M, s.width));
-        const across = [-1, -1, 1, 1];
+        // The quad reaches a soft margin past the groove's edge, which the fragment shader fades out.
+        const hw = s.width / 2;
+        const reach = hw + EDGE_MARGIN_M;
+        const corners = stampCorners({ ...s, width: reach * 2 }, Math.max(MIN_LENGTH_M, s.width));
+        const across = [-reach, -reach, reach, reach];
         const along = [-1, 1, 1, -1];
         corners.forEach(([x, z], c) => {
           pos.setXY(k * 4 + c, x, z);
-          st.setXYZ(k * 4 + c, across[c] ?? 0, along[c] ?? 0, s.depth);
+          st.setXYZW(k * 4 + c, across[c] ?? 0, along[c] ?? 0, s.depth, hw);
         });
       }
       pos.needsUpdate = true;
       st.needsUpdate = true;
       pos.addUpdateRange(0, n * 4 * 2);
-      st.addUpdateRange(0, n * 4 * 3);
+      st.addUpdateRange(0, n * 4 * 4);
       this.stampGeo.setDrawRange(0, n * 6);
       const target = targets[this.current];
       if (target) {

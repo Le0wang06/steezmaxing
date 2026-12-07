@@ -335,10 +335,11 @@ vec2 stzGroomDir;   // the course's direction there (unit, horizontal)`,
       float p = texture2D(uTrail, tuv).r;
       vec2 gp = vec2(texture2D(uTrail, tuv + vec2(T, 0.0)).r - texture2D(uTrail, tuv - vec2(T, 0.0)).r,
                      texture2D(uTrail, tuv + vec2(0.0, T)).r - texture2D(uTrail, tuv - vec2(0.0, T)).r) * 0.5;
-      vec2 gb = vec2(texture2D(uTrail, tuv + vec2(3.0 * T, 0.0)).r - texture2D(uTrail, tuv - vec2(3.0 * T, 0.0)).r,
-                     texture2D(uTrail, tuv + vec2(0.0, 3.0 * T)).r - texture2D(uTrail, tuv - vec2(0.0, 3.0 * T)).r) / 6.0;
-      // Surface height d = -1.5 p + 0.5 blur(p): the groove, plus the snow pushed out onto its rims.
-      vec2 grad = (-1.5 * gp + 0.5 * gb) / (uTrailSize * T) * tFade;
+      vec2 gb = vec2(texture2D(uTrail, tuv + vec2(2.0 * T, 0.0)).r - texture2D(uTrail, tuv - vec2(2.0 * T, 0.0)).r,
+                     texture2D(uTrail, tuv + vec2(0.0, 2.0 * T)).r - texture2D(uTrail, tuv - vec2(0.0, 2.0 * T)).r) / 4.0;
+      // Surface height d = -1.5 p + 0.35 blur(p): the groove, plus the snow pushed out onto its rims.
+      // The rims stay narrow (two texels), so a ski's two grooves 22 cm apart keep untouched snow between them.
+      vec2 grad = (-1.5 * gp + 0.35 * gb) / (uTrailSize * T) * tFade;
       // Narrow grooves are only a few texels wide: cap the wall slope so their edges stay soft.
       grad *= min(1.0, 0.9 / max(length(grad), 1e-4));
       stzN = normalize(stzN - vec3(grad.x, 0.0, grad.y));

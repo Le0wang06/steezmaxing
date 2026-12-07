@@ -233,8 +233,16 @@ test('world: gates, far view, rock, trees, snow and tracks at chase distance', a
       { name: 'tracks-ski-chase', stamps: [...track((u) => 2.2 * Math.sin(u * 0.15), 40, 0.08, 0.05, -0.11), ...track((u) => 2.2 * Math.sin(u * 0.15), 40, 0.08, 0.05, 0.11)] },
       { name: 'tracks-board-chase', stamps: track((u) => 4 * Math.sin(u * 0.2), 40, 0.2, 0.06, 0) },
     ];
+    // Stop the game first (view() does): a running rider recentres the map on itself and carries these stamps away.
+    await call(page, (h, a) => {
+      const p0 = a as V3;
+      h.view(p0, [p0[0] + 1, p0[1], p0[2]]);
+    }, [o.x, start.y + 50, o.z] as V3);
     for (const shot of shots) {
+      if (viewFilter && !viewFilter.includes(shot.name)) continue;
       await call(page, (h, a) => h.followTrail((a as number[])[0] ?? 0, (a as number[])[1] ?? 0), [o.x + o.ex * 15, o.z + o.ez * 15]);
+      // Let the map recentre on a rendered frame first.
+      await page.waitForTimeout(250);
       await call(page, (h) => h.clearTrails());
       for (let k = 0; k < shot.stamps.length; k += 120) {
         await call(page, (h, a) => {
