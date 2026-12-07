@@ -353,9 +353,10 @@ function stepGround(
   const aGrip = braking ? PHYS.brakeG * G * n.y : gripLimit(s.edge, n.y);
   const omegaCarve = vf * kappa;
   const aReq = Math.abs(vf * omegaCarve);
-  const sideX = n.y * f.z - n.z * f.y;
-  const sideY = n.z * f.x - n.x * f.z;
-  const sideZ = n.x * f.y - n.y * f.x;
+  // side = f x n, towards the toe edge (the nose's right).
+  const sideX = f.y * n.z - f.z * n.y;
+  const sideY = f.z * n.x - f.x * n.z;
+  const sideZ = f.x * n.y - f.y * n.x;
   const vsNow = vx * sideX + vy * sideY + vz * sideZ;
   const slipNow = Math.atan2(Math.abs(vsNow), Math.abs(vf));
   let yawRate = omegaCarve;
@@ -381,10 +382,10 @@ function stepGround(
   s.heading += yawRate * dt;
 
   f = boardForward(s.heading, n);
-  // side = n x f (towards the toe side)
-  const sx = n.y * f.z - n.z * f.y;
-  const sy = n.z * f.x - n.x * f.z;
-  const sz = n.x * f.y - n.y * f.x;
+  // side = f x n, towards the toe edge.
+  const sx = f.y * n.z - f.z * n.y;
+  const sy = f.z * n.x - f.x * n.z;
+  const sz = f.x * n.y - f.y * n.x;
   vf = vx * f.x + vy * f.y + vz * f.z;
   let vs = vx * sx + vy * sy + vz * sz;
 

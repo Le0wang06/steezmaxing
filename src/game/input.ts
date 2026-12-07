@@ -3,7 +3,7 @@
 
 import type { RiderInput } from './physics.ts';
 
-const GAME_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space', 'KeyA', 'KeyD', 'KeyW', 'KeyS']);
+const GAME_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space', 'KeyA', 'KeyD', 'KeyW', 'KeyS', 'KeyE', 'ShiftLeft', 'ShiftRight']);
 
 export class KeyboardInput {
   private readonly down = new Set<string>();
@@ -45,6 +45,8 @@ export class KeyboardInput {
       tuck: this.down.has('KeyW') || this.down.has('ArrowUp'),
       brake: this.down.has('KeyS') || this.down.has('ArrowDown'),
       jump: this.down.has('Space'),
+      // Grab in the air: E or Shift (with W for a method, with S for a melon).
+      grab: this.down.has('KeyE') || this.down.has('ShiftLeft') || this.down.has('ShiftRight'),
     };
   }
 }
