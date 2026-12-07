@@ -19,6 +19,11 @@ export function airPoints(airTime: number): number {
   return airTime < PHYS.minTrickAir ? 0 : Math.round(60 * airTime);
 }
 
+/** Points for a held grab: 100 for the minimum hold, up to 280 for a second or more. */
+export function grabPoints(grabTime: number): number {
+  return grabTime < PHYS.minGrabTime ? 0 : Math.round(100 + 180 * Math.min(1, (grabTime - PHYS.minGrabTime) / 0.8));
+}
+
 export class TrickScorer {
   score = 0;
   best = 0;
@@ -31,14 +36,16 @@ export class TrickScorer {
   handle(event: RiderEvent): Callout | null {
     switch (event.type) {
       case 'land': {
-        if (event.airTime < PHYS.minTrickAir && event.spinDeg < 180) return null;
+        if (event.airTime < PHYS.minTrickAir && event.spinDeg < 180 && !event.grab) return null;
         const spin = spinPoints(event.spinDeg);
         const air = airPoints(event.airTime);
+        const grab = event.grab ? grabPoints(event.grabTime) : 0;
         const multiplier = event.clean ? 1.5 : 1;
-        const points = Math.round((spin + air) * multiplier);
+        const points = Math.round((spin + air + grab) * multiplier);
         this.score += points;
         this.best = Math.max(this.best, this.score);
-        const name = event.spinDeg >= 180 ? `${event.switched ? 'switch-out ' : ''}${event.spinDeg}` : 'air';
+        const spinName = event.spinDeg >= 180 ? `${event.switched ? 'switch-out ' : ''}${event.spinDeg}` : '';
+        const name = [event.grab ?? '', spinName].filter(Boolean).join(' ') || 'air';
         const landing = event.clean ? 'clean' : 'sketchy';
         return {
           text: name,

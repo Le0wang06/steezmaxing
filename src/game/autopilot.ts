@@ -1,12 +1,12 @@
-// A deterministic autopilot for demos and the recorded run: points down the
-// fall line, carves a few turns, lines up, charges an ollie, pops it off a roll
-// (or on the open slope if no roll shows up), spins a 360 and lands it.
+// A deterministic autopilot for demos and the recorded run. One run shows the
+// whole move set: point down the fall line, carve both ways, line up, ollie
+// into an indy grab, land, carve again, wind up and spin a 360 with a melon
+// grab, land it, then keep carving.
 // It reads only the rider state and the ground, so the same run replays
 // identically wherever the simulation runs.
 
 import type { Vec3Like } from '../terrain/heightmap.ts';
-import type { Ground, RiderInput, RiderState } from './physics.ts';
-import { PHYS } from './physics.ts';
+import { PHYS, type Ground, type RiderInput, type RiderState } from './physics.ts';
 
 export interface AutopilotPlan {
   /** Seconds of straight riding before the turns. */
@@ -15,24 +15,27 @@ export interface AutopilotPlan {
   readonly turnPeriod: number;
   /** Turn amplitude, radians either side of the fall line. */
   readonly turnAngle: number;
-  /** Seconds to line up before charging the ollie. */
+  /** Seconds to line up before charging an ollie. */
   readonly lineUp: number;
-  /** Latest time to pop even without a roll. */
+  /** Latest time after starting to charge to pop even without a roll. */
   readonly popBy: number;
+  /** Turns between the first and the second jump. */
+  readonly linkTurns: number;
   readonly spinDeg: number;
 }
 
 export const DEFAULT_PLAN: AutopilotPlan = {
-  straight: 1.6,
+  straight: 1.0,
   turns: 4,
-  turnPeriod: 1.7,
-  turnAngle: 0.55,
-  lineUp: 1.0,
-  popBy: 4.5,
+  turnPeriod: 1.45,
+  turnAngle: 0.6,
+  lineUp: 0.7,
+  popBy: 1.4,
+  linkTurns: 2,
   spinDeg: 360,
 };
 
-type Phase = 'straight' | 'carve' | 'lineup' | 'charge' | 'air' | 'cruise';
+type Phase = 'straight' | 'carve' | 'lineup' | 'charge' | 'air' | 'link' | 'lineup2' | 'charge2' | 'air2' | 'cruise';
 
 const n0: Vec3Like = { x: 0, y: 1, z: 0 };
 const n1: Vec3Like = { x: 0, y: 1, z: 0 };
@@ -56,12 +59,25 @@ function rollAhead(ground: Ground, s: RiderState, dx: number, dz: number, ahead:
   return pitchA - pitchB;
 }
 
+/** Seconds until a ballistic rider meets the ground (capped at 3 s). */
+export function timeToLand(s: RiderState, ground: Ground): number {
+  const step = 0.02;
+  for (let t = step; t <= 3; t += step) {
+    const x = s.pos.x + s.vel.x * t;
+    const z = s.pos.z + s.vel.z * t;
+    const y = s.pos.y + s.vel.y * t - 0.5 * PHYS.gravity * t * t;
+    if (y <= ground.heightAt(x, z)) return t;
+  }
+  return 3;
+}
+
 export class Autopilot {
   readonly plan: AutopilotPlan;
   private phase: Phase = 'straight';
   private phaseStart = 0;
-  private takeoffSpin = 0;
+  private spinAim = 0;
   landedTrick = false;
+  landedGrab = false;
 
   constructor(plan: AutopilotPlan = DEFAULT_PLAN) {
     this.plan = plan;
@@ -70,7 +86,9 @@ export class Autopilot {
   reset(): void {
     this.phase = 'straight';
     this.phaseStart = 0;
+    this.spinAim = 0;
     this.landedTrick = false;
+    this.landedGrab = false;
   }
 
   get currentPhase(): Phase {
@@ -84,31 +102,44 @@ export class Autopilot {
 
   /** Steering that turns the heading towards `target`. */
   private steerTo(s: RiderState, target: number, gain = 2.2): number {
-    // Board line is bidirectional; follow the nose direction we are travelling in.
     return Math.max(-1, Math.min(1, wrapAngle(target - s.heading) * gain));
+  }
+
+  /** Charge an ollie while riding the travel line; true once released. */
+  private charge(s: RiderState, ground: Ground, input: RiderInput, local: number, windup: number): void {
+    const horiz = Math.hypot(s.vel.x, s.vel.z) || 1;
+    const dx = s.vel.x / horiz;
+    const dz = s.vel.z / horiz;
+    input.jump = true;
+    // Line up first, then wind up for the spin in the last part of the charge.
+    input.steer = s.charge < 0.5 ? this.steerTo(s, Math.atan2(dz, dx), 3) : windup;
+    const roll = rollAhead(ground, s, dx, dz, Math.max(6, horiz * 0.6));
+    if (s.charge >= 1 && (roll > 0.12 || local >= this.plan.popBy)) input.jump = false;
   }
 
   read(s: RiderState, ground: Ground): RiderInput {
     const t = s.time;
     const p = this.plan;
-    const input: RiderInput = { steer: 0, tuck: false, brake: false, jump: false };
+    const input: RiderInput = { steer: 0, tuck: false, brake: false, jump: false, grab: false };
     const fall = fallLineHeading(ground, s.pos.x, s.pos.z, s.heading);
     const local = t - this.phaseStart;
 
     if (s.mode === 'crashed') return input;
     // Unplanned air (off a natural roll): keep the board straight.
-    if (s.mode === 'air' && this.phase !== 'air' && this.phase !== 'charge') return input;
+    const plannedAir = this.phase === 'air' || this.phase === 'air2' || this.phase === 'charge' || this.phase === 'charge2';
+    if (s.mode === 'air' && !plannedAir) return input;
 
     switch (this.phase) {
       case 'straight': {
         input.steer = this.steerTo(s, fall);
+        input.tuck = local > 0.3;
         if (local >= p.straight) this.enter('carve', t);
         break;
       }
       case 'carve': {
         const k = Math.floor(local / p.turnPeriod);
         const side = k % 2 === 0 ? 1 : -1;
-        input.steer = this.steerTo(s, fall + side * p.turnAngle, 2.6);
+        input.steer = this.steerTo(s, fall + side * p.turnAngle, 2.4);
         if (k >= p.turns) this.enter('lineup', t);
         break;
       }
@@ -118,41 +149,65 @@ export class Autopilot {
         break;
       }
       case 'charge': {
-        // Ride straight with the ollie charging; release on a roll or when time runs out.
-        const horiz = Math.hypot(s.vel.x, s.vel.z) || 1;
-        const dx = s.vel.x / horiz;
-        const dz = s.vel.z / horiz;
-        // Keep the board on the travel line so the take-off is square.
-        input.steer = this.steerTo(s, Math.atan2(dz, dx), 3);
-        input.jump = true;
-        const charged = s.charge >= 1;
-        const roll = rollAhead(ground, s, dx, dz, Math.max(6, horiz * 0.6));
         if (s.mode === 'air') {
-          this.takeoffSpin = 0;
           this.enter('air', t);
           break;
         }
-        if (charged && (roll > 0.12 || local >= p.popBy)) {
-          input.jump = false;
-        }
+        this.charge(s, ground, input, local, 0);
         break;
       }
       case 'air': {
+        if (s.mode === 'ground') {
+          this.landedGrab = true;
+          this.enter('link', t);
+          break;
+        }
+        // Indy: grab soon after the pop, let go before touchdown.
+        input.grab = s.airTime > 0.12 && timeToLand(s, ground) > 0.22;
+        break;
+      }
+      case 'link': {
+        const k = Math.floor(local / p.turnPeriod);
+        const side = k % 2 === 0 ? -1 : 1;
+        input.steer = this.steerTo(s, fall + side * p.turnAngle, 2.4);
+        if (k >= p.linkTurns) this.enter('lineup2', t);
+        break;
+      }
+      case 'lineup2': {
+        input.steer = this.steerTo(s, fall);
+        if (local >= p.lineUp) this.enter('charge2', t);
+        break;
+      }
+      case 'charge2': {
+        if (s.mode === 'air') {
+          // Aim the spin so the board ends up on the travel line, not just 360 from take-off.
+          this.spinAim = wrapAngle(Math.atan2(s.vel.z, s.vel.x) - (s.heading - s.spin));
+          this.enter('air2', t);
+          break;
+        }
+        this.charge(s, ground, input, local, 1);
+        break;
+      }
+      case 'air2': {
         if (s.mode === 'ground') {
           this.landedTrick = true;
           this.enter('cruise', t);
           break;
         }
-        // Spin right until the remaining yaw equals what the spin will coast through once released.
+        // Spin right until the remaining yaw is what the spin will coast through;
+        // check it with the opposite steer if it is running long. Melon grab mid-spin.
         const target = (p.spinDeg * Math.PI) / 180;
-        const coast = Math.abs(s.spinRate) / PHYS.spinResponse;
-        const remaining = target - (s.spin - this.takeoffSpin);
-        input.steer = remaining > coast + 0.02 ? 1 : 0;
+        const remaining = target + this.spinAim - s.spin;
+        const coast = Math.max(0, s.spinRate) / PHYS.spinDecay;
+        const toLand = timeToLand(s, ground);
+        input.grab = s.airTime > 0.15 && s.airTime < 0.5 && toLand > 0.45 && remaining > 1.2;
+        input.brake = input.grab;
+        if (!input.grab) input.steer = remaining > coast + 0.03 ? 1 : remaining < coast - 0.12 ? -1 : 0;
         break;
       }
       case 'cruise': {
-        const side = Math.floor(local / 2.2) % 2 === 0 ? 1 : -1;
-        input.steer = this.steerTo(s, fall + side * 0.35, 1.8);
+        const side = Math.floor(local / 1.6) % 2 === 0 ? 1 : -1;
+        input.steer = this.steerTo(s, fall + side * 0.45, 2);
         break;
       }
     }

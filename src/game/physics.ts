@@ -4,8 +4,14 @@
 //
 // Conventions: x east, z south, y up (metres). Heading is the board's nose
 // direction in radians measured from +x towards +z, so the nose points along
-// (cos heading, 0, sin heading). Steering +1 (D / right arrow) increases the
-// heading, which turns the rider to their right as seen by the chase camera.
+// (cos heading, 0, sin heading). Steering +1 (D / right arrow) turns the rider
+// to their right as seen by the chase camera. The rider rides regular (left
+// foot towards the nose) and faces the toe edge, which is on the nose's right.
+//
+// Carving follows the board's sidecut: an edged board bends into an arc of
+// radius R = sidecut radius x cos(edge angle) and the board turns along it.
+// The snow can only push sideways so hard (the grip limit); past it the board
+// skids, the turn widens and speed scrubs. docs/MOVEMENT.md has every formula.
 
 import type { Vec3Like } from '../terrain/heightmap.ts';
 
@@ -16,16 +22,21 @@ export interface Ground {
   inBounds(x: number, z: number): boolean;
 }
 
+/** One physics step of input: a plain serialisable struct, so runs can be recorded and replayed. */
 export interface RiderInput {
-  /** -1 = left, +1 = right. */
+  /** -1 = left, +1 = right. Fractions (autopilot, gamepads) edge proportionally. */
   steer: number;
   tuck: boolean;
   brake: boolean;
   /** Ollie button held (charges); releasing it on the ground pops. */
   jump: boolean;
+  /** Grab button held (in the air). Optional so older input sources keep working. */
+  grab?: boolean;
 }
 
 export type RiderMode = 'ground' | 'air' | 'crashed';
+
+export type GrabName = 'indy' | 'melon' | 'method';
 
 export type RiderEvent =
   | { type: 'takeoff'; ollie: boolean; speed: number }
@@ -40,6 +51,11 @@ export type RiderEvent =
       switched: boolean;
       /** Angle between the board and the travel line at touchdown, degrees (0..90). */
       offsetDeg: number;
+      /** The grab held longest in this air (at least PHYS.minGrabTime), or null. */
+      grab: GrabName | null;
+      grabTime: number;
+      /** Speed into the slope at touchdown, m/s. */
+      impact: number;
     }
   | { type: 'crash'; reason: 'misaligned' | 'impact' | 'tree'; airTime: number; spinDeg: number }
   | { type: 'recovered' }
@@ -50,18 +66,41 @@ export interface RiderState {
   vel: Vec3Like;
   heading: number;
   mode: RiderMode;
-  /** Smoothed bank angle in radians (positive = leaning right). */
+  /** Edge angle of the board against the snow, radians: + = toe edge, - = heel edge. */
+  edge: number;
+  /** Smoothed bank angle of the whole rider, radians: + = leaning towards the toe side. */
   lean: number;
+  /** Sideways acceleration the edge is giving, in g: + = towards the toe side. */
+  carveG: number;
+  /** 0..1, how much the board is skidding rather than carving. */
+  skid: number;
+  /** Direction of travel relative to the nose on the ground: +1 forwards, -1 switch. */
+  stance: number;
+  /** 0..1 smoothed tuck and brake, for the animation. */
+  tuck: number;
+  brake: number;
   /** 0..1, how far the rider is crouched (tuck or ollie charge). */
   crouch: number;
   /** 0..1 ollie charge. */
   charge: number;
+  /** -1..1 spin wind-up built while charging (steer held); released as spin at the pop. */
+  windup: number;
   airTime: number;
   /** Signed yaw accumulated since take-off, radians. */
   spin: number;
   spinRate: number;
   /** Direction of travel relative to the nose at take-off: +1 forwards, -1 switch. */
   takeoffStance: number;
+  /** Grab being held now, or null. */
+  grab: GrabName | null;
+  /** Seconds the current grab has been held. */
+  grabTime: number;
+  /** Longest grab this air. */
+  bestGrab: GrabName | null;
+  bestGrabTime: number;
+  /** Speed into the slope at the last touchdown (m/s) and seconds since it. */
+  landImpact: number;
+  sinceLand: number;
   crashTime: number;
   /** Surface normal under the rider (smoothed). */
   normal: Vec3Like;
@@ -80,21 +119,59 @@ export const PHYS = {
   /** Quadratic air drag coefficients (per metre). */
   dragUpright: 0.006,
   dragTuck: 0.0035,
-  /** Heading turn rate (rad/s) at low and high speed. */
-  turnRateSlow: 2.7,
-  turnRateFast: 1.25,
-  /** Rate at which edge grip removes sideways velocity (1/s). */
-  edgeGrip: 9,
-  skidGrip: 2.6,
-  /** Share of the sideways speed a carve redirects into the board direction. */
-  carveEfficiency: 0.9,
+
+  /** Sidecut radius of the board (m). Carve radius = sidecutRadius x cos(edge). */
+  sidecutRadius: 7.6,
+  /** Largest edge angle the rider can put the board on (rad, 65 degrees). */
+  maxEdge: 1.13,
+  /** Edge angle below which the board runs on its base and does not carve (rad, 5 degrees). */
+  edgeEngage: 0.087,
+  /** Rate the edge angle builds while steering, and relaxes when released (rad/s). */
+  edgeRate: 2.6,
+  edgeRelease: 4.5,
+  /** Lateral grip limit of an edged board, in g (scaled by the slope's normal load). */
+  gripG: 2.4,
+  /** Share of the grip available with the board flat on its base. */
+  flatGrip: 0.55,
+  /** Rate the edge removes sideways velocity while it holds (1/s): high, so a clean carve barely slips. */
+  edgeGrip: 30,
+  /** Share of the kinetic energy kept when sideways speed is redirected: carving vs skidding. */
+  carveEfficiency: 0.95,
+  skidEfficiency: 0.55,
+  /** Extra deceleration while skidding, in g at full skid. */
+  skidDrag: 0.18,
+  /** When over the grip limit, how much faster than the travel line the board keeps turning (0..1). */
+  skidPivot: 0.6,
+  /** Slip angle at which an over-steered skid stops growing (rad, 17 degrees). */
+  maxSkidSlip: 0.3,
+  /** Low-speed pivot steering (rad/s), fading out between pivotFadeStart and pivotFadeEnd m/s. */
+  pivotRate: 2.7,
+  pivotFadeStart: 2,
+  pivotFadeEnd: 8,
+  /** Rate the board straightens towards the travel line after a skid or sketchy landing (1/s). */
+  alignRate: 4,
+
+  /** Heelside hockey stop: board yaw from the travel line (rad), edge (rad) and pivot rate (1/s). */
+  brakeYaw: 1.25,
+  brakeEdge: 0.45,
+  brakePivot: 7,
+  /** Hardest the skid of a hockey stop can decelerate, in g. */
+  brakeG: 1.1,
+
   ollieBase: 3.2,
   ollieCharge: 2.8,
   ollieChargeTime: 0.5,
   /** Max air spin rate (rad/s), about 545 degrees per second. */
   spinRate: 9.5,
-  spinResponse: 14,
-  /** Board within this angle of the travel line lands clean (degrees). */
+  /** Rate the spin builds towards the steered rate, and decays once steering stops (1/s). */
+  spinResponse: 12,
+  spinDecay: 2.6,
+  /** Share of the max spin rate a full wind-up throws at the pop. */
+  windupShare: 0.55,
+  windupRate: 4,
+  /** A grab counts once held this long (s). */
+  minGrabTime: 0.2,
+  /** Board within this angle of the travel line lands clean (degrees); halved when still grabbing. */
   cleanLandingDeg: 32,
   /** Hardest survivable impact speed into the slope (m/s). */
   maxImpact: 15,
@@ -109,13 +186,26 @@ export function createRider(x: number, y: number, z: number, heading: number): R
     vel: { x: 0, y: 0, z: 0 },
     heading,
     mode: 'ground',
+    edge: 0,
     lean: 0,
+    carveG: 0,
+    skid: 0,
+    stance: 1,
+    tuck: 0,
+    brake: 0,
     crouch: 0,
     charge: 0,
+    windup: 0,
     airTime: 0,
     spin: 0,
     spinRate: 0,
     takeoffStance: 1,
+    grab: null,
+    grabTime: 0,
+    bestGrab: null,
+    bestGrabTime: 0,
+    landImpact: 0,
+    sinceLand: 10,
     crashTime: 0,
     normal: { x: 0, y: 1, z: 0 },
     time: 0,
@@ -124,6 +214,18 @@ export function createRider(x: number, y: number, z: number, heading: number): R
 
 export function speedOf(s: RiderState): number {
   return Math.hypot(s.vel.x, s.vel.y, s.vel.z);
+}
+
+/** Carve radius (m) of the board on its edge: R = sidecut x cos(edge). Infinite below the engage angle. */
+export function carveRadius(edge: number): number {
+  const a = Math.abs(edge);
+  return a < PHYS.edgeEngage ? Number.POSITIVE_INFINITY : PHYS.sidecutRadius * Math.cos(a);
+}
+
+/** Lateral grip limit in m/s^2 for an edge angle on a slope whose normal has vertical component ny. */
+export function gripLimit(edge: number, ny: number): number {
+  const hold = PHYS.flatGrip + (1 - PHYS.flatGrip) * smoothstep(0, 0.25, Math.abs(edge));
+  return PHYS.gripG * PHYS.gravity * ny * hold;
 }
 
 /** Absolute spin in degrees rounded to the nearest 180. */
@@ -144,6 +246,15 @@ const scratchAhead: Vec3Like = { x: 0, y: 1, z: 0 };
 
 function dot(a: Vec3Like, b: Vec3Like): number {
   return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+function smoothstep(a: number, b: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+
+function wrapAngle(a: number): number {
+  return Math.atan2(Math.sin(a), Math.cos(a));
 }
 
 /** Board nose direction projected into the plane with normal n, normalised. */
@@ -167,13 +278,22 @@ function approach(current: number, target: number, rate: number, dt: number): nu
   return current + (target - current) * (1 - Math.exp(-rate * dt));
 }
 
+/** Moves `current` towards `target` by at most rate * dt. */
+function moveTowards(current: number, target: number, rate: number, dt: number): number {
+  const d = target - current;
+  const max = rate * dt;
+  return Math.abs(d) <= max ? target : current + Math.sign(d) * max;
+}
+
 /**
  * Advances the rider by dt seconds. Events that happened during the step are
  * pushed onto `events`.
  */
 export function stepRider(s: RiderState, input: RiderInput, ground: Ground, dt: number, events: RiderEvent[]): void {
   s.time += dt;
-  const steer = Math.max(-1, Math.min(1, input.steer));
+  const steer = Number.isFinite(input.steer) ? Math.max(-1, Math.min(1, input.steer)) : 0;
+  s.tuck = approach(s.tuck, input.tuck ? 1 : 0, 8, dt);
+  s.brake = approach(s.brake, input.brake && s.mode === 'ground' ? 1 : 0, 8, dt);
   if (s.mode === 'crashed') stepCrashed(s, ground, dt, events);
   else if (s.mode === 'air') stepAir(s, steer, input, ground, dt, events);
   else stepGround(s, steer, input, ground, dt, events);
@@ -202,6 +322,8 @@ function stepGround(
   s.normal.x = n.x;
   s.normal.y = n.y;
   s.normal.z = n.z;
+  s.sinceLand += dt;
+  s.grab = null;
 
   // Keep velocity in the tangent plane.
   const vn = dot(s.vel, n);
@@ -210,31 +332,81 @@ function stepGround(
   let vz = s.vel.z - n.z * vn;
   let speed = Math.hypot(vx, vy, vz);
 
-  // Steering turns the board. Slower turning when tucked.
-  const speedT = Math.min(1, speed / 25);
-  let turnRate = steer * (PHYS.turnRateSlow + (PHYS.turnRateFast - PHYS.turnRateSlow) * speedT);
-  if (input.tuck) turnRate *= 0.55;
-  s.heading += turnRate * dt;
+  let f = boardForward(s.heading, n);
+  let vf = vx * f.x + vy * f.y + vz * f.z;
+  if (Math.abs(vf) > 0.5) s.stance = vf >= 0 ? 1 : -1;
+  const braking = input.brake;
 
-  const f = boardForward(s.heading, n);
-  // side = n x f
+  // Edge angle: builds while steering towards the edge that turns the rider the
+  // way they steer (toe edge for right when riding forwards), relaxes when released.
+  // A tuck holds a lower edge; while charging an ollie, steering winds up a spin instead.
+  const edgeScale = (input.tuck ? 0.6 : 1) * (input.jump ? 0.25 : 1);
+  const edgeTarget = braking ? -PHYS.brakeEdge : steer * s.stance * PHYS.maxEdge * edgeScale;
+  const rate = Math.abs(edgeTarget) > Math.abs(s.edge) && Math.sign(edgeTarget) !== -Math.sign(s.edge) ? PHYS.edgeRate : PHYS.edgeRelease;
+  s.edge = moveTowards(s.edge, edgeTarget, rate, dt);
+
+  // Board yaw. A carving board turns along its sidecut arc at |vf| / R. Over the
+  // grip limit the travel line can only bend at aGrip / v; the board turns a
+  // little faster than that (a skid) until the slip angle reaches maxSkidSlip.
+  const radius = carveRadius(s.edge);
+  const kappa = Number.isFinite(radius) ? Math.sign(s.edge) / radius : 0;
+  const aGrip = braking ? PHYS.brakeG * G * n.y : gripLimit(s.edge, n.y);
+  const omegaCarve = vf * kappa;
+  const aReq = Math.abs(vf * omegaCarve);
+  const sideX = n.y * f.z - n.z * f.y;
+  const sideY = n.z * f.x - n.x * f.z;
+  const sideZ = n.x * f.y - n.y * f.x;
+  const vsNow = vx * sideX + vy * sideY + vz * sideZ;
+  const slipNow = Math.atan2(Math.abs(vsNow), Math.abs(vf));
+  let yawRate = omegaCarve;
+  if (aReq > aGrip && Math.abs(vf) > 0.5) {
+    const omegaTravel = aGrip / Math.abs(vf);
+    const excess = Math.abs(omegaCarve) - omegaTravel;
+    const room = Math.max(0, 1 - slipNow / PHYS.maxSkidSlip);
+    yawRate = Math.sign(omegaCarve) * (omegaTravel + PHYS.skidPivot * excess * room);
+  }
+  // Pivot steering at walking pace, where the sidecut alone barely turns the board.
+  const pivot = steer * PHYS.pivotRate * (1 - smoothstep(PHYS.pivotFadeStart, PHYS.pivotFadeEnd, speed));
+  yawRate += pivot * edgeScale;
+  if (braking && speed > 0.5) {
+    // Hockey stop: swing the board across the travel line onto the heel edge.
+    const travel = Math.atan2(vz, vx) + (s.stance < 0 ? Math.PI : 0);
+    const target = travel - s.stance * PHYS.brakeYaw;
+    yawRate += wrapAngle(target - s.heading) * PHYS.brakePivot;
+  } else if (slipNow > PHYS.maxSkidSlip + 0.05 && speed > 1) {
+    // Straighten the board after a hockey stop or a sketchy landing.
+    const sign = Math.sign(vsNow * vf) || 1;
+    yawRate += sign * PHYS.alignRate * (slipNow - PHYS.maxSkidSlip);
+  }
+  s.heading += yawRate * dt;
+
+  f = boardForward(s.heading, n);
+  // side = n x f (towards the toe side)
   const sx = n.y * f.z - n.z * f.y;
   const sy = n.z * f.x - n.x * f.z;
   const sz = n.x * f.y - n.y * f.x;
-
-  let vf = vx * f.x + vy * f.y + vz * f.z;
+  vf = vx * f.x + vy * f.y + vz * f.z;
   let vs = vx * sx + vy * sy + vz * sz;
 
-  // Edge grip: sideways speed bleeds away; carving redirects most of it along the board.
+  // Edge grip removes sideways speed, at most aGrip * dt per step. A clean
+  // carve redirects nearly all of it along the board; a skid keeps less.
   const slip = Math.atan2(Math.abs(vs), Math.abs(vf));
-  const grip = input.brake ? PHYS.skidGrip * 1.4 : slip < 0.9 ? PHYS.edgeGrip : PHYS.skidGrip;
-  // Energy-based: the redirected share keeps (efficiency x) its kinetic energy.
-  const newVs = vs * Math.exp(-grip * dt);
+  const wanted = Math.abs(vs) * (1 - Math.exp(-PHYS.edgeGrip * dt));
+  const removed = Math.min(wanted, aGrip * dt);
+  const saturated = wanted > aGrip * dt * 0.999;
+  const newVs = vs - Math.sign(vs) * removed;
   const removedSq = vs * vs - newVs * newVs;
-  const efficiency = input.brake ? 0 : PHYS.carveEfficiency * (slip < 0.9 ? 1 : 0.5);
+  const efficiency = braking ? 0 : saturated || slip > 0.9 ? PHYS.skidEfficiency : PHYS.carveEfficiency;
   const dir = vf >= 0 ? 1 : -1;
   vf = dir * Math.sqrt(vf * vf + removedSq * efficiency);
+  // Sideways acceleration the edge gave, towards the toe side when positive.
+  const aLat = (-Math.sign(vs) * removed) / dt;
   vs = newVs;
+  s.carveG = approach(s.carveG, aLat / G, 20, dt);
+  // Skid: how far the board slips sideways, or how far the carve asks past the grip limit.
+  const overGrip = aGrip > 0 && !braking ? smoothstep(1, 1.5, aReq / aGrip) : 0;
+  const skidTarget = Math.max(smoothstep(0.08, 0.3, slip), overGrip) * (speed > 1 ? 1 : speed);
+  s.skid = approach(s.skid, skidTarget, 14, dt);
 
   vx = f.x * vf + sx * vs;
   vy = f.y * vf + sy * vs;
@@ -251,6 +423,7 @@ function stepGround(
   s.crouch = approach(s.crouch, input.tuck ? 1 : input.jump ? 0.8 : input.brake ? 0.35 : 0.15, 10, dt);
   const drag = PHYS.dragUpright + (PHYS.dragTuck - PHYS.dragUpright) * (input.tuck ? 1 : 0);
   let decel = (PHYS.snowFriction + (input.brake ? PHYS.brakeFriction : 0)) * G * n.y + drag * speed * speed;
+  decel += PHYS.skidDrag * G * s.skid * (braking ? 0 : 1);
   if (speed > PHYS.maxSpeed) decel += PHYS.overspeedDrag * (speed - PHYS.maxSpeed);
   if (speed > 1e-6) {
     const newSpeed = Math.max(0, speed - decel * dt);
@@ -263,15 +436,16 @@ function stepGround(
 
   // Skating push on near-flat ground so the rider never gets stranded.
   if (input.tuck && speed < 4 && n.y > 0.99) {
-    vx += f.x * 1.6 * dt * (vf >= 0 ? 1 : -1);
-    vy += f.y * 1.6 * dt * (vf >= 0 ? 1 : -1);
-    vz += f.z * 1.6 * dt * (vf >= 0 ? 1 : -1);
+    vx += f.x * 1.6 * dt * dir;
+    vy += f.y * 1.6 * dt * dir;
+    vz += f.z * 1.6 * dt * dir;
   }
 
-  // Ollie: charge while held, pop on release.
+  // Ollie: charge while held (a held steer winds up a spin), pop on release.
   let popped = false;
   if (input.jump) {
     s.charge = Math.min(1, s.charge + dt / PHYS.ollieChargeTime);
+    s.windup = moveTowards(s.windup, steer, PHYS.windupRate, dt);
   } else if (s.charge > 0) {
     const pop = PHYS.ollieBase + PHYS.ollieCharge * s.charge;
     vx += n.x * pop;
@@ -279,11 +453,12 @@ function stepGround(
     vz += n.z * pop;
     s.charge = 0;
     popped = true;
+  } else {
+    s.windup = moveTowards(s.windup, 0, PHYS.windupRate * 1.5, dt);
   }
 
-  // Lean into the turn: the physical bank angle for this speed and turn rate.
-  const targetLean = Math.atan((speed * turnRate) / G);
-  s.lean = approach(s.lean, Math.max(-1, Math.min(1, targetLean)), 8, dt);
+  // Bank: the body leans so gravity balances the sideways push of the edge.
+  s.lean = approach(s.lean, Math.max(-1.1, Math.min(1.1, Math.atan(s.carveG))), 8, dt);
 
   s.vel.x = vx;
   s.vel.y = vy;
@@ -333,9 +508,22 @@ function beginAir(s: RiderState, f: Vec3Like, events: RiderEvent[], ollie: boole
   s.mode = 'air';
   s.airTime = 0;
   s.spin = 0;
-  s.spinRate = 0;
+  // A wound-up ollie leaves the ground already turning.
+  s.spinRate = ollie ? s.windup * PHYS.spinRate * PHYS.windupShare : 0;
+  s.windup = 0;
+  s.grab = null;
+  s.grabTime = 0;
+  s.bestGrab = null;
+  s.bestGrabTime = 0;
   s.takeoffStance = dot(s.vel, f) >= 0 ? 1 : -1;
   events.push({ type: 'takeoff', ollie, speed: speedOf(s) });
+}
+
+/** Which grab a press starts: plain = indy, with tuck = method, with brake = melon. */
+export function grabFor(input: RiderInput): GrabName {
+  if (input.tuck) return 'method';
+  if (input.brake) return 'melon';
+  return 'indy';
 }
 
 function stepAir(
@@ -355,11 +543,33 @@ function stepAir(
   s.vel.y -= s.vel.y * drag * dt;
   s.vel.z -= s.vel.z * drag * dt;
 
-  // Spin: yaw rate eases towards the steer input.
-  s.spinRate = approach(s.spinRate, steer * PHYS.spinRate, PHYS.spinResponse, dt);
+  // Grabs: held from the press until release; holding one steadies the spin.
+  if (input.grab) {
+    if (s.grab === null) {
+      s.grab = grabFor(input);
+      s.grabTime = 0;
+    }
+    s.grabTime += dt;
+    if (s.grabTime > s.bestGrabTime) {
+      s.bestGrabTime = s.grabTime;
+      s.bestGrab = s.grab;
+    }
+  } else {
+    s.grab = null;
+    s.grabTime = 0;
+  }
+
+  // Spin: builds towards the steered rate, coasts on its momentum when released.
+  if (s.grab === null) {
+    if (steer !== 0) s.spinRate = approach(s.spinRate, steer * PHYS.spinRate, PHYS.spinResponse, dt);
+    else s.spinRate = approach(s.spinRate, 0, PHYS.spinDecay, dt);
+  }
   s.heading += s.spinRate * dt;
   s.spin += s.spinRate * dt;
   s.charge = 0;
+  s.edge = moveTowards(s.edge, 0, PHYS.edgeRelease, dt);
+  s.carveG = approach(s.carveG, 0, 10, dt);
+  s.skid = approach(s.skid, 0, 10, dt);
   s.crouch = approach(s.crouch, 0.55, 6, dt);
   s.lean = approach(s.lean, 0, 4, dt);
 
@@ -385,10 +595,19 @@ function stepAir(
   const offset = tSpeed > 1 ? boardOffsetDeg(s.heading, tx, tz) : 0;
   const spinDeg = countSpinDeg(s.spin);
   const airTime = s.airTime;
+  const grab = s.bestGrabTime >= PHYS.minGrabTime ? s.bestGrab : null;
+  const grabTime = grab ? s.bestGrabTime : 0;
+  const stillGrabbing = s.grab !== null;
+  s.grab = null;
+  s.grabTime = 0;
+  s.landImpact = impact;
+  s.sinceLand = 0;
 
   if (impact > PHYS.maxImpact || offset > PHYS.cleanLandingDeg + 20) {
     s.mode = 'crashed';
     s.crashTime = 0;
+    s.edge = 0;
+    s.spinRate = 0;
     s.vel.x = tx * 0.5;
     s.vel.y = ty * 0.5;
     s.vel.z = tz * 0.5;
@@ -396,7 +615,8 @@ function stepAir(
     return;
   }
 
-  const clean = offset <= PHYS.cleanLandingDeg;
+  // Still holding the grab at touchdown makes for a sketchier landing.
+  const clean = offset <= PHYS.cleanLandingDeg * (stillGrabbing ? 0.5 : 1);
   // Absorb the impact; a sketchy landing scrubs more speed.
   const keep = clean ? 0.97 - impact * 0.008 : 0.7;
   s.vel.x = tx * keep;
@@ -404,6 +624,7 @@ function stepAir(
   s.vel.z = tz * keep;
   const f = boardForward(s.heading, n);
   const stanceNow = dot(s.vel, f) >= 0 ? 1 : -1;
+  s.stance = stanceNow;
   s.mode = 'ground';
   s.spinRate = 0;
   events.push({
@@ -413,6 +634,9 @@ function stepAir(
     airTime,
     switched: stanceNow !== s.takeoffStance,
     offsetDeg: offset,
+    grab,
+    grabTime,
+    impact,
   });
   s.spin = 0;
   s.airTime = 0;
@@ -425,6 +649,9 @@ export function crashRider(s: RiderState, reason: 'tree', events: RiderEvent[]):
   const spinDeg = s.mode === 'air' ? countSpinDeg(s.spin) : 0;
   s.mode = 'crashed';
   s.crashTime = 0;
+  s.edge = 0;
+  s.spinRate = 0;
+  s.grab = null;
   s.vel.x *= -0.15;
   s.vel.z *= -0.15;
   s.vel.y = 0;
@@ -446,6 +673,10 @@ function stepCrashed(s: RiderState, ground: Ground, dt: number, events: RiderEve
   s.pos.y = ground.heightAt(s.pos.x, s.pos.z);
   s.vel.y = 0;
   s.lean = approach(s.lean, 0, 3, dt);
+  s.carveG = approach(s.carveG, 0, 6, dt);
+  s.skid = approach(s.skid, 0, 6, dt);
+  s.charge = 0;
+  s.windup = 0;
   if (s.crashTime >= PHYS.crashDuration) {
     // Back on the board, facing down the fall line.
     const len = Math.hypot(n.x, n.z);
@@ -457,6 +688,7 @@ function stepCrashed(s: RiderState, ground: Ground, dt: number, events: RiderEve
     s.crashTime = 0;
     s.spin = 0;
     s.airTime = 0;
+    s.stance = 1;
     events.push({ type: 'recovered' });
   }
 }
