@@ -86,6 +86,39 @@ vec4 stz_triNoised(vec3 p, vec3 w, float k) {
   vec3 g = vec3(0.0, x.z, x.y) * w.x + vec3(y.y, 0.0, y.z) * w.y + vec3(z.y, z.z, 0.0) * w.z;
   return vec4(v, g * k);
 }
+// Gradient noise with its analytic derivative (iq), quintic fade. Lit at a grazing angle, value
+// noise used as a bump shows its square cells; gradient noise does not. The lattice index wraps
+// every 512 cells so the hash keeps its precision far from the origin.
+vec2 stz_grad2(vec2 i) {
+  float a = 6.2831853 * stz_hash(mod(i, 512.0));
+  return vec2(cos(a), sin(a));
+}
+vec3 stz_gnoised(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  vec2 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+  vec2 ga = stz_grad2(i);
+  vec2 gb = stz_grad2(i + vec2(1.0, 0.0));
+  vec2 gc = stz_grad2(i + vec2(0.0, 1.0));
+  vec2 gd = stz_grad2(i + vec2(1.0, 1.0));
+  float va = dot(ga, f);
+  float vb = dot(gb, f - vec2(1.0, 0.0));
+  float vc = dot(gc, f - vec2(0.0, 1.0));
+  float vd = dot(gd, f - vec2(1.0, 1.0));
+  float k4 = va - vb - vc + vd;
+  return vec3(
+    va + u.x * (vb - va) + u.y * (vc - va) + u.x * u.y * k4,
+    ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd) + du * (u.yx * k4 + vec2(vb, vc) - va)
+  );
+}
+// World-space gradient of one octave of gradient noise, projected three ways at frequency k.
+vec3 stz_triGrad(vec3 p, vec3 w, float k) {
+  vec3 x = stz_gnoised(p.zy * k);
+  vec3 y = stz_gnoised(p.xz * k);
+  vec3 z = stz_gnoised(p.xy * k);
+  return (vec3(0.0, x.z, x.y) * w.x + vec3(y.y, 0.0, y.z) * w.y + vec3(z.y, z.z, 0.0) * w.z) * k;
+}
 float stz_fbm(vec2 p) {
   float v = 0.0;
   float amp = 0.5;
@@ -283,9 +316,10 @@ vec2 stzGroomDir;   // the course's direction there (unit, horizontal)`,
     float near = 1.0 - smoothstep(300.0, 900.0, dist);
     vec4 b1 = stz_triNoised(vStzWorldPos, tw, 0.11);
     vec4 b2 = stz_triNoised(vStzWorldPos + 13.1, tw, 0.47);
-    // Joints: a few long dark seams (the noise's zero line, bent by the blotches so it does not read as a maze).
+    // Joints: a few dark seams (the noise's zero line, bent by the blotches so it does not read as a maze),
+    // broken into runs of a few metres so they read as fractures rather than contour lines on a map.
     float crack = 1.0 - abs(2.0 * stz_triNoised(vStzWorldPos + 5.7 + b1.yzw * 6.0, tw, 0.21).x - 1.0);
-    crack = smoothstep(0.95, 0.995, crack) * (1.0 - smoothstep(60.0, 260.0, dist));
+    crack = smoothstep(0.95, 0.995, crack) * (1.0 - smoothstep(60.0, 260.0, dist)) * smoothstep(0.5, 0.68, b2.x);
     rockTone = mix(rockTone, rockTone * 0.55 + b1.x * 0.45 + (b2.x - 0.5) * 0.3, near) - crack * 0.28;
   }
 #endif
@@ -392,10 +426,10 @@ normal = normalize((viewMatrix * vec4(stzN, 0.0)).xyz);
   float rockAmt = 1.0 - stzSnow;
   if (rockAmt > 0.01 && d < 700.0) {
     vec3 tw = stz_triWeights(stzN);
-    vec3 rb = stz_triNoised(vStzWorldPos, tw, 0.11).yzw * 0.5 + stz_triNoised(vStzWorldPos + 13.1, tw, 0.47).yzw * 0.25;
-    rb += stz_triNoised(vStzWorldPos + 29.3, tw, 1.9).yzw * 0.06 * (1.0 - smoothstep(0.05, 0.25, fw));
+    vec3 rb = stz_triGrad(vStzWorldPos, tw, 0.11) * 0.5 + stz_triGrad(vStzWorldPos + 13.1, tw, 0.47) * 0.25;
+    rb += stz_triGrad(vStzWorldPos + 29.3, tw, 1.9) * 0.06 * (1.0 - smoothstep(0.05, 0.25, fw));
     rb -= stzN * dot(rb, stzN);
-    vec3 nw = normalize(stzN - rb * rockAmt * (1.0 - smoothstep(350.0, 700.0, d)) * 1.6);
+    vec3 nw = normalize(stzN - rb * rockAmt * (1.0 - smoothstep(350.0, 700.0, d)) * 1.3);
     normal = normalize(mix(normal, (viewMatrix * vec4(nw, 0.0)).xyz, rockAmt));
   }
 #ifdef STZ_TRAILS
@@ -472,6 +506,6 @@ export function setTerrainShaderLow(material: MeshStandardMaterial, kind: Terrai
   if (low) defines['STZ_LOW'] = '';
   if (kind === 'tile' && !low) defines['STZ_TRAILS'] = '';
   material.defines = defines;
-  material.customProgramCacheKey = () => `steez-terrain-v9-${kind}-${low ? 'low' : 'full'}`;
+  material.customProgramCacheKey = () => `steez-terrain-v10-${kind}-${low ? 'low' : 'full'}`;
   material.needsUpdate = true;
 }
