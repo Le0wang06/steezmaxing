@@ -242,6 +242,17 @@ window.__steez = {
     const { min, max } = spot.terrain.near.minMax();
     return { min, max, trees: spot.forest.count, spacing: spot.terrain.near.spacing };
   },
+  /** Renders `frames` frames back to back, forcing the GPU to finish each one; average ms per frame. */
+  benchRender: (frames = 60) => {
+    const gl = world.renderer.getContext();
+    const pixel = new Uint8Array(4);
+    const t0 = performance.now();
+    for (let k = 0; k < frames; k++) {
+      world.render();
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    }
+    return (performance.now() - t0) / frames;
+  },
   gl: () => {
     const gl = world.renderer.getContext();
     const ext = gl.getExtension('WEBGL_debug_renderer_info');

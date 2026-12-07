@@ -25,8 +25,8 @@ import { createTreeMeshes } from './trees.ts';
 
 /** Direction towards the sun: south-west, about 30 degrees up (z is south). */
 export const SUN_DIR = new Vector3(-0.58, 0.5, 0.64).normalize();
-const HORIZON = new Color(0.62, 0.72, 0.84);
-const ZENITH = new Color(0.12, 0.27, 0.56);
+const HORIZON = new Color(0.52, 0.65, 0.82);
+const ZENITH = new Color(0.09, 0.22, 0.5);
 const SHADOW_HALF = 28;
 const SHADOW_MAP = 2048;
 

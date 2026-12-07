@@ -1,0 +1,30 @@
+import { defineConfig, devices } from '@playwright/test';
+
+// The dev server runs on 5180 (strict). On macOS, ask headless Chromium for the
+// Metal GPU backend; elsewhere Chromium picks its own (often software) WebGL.
+// SOFTWARE_GL=1 forces SwiftShader (CPU rendering) to measure the worst case.
+const gpuArgs = process.env['SOFTWARE_GL']
+  ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']
+  : process.platform === 'darwin'
+    ? ['--use-angle=metal', '--ignore-gpu-blocklist']
+    : ['--ignore-gpu-blocklist'];
+
+export default defineConfig({
+  testDir: 'tests/e2e',
+  timeout: 180_000,
+  fullyParallel: false,
+  workers: 1,
+  reporter: [['list']],
+  use: {
+    baseURL: 'http://localhost:5180',
+    viewport: { width: 1280, height: 720 },
+    launchOptions: { args: gpuArgs },
+  },
+  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 720 } } }],
+  webServer: {
+    command: 'npm run dev',
+    url: 'http://localhost:5180',
+    reuseExistingServer: !process.env['CI'],
+    timeout: 60_000,
+  },
+});

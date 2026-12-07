@@ -8,6 +8,7 @@ import {
   Color,
   ExtrudeGeometry,
   Group,
+  Matrix4,
   Mesh,
   MeshStandardMaterial,
   Quaternion,
@@ -118,7 +119,10 @@ export class RiderModel {
   private readonly head: Group;
   private readonly hips = new Vector3();
   private readonly tilt = new Quaternion();
-  private readonly yaw = new Quaternion();
+  private readonly fwd = new Vector3();
+  private readonly up = new Vector3();
+  private readonly side = new Vector3();
+  private readonly basis = new Matrix4();
 
   constructor() {
     const jacket = new MeshStandardMaterial({ color: JACKET, roughness: 0.7 });
@@ -182,16 +186,24 @@ export class RiderModel {
   update(s: RiderState, smoothedNormal: Vector3, dt: number): void {
     this.root.position.set(s.pos.x, s.pos.y, s.pos.z);
 
-    // Yaw to the heading (physics heading runs from +x towards +z; three's rotation.y runs the other way).
-    this.yaw.setFromAxisAngle(Y_AXIS, -s.heading);
-    // Tilt the whole rider so the board sits on the slope (in the air, ease back to level).
-    const target = s.mode === 'air' ? Y_AXIS : smoothedNormal;
-    this.tilt.setFromUnitVectors(Y_AXIS, target);
-    this.root.quaternion.slerp(this.tilt.multiply(this.yaw), Math.min(1, dt * (s.mode === 'air' ? 6 : 14)));
+    // Orientation: the nose follows the heading and pitches with the slope along
+    // it, but the body stays upright across the slope (the board edges in,
+    // the rider does not tip over sideways on a traverse). Lean is added below.
+    const ch = Math.cos(s.heading);
+    const sh = Math.sin(s.heading);
+    const n = smoothedNormal;
+    const pitch = s.mode === 'air' ? 0 : -(n.x * ch + n.z * sh) / Math.max(0.2, n.y);
+    this.fwd.set(ch, pitch, sh).normalize();
+    this.up.set(0, 1, 0).addScaledVector(this.fwd, -this.fwd.y).normalize();
+    this.side.crossVectors(this.fwd, this.up);
+    this.basis.makeBasis(this.fwd, this.up, this.side);
+    this.tilt.setFromRotationMatrix(this.basis);
+    this.root.quaternion.slerp(this.tilt, Math.min(1, dt * (s.mode === 'air' ? 8 : 16)));
 
     const crouch = s.crouch;
     const hipHeight = 0.95 - 0.33 * crouch;
-    const lean = s.mode === 'crashed' ? 0 : s.lean;
+    // Show part of the physical bank angle: full bank reads as lying down at speed.
+    const lean = s.mode === 'crashed' ? 0 : Math.max(-0.55, Math.min(0.55, s.lean * 0.5));
     // Hips shift over the toe or heel edge when leaning; chest pitches forward when crouched.
     this.hips.set(0, hipHeight, 0.04 + 0.12 * crouch);
     const knees = new Vector3(0.05, 0, 1);
@@ -203,7 +215,7 @@ export class RiderModel {
       span(leg.thigh, knee, hip);
     }
 
-    const forward = 0.25 + 0.45 * crouch;
+    const forward = 0.12 + 0.4 * crouch;
     const chest = new Vector3(this.hips.x, this.hips.y + TORSO * Math.cos(forward), this.hips.z + TORSO * Math.sin(forward));
     span(this.torso, this.hips, chest);
     this.head.position.set(chest.x - 0.02, chest.y + 0.2, chest.z + 0.03);

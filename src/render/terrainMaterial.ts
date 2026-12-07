@@ -79,16 +79,19 @@ export function createTerrainMaterial(options: TerrainMaterialOptions): MeshStan
           float fine = mix(0.5, stz_noise(wp * 0.6), fineFade);
           float up = normalize(vStzWorldNormal).y;
           // Snow holds up to roughly 38-46 degrees; the boundary wanders with noise.
-          float jitter = (broad - 0.5) * 0.12 + (mid - 0.5) * 0.06;
-          float rockFull = 0.70 + jitter;
-          float rockStart = 0.80 + jitter;
+          // A wide, noisy transition: a narrow one traces the 13 m triangles as hatching.
+          float jitter = (broad - 0.5) * 0.14 + (mid - 0.5) * 0.10;
+          float rockFull = 0.64 + jitter;
+          float rockStart = 0.84 + jitter;
           stzRock = 1.0 - smoothstep(rockFull, rockStart, up);
           // Wind-scoured patches show a little rock on moderately steep ground too.
           stzRock = max(stzRock, smoothstep(0.78, 0.92, mid) * (1.0 - smoothstep(0.80, 0.92, up)) * 0.8);
           vec3 snow = vec3(0.90, 0.93, 0.97) * (0.96 + 0.04 * fine) - vec3(0.03, 0.02, 0.0) * (broad - 0.5);
-          float strata = 0.5 + 0.5 * sin(vStzWorldPos.y * 0.35 + broad * 9.0);
-          vec3 rockDark = vec3(0.13, 0.125, 0.12);
-          vec3 rockLight = vec3(0.30, 0.285, 0.265);
+          // Bands in the rock; faded out with distance before they alias into stripes.
+          float strataFade = 1.0 - smoothstep(300.0, 1200.0, dist);
+          float strata = mix(0.5, 0.5 + 0.5 * sin(vStzWorldPos.y * 0.35 + broad * 9.0), strataFade);
+          vec3 rockDark = vec3(0.19, 0.18, 0.17);
+          vec3 rockLight = vec3(0.38, 0.36, 0.33);
           vec3 rock = mix(rockDark, rockLight, clamp(mid * 0.8 + strata * 0.35 + fine * 0.15 - 0.15, 0.0, 1.0));
           // Snow lodged on ledges of the rock.
           float ledge = smoothstep(0.55, 0.75, up) * smoothstep(0.55, 0.8, fine * 0.5 + mid * 0.6);
@@ -96,10 +99,14 @@ export function createTerrainMaterial(options: TerrainMaterialOptions): MeshStan
           diffuseColor.rgb = mix(snow, rock, stzRock);
           // Forest canopy below the tree line on gentler ground, in clumps.
           float below = 1.0 - smoothstep(uTreeLine - 160.0, uTreeLine + 40.0, vStzWorldPos.y);
-          float gentle = smoothstep(0.78, 0.88, up);
-          float clumps = smoothstep(0.25, 0.55, stz_fbm(wp * 0.0035 + 3.1));
-          float forest = below * gentle * clumps * uForestTint * (1.0 - stzRock);
-          vec3 canopy = mix(vec3(0.055, 0.09, 0.075), snow * 0.7, 0.12 + 0.12 * mid);
+          float gentle = smoothstep(0.76, 0.9, up);
+          // Dense well below the line, patchy close to it.
+          float depth = smoothstep(uTreeLine - 160.0, uTreeLine - 600.0, vStzWorldPos.y);
+          // Stand-sized clumps up close; an even canopy far away (where clumps would turn into camouflage blotches).
+          float clumps = mix(0.62, smoothstep(0.3, 0.6, stz_fbm(wp * 0.011 + 3.1)), 1.0 - smoothstep(3000.0, 11000.0, dist));
+          float cover = mix(clumps, 0.6 + 0.4 * clumps, depth);
+          float forest = below * gentle * cover * uForestTint * (1.0 - stzRock);
+          vec3 canopy = mix(vec3(0.06, 0.095, 0.08), snow * 0.7, 0.14 + 0.16 * mid);
           diffuseColor.rgb = mix(diffuseColor.rgb, canopy, forest);
         }`,
       )
@@ -127,6 +134,6 @@ export function createTerrainMaterial(options: TerrainMaterialOptions): MeshStan
       );
   };
   // Distinct program cache key so other standard materials are not affected.
-  material.customProgramCacheKey = () => 'steez-terrain-v2';
+  material.customProgramCacheKey = () => 'steez-terrain-v5';
   return material;
 }
