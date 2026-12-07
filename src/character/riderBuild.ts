@@ -2,16 +2,22 @@
 // garments, the body triangles left visible, and where each boot sole sits.
 
 import { Vector3 } from 'three';
+import type { Discipline } from '../game/discipline.ts';
 import type { BodyData } from './bodyData.ts';
 import { buildGarment, exposedBodyIndex, weld, type GarmentGeometry } from './outfit.ts';
-import { OUTFIT, skinVisible } from './wardrobe.ts';
+import { OUTFIT, SKI_OUTFIT, skinVisible } from './wardrobe.ts';
 import type { BindingSpec } from './animator.ts';
 
 export interface RiderBuild {
+  readonly discipline: Discipline;
   readonly garments: readonly GarmentGeometry[];
   readonly skinIndex: Uint32Array;
+  /** Boot soles: lead is the left foot (towards the nose in a regular board stance), rear the right. */
   readonly soles: { readonly lead: BindingSpec; readonly rear: BindingSpec };
 }
+
+/** Name of the boot garment each discipline wears. */
+export const BOOT_GARMENT: Readonly<Record<Discipline, string>> = { snowboard: 'boots', ski: 'skiBoots' };
 
 /** Sole centre of one boot: middle of its footprint, at the bottom of the sole. */
 function soleOf(boots: GarmentGeometry, side: 1 | -1): Vector3 {
@@ -36,12 +42,17 @@ function soleOf(boots: GarmentGeometry, side: 1 | -1): Vector3 {
   return new Vector3((minX + maxX) / 2, minY, (minZ + maxZ) / 2);
 }
 
-export function buildRider(body: BodyData): RiderBuild {
+/**
+ * Dresses the (already slimmed, see physique.ts) body for a discipline: the
+ * same clothes either way, snowboard boots or ski boots under them.
+ */
+export function buildRider(body: BodyData, discipline: Discipline = 'snowboard'): RiderBuild {
   const welded = weld(body);
-  const garments = OUTFIT.map((spec) => buildGarment(body, welded, spec));
-  const boots = garments.find((g) => g.name === 'boots');
-  if (!boots) throw new Error('Outfit has no boots');
+  const garments = (discipline === 'ski' ? SKI_OUTFIT : OUTFIT).map((spec) => buildGarment(body, welded, spec));
+  const boots = garments.find((g) => g.name === BOOT_GARMENT[discipline]);
+  if (!boots) throw new Error(`Outfit has no ${BOOT_GARMENT[discipline]}`);
   return {
+    discipline,
     garments,
     skinIndex: exposedBodyIndex(body, skinVisible),
     // The character's left foot (+x in the T-pose) is the lead foot in a regular stance.

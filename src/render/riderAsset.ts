@@ -5,14 +5,19 @@
 import { SRGBColorSpace, type Bone, type Group, type SkinnedMesh, type Texture } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { BodyData } from '../character/bodyData.ts';
+import { jointPositions, slimBody } from '../character/physique.ts';
+import { Rig } from '../character/rig.ts';
 import { buildRider, type RiderBuild } from '../character/riderBuild.ts';
+import type { Discipline } from '../game/discipline.ts';
 
 export interface RiderAsset {
   /** The glTF scene (the armature with the body mesh); clone it per model. */
   readonly scene: Group;
+  /** The body slimmed to an athletic build (physique.ts); the outfit grows from it. */
   readonly body: BodyData;
-  readonly build: RiderBuild;
   readonly skinMap: Texture | null;
+  /** The outfit for a discipline, built on first use and kept. */
+  build(discipline: Discipline): RiderBuild;
 }
 
 export const RIDER_MODEL_URL = `${import.meta.env.BASE_URL}models/rider.glb`;
@@ -53,7 +58,7 @@ async function load(url: string): Promise<RiderAsset> {
   const index = g.getIndex();
   if (!index) throw new Error('rider.glb has no index');
   const bones: Bone[] = mesh.skeleton.bones;
-  const body: BodyData = {
+  const raw: BodyData = {
     positions: Float32Array.from(attr('position')),
     normals: Float32Array.from(attr('normal')),
     skinIndex: Uint16Array.from(attr('skinIndex')),
@@ -64,5 +69,15 @@ async function load(url: string): Promise<RiderAsset> {
   const material = mesh.material as { map?: Texture | null };
   const skinMap = material.map ?? null;
   if (skinMap) skinMap.colorSpace = SRGBColorSpace;
-  return { scene, body, build: buildRider(body), skinMap };
+  const body = slimBody(raw, jointPositions(new Rig(bones).bindP));
+  const builds = new Map<Discipline, RiderBuild>();
+  const build = (d: Discipline): RiderBuild => {
+    let b = builds.get(d);
+    if (!b) {
+      b = buildRider(body, d);
+      builds.set(d, b);
+    }
+    return b;
+  };
+  return { scene, body, skinMap, build };
 }

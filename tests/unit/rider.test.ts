@@ -5,6 +5,7 @@ import { blendPoses, POSE_NAMES, POSES, zeroWeights } from '../../src/character/
 import { targetWeights, weightSum } from '../../src/character/poseWeights.ts';
 import { Rig } from '../../src/character/rig.ts';
 import { buildRider } from '../../src/character/riderBuild.ts';
+import { jointPositions, slimBody } from '../../src/character/physique.ts';
 import { Autopilot, timeToLand } from '../../src/game/autopilot.ts';
 import { createRider, crashRider, PHYS, type RiderState } from '../../src/game/physics.ts';
 import { GameSim, SIM_DT } from '../../src/game/sim.ts';
@@ -29,8 +30,8 @@ function ridge(): Heightmap {
 
 describe('rider outfit', () => {
   it('builds every garment as a valid skinned shell of the base body', async () => {
-    const { body } = await loadRiderFixture();
-    const build = buildRider(body);
+    const { body, bones } = await loadRiderFixture();
+    const build = buildRider(slimBody(body, jointPositions(new Rig(bones).bindP)));
     const names = build.garments.map((g) => g.name);
     expect(names).toEqual(['boots', 'pants', 'jacket', 'gloves', 'gaiter', 'helmet', 'goggles']);
     const head = body.boneNames.indexOf('Head');
@@ -66,7 +67,7 @@ describe('pose blending', () => {
     const sim = new GameSim(hm, findStart(hm, findSummit(hm, 0, 0, 300)), null);
     const pilot = new Autopilot();
     const { body, bones } = await loadRiderFixture();
-    const anim = new RiderAnimator(new Rig(bones), buildRider(body).soles);
+    const anim = new RiderAnimator(new Rig(bones), buildRider(slimBody(body, jointPositions(new Rig(bones).bindP))).soles);
     const n = new Vector3(0, 1, 0);
     const ground = { heightAt: (x: number, z: number) => hm.heightAt(x, z) };
     let crashed = false;
@@ -104,7 +105,7 @@ describe('pose blending', () => {
 describe('leg IK on the real skeleton', () => {
   it('keeps both boot soles within 1 cm of the bindings, knees bending forwards, over a whole autopilot run', async () => {
     const { body, bones } = await loadRiderFixture();
-    const build = buildRider(body);
+    const build = buildRider(slimBody(body, jointPositions(new Rig(bones).bindP)));
     const rig = new Rig(bones);
     const anim = new RiderAnimator(rig, build.soles);
     const hm = ridge();
@@ -164,7 +165,7 @@ describe('leg IK on the real skeleton', () => {
   it('a standing rider at rest keeps the feet on the bindings and the pelvis above them', async () => {
     const { body, bones } = await loadRiderFixture();
     const rig = new Rig(bones);
-    const anim = new RiderAnimator(rig, buildRider(body).soles);
+    const anim = new RiderAnimator(rig, buildRider(slimBody(body, jointPositions(new Rig(bones).bindP))).soles);
     const s = createRider(0, 0, 0, 0);
     anim.update(s, new Vector3(0, 1, 0), 1 / 60, { heightAt: () => 0 }, 3);
     bones[0]?.updateMatrixWorld(true);
