@@ -255,7 +255,8 @@ export function createLensMaterial(envMap: Texture | null): MeshPhysicalMaterial
     clearcoatRoughness: 0.02,
     iridescence: 0.85,
     iridescenceIOR: 1.6,
-    iridescenceThicknessRange: [300, 700],
+    iridescenceThicknessMinimum: 300,
+    iridescenceThicknessMaximum: 700,
     envMap,
     envMapIntensity: 2.2,
   });
