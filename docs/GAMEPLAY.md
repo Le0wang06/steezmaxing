@@ -1,0 +1,230 @@
+# Gameplay
+
+How a run works, every rule and number behind it, and where the ideas came from.
+The numbers live in code; this page names the file for each so it can be checked.
+
+## The loop
+
+1. **Menu.** Pick Snowboard or Ski, pick Race or Free ride, then one click (or a
+   number key 1 to 5) on a mountain. "Explore the globe" hands off to the globe
+   view; "Drop a pin" rides any latitude and longitude.
+2. **Load.** Elevation tiles stream in and the terrain builds (usually a few
+   seconds). The course is laid down the fall line from the start spot.
+3. **Ride.** The clock starts on the first physics step. Ride through the gates,
+   land tricks to build a combo, cross the finish.
+4. **Results.** About 1.4 s after the finish the rider coasts to a stop on a brake
+   and the results open: time with penalties, score, personal bests, stats and
+   the three goals for that mountain. Enter rides again from the top;
+   Esc goes back to the mountains.
+
+R restarts at any time. Esc or P pauses (Resume, Restart run, Settings,
+Explore the globe, Quit to mountains). Switching tabs pauses too.
+
+Free ride keeps the old open-mountain mode: no gates, no clock, no bests, a
+running free-ride timer, altitude and drop on the HUD.
+
+## The course (`src/game/course.ts`, `COURSE`)
+
+The start spot already traces the fall line downhill in 10 m steps
+(`src/terrain/startPoint.ts`). The course is the first part of that line:
+
+| Rule | Value |
+|---|---|
+| Course length | until the line has dropped 2000 m, or the whole line if it drops less |
+| Shortest course | 250 m long and 60 m of drop; anything flatter has no race and says "Too flat" |
+| First gate | 110 m down the line, centred on it |
+| Gate spacing | every 210 m |
+| Gate stagger | later gates alternate 12 m left and right of the line |
+| Gate opening | 16 m (8 m each side of the centre) |
+| Trees | a gate whose opening holds a tree slides 3, 6, 9 or 12 m (towards the line first) until it is clear |
+| Finish | the end of the line, at least 120 m past the last gate, 52 m wide |
+
+Measured on the presets: Whistler's whole line is the course (4,620 m long,
+1,470 m of drop, 21 gates); Mount Hood's comes to 19 gates. The three higher
+peaks drop more than 2,000 m, so their courses stop at the 2,000 m mark. Par on
+Whistler works out to 4:00 (4,620 m at 19.5 m/s, rounded up to 5 s).
+
+## Race rules (`src/game/run.ts`, `RULES`)
+
+A gate is a line across the slope. Each physics step checks whether the rider's
+path crossed the next gate line from uphill to downhill.
+
+- **Pass:** the crossing point is inside the opening (within 8 m of the gate centre).
+- **Miss:** the crossing is outside the flags, or the rider crosses a later gate
+  first (every skipped gate counts as missed). Crossings more than 120 m from a
+  gate centre (150 m for the finish) are ignored, so a far-off line does not count.
+- **Penalty:** 5 s per missed gate, added to the clock at the finish.
+- **Finish:** crossing the finish line anywhere within 150 m of its centre ends
+  the run; gates not yet taken count as missed.
+- **Off course:** more than 90 m from the course line shows "Off course. Head for
+  the flags, or restart." The next-gate arrow keeps pointing at the gate. There
+  is no forced reset.
+
+Final time = clock + 5 s x missed gates. Results show both parts.
+
+## Tricks and the combo (`src/game/run.ts`)
+
+The trick scorer (owned by the rider code) awards base points for landed tricks.
+The race multiplies them by a combo:
+
+| Chain | Multiplier |
+|---|---|
+| 1st trick | x1 |
+| 2nd | x1.5 |
+| 3rd | x2 |
+| 4th | x2.5 |
+| ... | +0.5 each, capped at x4 |
+
+- The chain stays alive for 10 s after the last trick or clean gate (a gate
+  passed inside the flags refreshes the window but does not add to the chain).
+- A wipeout ends the chain at once ("Wipeout. Combo ended at N tricks").
+- Running out of window ends it quietly.
+- Score is never lost; only the multiplier resets.
+
+## Goals per mountain (`src/game/goals.ts`)
+
+Three goals for every course, one or two easy and one stretch:
+
+1. **Reach the finish.**
+2. **Land a 360 or bigger** (any landed spin of 360 degrees or more).
+3. **Every gate, under par.** Par = course length / 19.5 m/s (about 70 km/h),
+   rounded up to 5 s. A clean run at a strong pace, no missed gates.
+
+Goals met are kept per mountain and discipline (a bitmask, so a goal stays met
+once done). Mountain cards show "Best m:ss.cc · N/3 goals".
+
+## Results stats
+
+Time (with the penalty breakdown), score (tricks and best combo), personal best
+time and score with the difference, then: gates passed of total, top speed,
+total air time (every landing, trick or not), best trick (name and points after
+the combo). Autopilot runs show results but are never saved.
+
+## Personal bests and storage
+
+All in `localStorage`, every read and write guarded so a blocked or full store
+never breaks a run.
+
+| Key | What |
+|---|---|
+| `steez:bests:v1` | per `mountain/discipline`: best time, best score, runs, goals met. Mountain = preset id or `spot:lat,lon` to 4 decimals |
+| `steez:settings:v1` | quality, volume, mute, invert steering, show FPS, last mode, discipline |
+| `steez:onboarding:v1` | which control hints were learned and whether the race tip was seen |
+| `steez:ghost:v1:<mountain/discipline>` | the inputs of the best run, one per physics step, run-length encoded, tagged with physics version 1 (no ghost playback yet) |
+
+Free rides and autopilot runs are not recorded.
+
+## Controls
+
+| Action | Keyboard (by key position) | Gamepad (standard mapping) | Touch |
+|---|---|---|---|
+| Carve / spin | A D or arrows | left stick or d-pad | slide the steering pad |
+| Tuck | W or up | stick up, RT or d-pad up | Tuck |
+| Brake | S or down | stick down, LT or d-pad down | Brake |
+| Ollie | hold Space, release to pop | hold A | hold Ollie |
+| Grab (in the air) | E or Shift (with W a method, with S a melon) | B or X | Grab |
+| Restart | R | Y or Back | pause, then Restart |
+| Pause | Esc or P | Start | pause button |
+| Ride again (results) | Enter | A or Start | Ride again |
+
+Keys are read by `KeyboardEvent.code`, so they sit in the same place on AZERTY or
+Dvorak. In menus the gamepad moves focus with the d-pad or stick (with repeat),
+A clicks, B goes back. Every input device feeds one rider input
+(`src/game/devices.ts`); the HUD hints follow whichever device was used last.
+
+Touch: phones and tablets in landscape get a steering pad under the left thumb
+(how far you slide sets how hard you carve, full at 70% of the half-width) and
+hold buttons under the right. Portrait shows "Turn your phone sideways" and
+holds the game paused.
+
+## First-run hints (`src/ui/onboarding.ts`)
+
+Four chips along the bottom (carve, tuck, brake, ollie) in the current device's
+words. Each fades out the first time that control is used and stays gone on
+later visits. The race tip ("Ride between the flags. A missed gate adds 5 s.")
+shows until the first gate is taken. Nothing blocks riding; the hints are never
+a tutorial screen.
+
+## Sound (`src/audio/audio.ts`)
+
+All synthesised in the browser with Web Audio (noise and oscillators), so
+there are no files to download or license.
+
+- **Wind:** lowpassed noise; level and brightness rise with speed, full at
+  27.8 m/s (about 100 km/h).
+- **Edge hiss:** bandpassed noise scaled by speed and how hard the board turns;
+  louder on a brake.
+- **One-shots:** landing thump (scaled by air time, from 0.22 s up), wipeout,
+  gate chime, missed-gate buzz, combo tick, finish sting, soft UI clicks with
+  pitch varied by up to 6% so repeats do not sound mechanical.
+- A limiter on the master bus; master volume is volume squared (closer to how
+  loudness is heard). Mute and volume persist.
+- Audio starts only after a user gesture, resumes after iOS interrupts it, and
+  suspends while the tab is hidden.
+
+## Settings (`src/game/settings.ts`, `src/ui/screens.ts`)
+
+Graphics quality (Auto, Low, Medium, High), Ride on (Snowboard, Ski), volume,
+mute, invert steering, show frames per second. Everything persists. Two
+settings are announced to other parts of the game as window events:
+
+```js
+window.dispatchEvent(new CustomEvent('steez:quality', { detail: 'low' }));          // renderer
+window.dispatchEvent(new CustomEvent('steez:discipline', { detail: 'ski' }));       // rider
+```
+
+Each fires once at startup, on every change, and the discipline fires again
+right before each ride starts.
+
+## Globe hand-off (window events)
+
+The globe view (`src/globe/*`) and the game talk only through events:
+
+| Event | Sent by | Detail |
+|---|---|---|
+| `steez:open-globe` | menu and pause "Explore the globe" | `{ lat, lon }` of the loaded mountain, or `{}` |
+| `steez:spawn` | the globe, when a spot is picked | `{ lat, lon, name }`; invalid coordinates are ignored |
+| `steez:ride-ready` | the game, once the terrain is built and the rider can move | `{ lat, lon, name }` |
+
+A spawn starts a ride exactly like the drop-a-pin form, in the current mode and
+discipline.
+
+## What came from where
+
+Every link below was opened while writing this.
+
+- **CrazyGames requirements**
+  ([intro](https://docs.crazygames.com/requirements/intro/),
+  [gameplay](https://docs.crazygames.com/requirements/gameplay/),
+  [technical](https://docs.crazygames.com/requirements/technical/)).
+  Taken: land in gameplay within one click and inside 20 seconds; resume the
+  audio context in a touch or click handler for iOS; `user-select: none` on the
+  game; read keys by `KeyboardEvent.code`; P as well as Esc for pause; physics
+  that behaves the same at 60, 144 and 165 Hz (the sim already steps at a fixed
+  120 Hz); stay playable on a 4 GB Chromebook (the Low quality level).
+- **Poki**
+  ([working with Poki](https://developers.poki.com/guide/working-with-poki),
+  [player fit test](https://developers.poki.com/guide/player-fit-test),
+  [inspector](https://developers.poki.com/guide/inspector)).
+  Taken: the player-fit bar (average playtime over 3 minutes; early quits point
+  at onboarding, an unclear goal or a slow start). That is why the race tip
+  states the goal in one line, the hints are skippable chips, and R and Enter
+  restart instantly.
+- **Bruno Simon's folio-2025**
+  ([repository](https://github.com/brunosimon/folio-2025), README and
+  `sources/Game/Inputs/Inputs.js`, `Gamepad.js`).
+  Taken: map every device to named actions and switch hints to the last device
+  used; a virtual joystick for touch (ours is a one-axis pad, since carving is
+  one axis).
+- **WHITEOUT: Alpine Sessions**
+  ([repository](https://github.com/karthiksenv/snowbound)).
+  Taken as a reference point for a browser snowboard run: a fixed-length course
+  to a finish, R restart and P/Esc pause, touch buttons, and a dev FPS readout.
+  The gate rules, combo, goals and scoring here are our own.
+- **Alto's Adventure** (general knowledge, not a page opened): three goals per
+  level, one of them a stretch, as the reason to ride a mountain again.
+
+## Not built yet
+
+Ghost playback (the inputs are stored), a "save clip" button, leaderboards
+beyond this browser, a cleared piste corridor through trees (terrain code).

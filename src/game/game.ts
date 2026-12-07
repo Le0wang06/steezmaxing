@@ -12,7 +12,7 @@ import type { Hud } from '../ui/hud.ts';
 import { Autopilot, timeToLand } from './autopilot.ts';
 import { ChaseCamera } from './camera.ts';
 import { initialDiscipline, onDisciplineChange, playable, type Discipline } from './discipline.ts';
-import type { RiderInput } from './physics.ts';
+import type { RiderEvent, RiderInput } from './physics.ts';
 import { GameSim, SIM_DT } from './sim.ts';
 import { trailStamps } from './trailStamps.ts';
 
@@ -52,6 +52,8 @@ export class Game {
   private readonly shadowTarget = new Vector3();
   private accumulator = 0;
   private hitStop = 0;
+  /** Called after every physics step with its events (race rules, audio, onboarding). */
+  onStep: ((events: readonly RiderEvent[], input: RiderInput) => void) | null = null;
 
   constructor(world: World, spot: LoadedSpot, start: StartSpot, hud: Hud, input: InputSource, autopilot: boolean, rider: RiderAsset) {
     this.world = world;
@@ -117,6 +119,7 @@ export class Game {
       }
       trailStamps(this.sim.rider, this.discipline, this.stamps);
       for (const st of this.stamps) this.trails.stamp(st);
+      this.onStep?.(events, input);
       this.accumulator -= SIM_DT;
       steps++;
       if (this.hitStop > 0) {
@@ -144,7 +147,7 @@ export class Game {
     this.chase.update(this.world.camera, r, this.sim.near, cameraDt);
     this.shadowTarget.set(r.pos.x, r.pos.y, r.pos.z);
     this.world.followWithShadow(this.shadowTarget);
-    this.hud.update(this.sim.speed, r.pos.y, this.sim.drop, this.sim.scorer.score, r.time);
+    this.hud.update(this.sim.speed, r.pos.y, this.sim.drop, r.time);
   }
 
   dispose(): void {

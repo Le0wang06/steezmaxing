@@ -106,7 +106,7 @@ test('pick a preset, ride it, and the mountain renders without errors', async ({
   expect(errors, errors.join('\n')).toEqual([]);
 });
 
-test('Esc opens the menu with Resume, R restarts at the top', async ({ page }) => {
+test('Esc pauses with Resume, Restart, Settings and Quit; R restarts at the top', async ({ page }) => {
   const errors = collectErrors(page);
   const h = hook(page);
   await page.goto('/?peak=whistler');
@@ -119,12 +119,22 @@ test('Esc opens the menu with Resume, R restarts at the top', async ({ page }) =
   await page.keyboard.press('KeyR');
   await page.waitForTimeout(100);
   expect(Math.abs(((await h((x) => x.rider()))?.y ?? 0) - startY)).toBeLessThan(1.5);
+
   await page.keyboard.press('Escape');
-  await expect(page.locator('#menu')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Resume riding' })).toBeVisible();
+  await expect(page.locator('#pause')).toBeVisible();
+  expect(await h((x) => x.state())).toBe('paused');
+  for (const id of ['#pause-resume', '#pause-restart', '#pause-settings', '#pause-quit']) await expect(page.locator(id)).toBeVisible();
+  await expect(page.locator('#pause-resume')).toBeFocused();
   await page.keyboard.press('Escape');
-  await expect(page.locator('#menu')).toBeHidden();
+  await expect(page.locator('#pause')).toBeHidden();
   expect(await h((x) => x.state())).toBe('playing');
+
+  // P pauses too; Quit goes back to the mountain list.
+  await page.keyboard.press('KeyP');
+  await expect(page.locator('#pause')).toBeVisible();
+  await page.locator('#pause-quit').click();
+  await expect(page.locator('#menu')).toBeVisible();
+  expect(await h((x) => x.state())).toBe('menu');
   expect(errors, errors.join('\n')).toEqual([]);
 });
 
