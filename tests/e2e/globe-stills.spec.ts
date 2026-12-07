@@ -75,8 +75,8 @@ test.describe('desktop stills', () => {
     }
     if (want('search')) {
       await globe(page, '(g) => g.lookAt(46.25, 8.0, 900, 0)');
-      await page.waitForTimeout(1500);
-      await page.getByRole('combobox').fill('zerm');
+      await settle(page);
+      await page.getByRole('combobox').fill('verb');
       await page.waitForTimeout(400);
       await page.screenshot({ path: join(dir, 'search.png') });
       await page.keyboard.press('Escape');
