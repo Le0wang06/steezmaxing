@@ -52,6 +52,10 @@ test('record a flight from orbit into a mountain', async ({ page }) => {
     await page.waitForTimeout(50);
   }
 
+  if (!(await page.evaluate(() => !!(window as unknown as { __steezGlobe?: Hook }).__steezGlobe))) {
+    throw new Error('The globe never opened (a dev-server reload during start-up can cause this; run again)');
+  }
+
   let frame = 0;
   const shoot = async (): Promise<void> => {
     const step = Math.round(((frame + 1) * 1000) / fps) - Math.round((frame * 1000) / fps);
