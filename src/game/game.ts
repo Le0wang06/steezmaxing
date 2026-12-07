@@ -14,7 +14,7 @@ import { ChaseCamera } from './camera.ts';
 import { initialDiscipline, onDisciplineChange, playable, type Discipline } from './discipline.ts';
 import type { RiderInput } from './physics.ts';
 import { GameSim, SIM_DT } from './sim.ts';
-import { trailStamps } from './trailStamps.ts';
+import { polePlantStamp, trailStamps } from './trailStamps.ts';
 
 const MAX_STEPS_PER_FRAME = 12;
 
@@ -38,7 +38,8 @@ export class Game {
   private readonly world: World;
   private readonly hud: Hud;
   private readonly input: InputSource;
-  private readonly model: RiderModel;
+  private model: RiderModel;
+  private readonly riderAsset: RiderAsset;
   private readonly spray = new SnowSpray();
   private readonly ribbon: RibbonTrails;
   /** Where tracks are pressed into the snow. */
@@ -59,7 +60,8 @@ export class Game {
     this.input = input;
     this.sim = new GameSim(spot.terrain.near, start, spot.treeIndex);
     this.autopilot = autopilot ? new Autopilot() : null;
-    this.model = new RiderModel(rider, world.renderer, SUN_DIR);
+    this.riderAsset = rider;
+    this.model = new RiderModel(rider, world.renderer, SUN_DIR, this.discipline);
     this.ribbon = new RibbonTrails((x, z) => spot.terrain.near.heightAt(x, z));
     world.scene.add(this.model.root, this.spray.points, this.ribbon.mesh);
     // Tracks: the ribbon until the terrain provides pressed-in grooves (setTrails).
@@ -79,6 +81,14 @@ export class Game {
   }
 
   restart(): void {
+    // A discipline picked since the last run takes over here: the character, its
+    // physics and its tracks change together.
+    if (this.model.discipline !== this.discipline) {
+      this.model.dispose();
+      this.model = new RiderModel(this.riderAsset, this.world.renderer, SUN_DIR, this.discipline);
+      this.world.scene.add(this.model.root);
+    }
+    this.sim.discipline = this.discipline;
     this.sim.restart();
     this.autopilot?.reset();
     this.accumulator = 0;
@@ -113,9 +123,13 @@ export class Game {
         } else if (e.type === 'crash') {
           this.chase.addTrauma(IMPACT_FEEL.crashTrauma);
           this.hitStop = Math.max(this.hitStop, IMPACT_FEEL.hitStopCrash);
+        } else if (e.type === 'polePlant') {
+          this.stamps.length = 0;
+          polePlantStamp(e.x, e.z, this.stamps);
+          for (const st of this.stamps) this.trails.stamp(st);
         }
       }
-      trailStamps(this.sim.rider, this.discipline, this.stamps);
+      trailStamps(this.sim.rider, this.sim.rider.discipline, this.stamps);
       for (const st of this.stamps) this.trails.stamp(st);
       this.accumulator -= SIM_DT;
       steps++;
@@ -136,7 +150,7 @@ export class Game {
     this.normal.lerp(new Vector3(r.normal.x, r.normal.y, r.normal.z), k).normalize();
     if (dt > 0) {
       this.model.update(r, this.normal, dt, this.sim.ground, r.mode === 'air' ? timeToLand(r, this.sim.ground) : 3);
-      this.spray.update(r, this.model.animator.boardQ, this.model.animator.boardPos, dt);
+      this.spray.update(r, this.model.contacts, dt);
       this.ribbon.tick(dt);
     }
     this.spray.setViewport(this.world.renderer.domElement.height, this.world.camera.fov);

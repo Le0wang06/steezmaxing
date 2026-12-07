@@ -72,13 +72,13 @@ describe('track stamps', () => {
 });
 
 describe('discipline', () => {
-  it('reads ?discipline=, listens for steez:discipline, and rides a snowboard until ski is built', () => {
+  it('reads ?discipline=, listens for steez:discipline, and plays both disciplines', () => {
     expect(initialDiscipline('?discipline=ski')).toBe('ski');
     expect(initialDiscipline('?discipline=sled')).toBe('snowboard');
     expect(initialDiscipline('')).toBe('snowboard');
     expect(parseDiscipline('ski')).toBe('ski');
     expect(parseDiscipline(3)).toBeNull();
-    expect(playable('ski')).toBe('snowboard');
+    expect(playable('ski')).toBe('ski');
     expect(playable('snowboard')).toBe('snowboard');
     const target = new EventTarget();
     const seen: string[] = [];

@@ -1,9 +1,11 @@
 // Dev-only studio: the rider posed from a synthetic physics state on a snowy
 // slope, for close-up stills (tests/e2e/stills.spec.ts). Not part of the
-// production build; open /studio.html?pose=heelside&view=front in `npm run dev`.
+// production build; open /studio.html?pose=heelside&view=front in `npm run dev`,
+// or /studio.html?discipline=ski&pose=carveRight for the skier.
 
 import { Mesh, MeshStandardMaterial, PlaneGeometry, Vector3 } from 'three';
-import { createRider, PHYS, type RiderState } from '../game/physics.ts';
+import { parseDiscipline } from '../game/discipline.ts';
+import { createRider, PHYS, SKI_PHYS, type RiderState } from '../game/physics.ts';
 import { RiderModel } from '../render/rider.ts';
 import { loadRiderAsset } from '../render/riderAsset.ts';
 import { SnowSpray } from '../render/riderEffects.ts';
@@ -13,6 +15,23 @@ import { SUN_DIR, World } from '../render/world.ts';
 const SLOPE = 0.3;
 
 type PoseKey = 'ride' | 'heelside' | 'toeside' | 'tuck' | 'charge' | 'grab' | 'method' | 'landing' | 'wipeout' | 'getup' | 'brake';
+type SkiKey =
+  | 'neutral'
+  | 'carveLeft'
+  | 'carveRight'
+  | 'tuck'
+  | 'plough'
+  | 'hockey'
+  | 'plant'
+  | 'charge'
+  | 'pop'
+  | 'air'
+  | 'safety'
+  | 'mute'
+  | 'tail'
+  | 'landing'
+  | 'wipeout'
+  | 'getup';
 
 interface Shot {
   readonly label: string;
@@ -25,6 +44,10 @@ interface Shot {
   readonly lift?: number;
   /** Turn rate of the travel line (rad/s, + to the right), so the rider banks as in a real carve. */
   readonly turn?: number;
+  /** Heading of the camera's frame, when it should not follow the gear (a hockey stop). */
+  readonly camHeading?: number;
+  /** Height of the camera's target above the rider position (m). */
+  readonly target?: number;
 }
 
 const heightAt = (x: number): number => -Math.tan(SLOPE) * x;
@@ -146,10 +169,136 @@ const SHOTS: Record<PoseKey, Shot> = {
   },
 };
 
+function inAir(s: RiderState, airTime: number): void {
+  moving(s, 0, 12);
+  s.mode = 'air';
+  s.airTime = airTime;
+}
+
+function grabbing(s: RiderState, grab: 'safety' | 'mute' | 'tail'): void {
+  inAir(s, 0.5);
+  s.grab = grab;
+  s.grabTime = 0.6;
+}
+
+/** Skier shots: the camera mostly in front, where a skier faces. */
+const SKI_SHOTS: Record<SkiKey, Shot> = {
+  neutral: { label: 'Ski: neutral', state: (s) => moving(s, 0, 9), cam: [3.2, 0.5, 1.5] },
+  carveRight: {
+    label: 'Ski: carve right',
+    state: (s) => {
+      moving(s, 0.5, 14);
+      s.edge = 0.9;
+      s.carveG = 1.4;
+    },
+    cam: [2.8, 0.4, -2.4],
+    turn: 1.1,
+  },
+  carveLeft: {
+    label: 'Ski: carve left',
+    state: (s) => {
+      moving(s, -0.5, 14);
+      s.edge = -0.9;
+      s.carveG = -1.4;
+    },
+    cam: [2.8, 0.4, 2.4],
+    turn: -1.1,
+  },
+  tuck: {
+    label: 'Ski: tuck',
+    state: (s) => {
+      moving(s, 0, 24);
+      s.tuck = 1;
+      s.crouch = 1;
+    },
+    cam: [2.4, 0.4, 2.4],
+  },
+  plough: {
+    label: 'Ski: snowplough',
+    state: (s) => {
+      moving(s, 0, 5);
+      s.plough = 1;
+    },
+    cam: [3.2, 0.7, 1.0],
+  },
+  hockey: {
+    label: 'Ski: hockey stop',
+    state: (s) => {
+      moving(s, 0, 8);
+      s.heading = SKI_PHYS.brakeYaw;
+      s.brake = 1;
+      s.brakeSide = 1;
+      s.edge = SKI_PHYS.brakeEdge;
+      s.skid = 0.8;
+    },
+    cam: [3.2, 0.6, -1.2],
+    camHeading: 0,
+  },
+  plant: {
+    label: 'Ski: pole plant',
+    state: (s) => {
+      moving(s, -0.3, 12);
+      s.edge = 0.5;
+      s.carveG = 0.6;
+      s.turnSide = 1;
+      s.poleSide = 1;
+      s.poleTime = SKI_PHYS.poleLead + 0.03;
+      // Where the physics puts the tip: ahead of the feet, out on the inside of the turn.
+      const h = -0.3;
+      s.poleX = SKI_PHYS.poleAhead * Math.cos(h) - SKI_PHYS.poleOut * Math.sin(h);
+      s.poleZ = SKI_PHYS.poleAhead * Math.sin(h) + SKI_PHYS.poleOut * Math.cos(h);
+    },
+    cam: [2.8, 0.5, 2.2],
+  },
+  charge: {
+    label: 'Ski: pop charge',
+    state: (s) => {
+      moving(s, 0, 9);
+      s.charge = 1;
+      s.crouch = 0.8;
+    },
+    cam: [2.6, 0.5, 2.2],
+  },
+  pop: { label: 'Ski: pop', state: (s) => inAir(s, 0.04), cam: [2.6, 0.4, 2.2], timeToLand: 1, lift: 0.3 },
+  air: { label: 'Ski: air', state: (s) => inAir(s, 0.6), cam: [2.4, 0.3, 2.6], timeToLand: 1, lift: 1.2 },
+  safety: { label: 'Ski: safety grab', state: (s) => grabbing(s, 'safety'), cam: [2.4, 0.3, -2.6], timeToLand: 1, lift: 1.2 },
+  mute: { label: 'Ski: mute grab', state: (s) => grabbing(s, 'mute'), cam: [2.6, 0.3, 2.4], timeToLand: 1, lift: 1.2 },
+  tail: { label: 'Ski: tail grab', state: (s) => grabbing(s, 'tail'), cam: [1.2, 0.3, -3.2], timeToLand: 1, lift: 1.2 },
+  landing: {
+    label: 'Ski: landing',
+    state: (s) => {
+      moving(s, 0, 12);
+      s.landImpact = 6;
+      s.sinceLand = 0.05;
+    },
+    cam: [2.6, 0.5, 2.2],
+  },
+  wipeout: {
+    label: 'Ski: wipeout',
+    state: (s) => {
+      moving(s, 0.3, 4);
+      s.mode = 'crashed';
+      s.crashTime = 0.6;
+    },
+    cam: [2.6, 1.0, 2.6],
+    target: 0.4,
+  },
+  getup: {
+    label: 'Ski: get-up',
+    state: (s) => {
+      moving(s, 0.3, 0.3);
+      s.mode = 'crashed';
+      s.crashTime = PHYS.crashDuration - 0.25;
+    },
+    cam: [2.6, 0.8, 2.4],
+  },
+};
+
 async function main(): Promise<void> {
   const params = new URLSearchParams(location.search);
-  const key = (params.get('pose') ?? 'ride') as PoseKey;
-  const shot = SHOTS[key] ?? SHOTS.ride;
+  const discipline = parseDiscipline(params.get('discipline')) ?? 'snowboard';
+  const key = params.get('pose') ?? (discipline === 'ski' ? 'neutral' : 'ride');
+  const shot = discipline === 'ski' ? (SKI_SHOTS[key as SkiKey] ?? SKI_SHOTS.neutral) : (SHOTS[key as PoseKey] ?? SHOTS.ride);
   const view = params.get('view') ?? 'default';
   const canvas = document.getElementById('c') as HTMLCanvasElement;
   const label = document.getElementById('label');
@@ -166,12 +315,12 @@ async function main(): Promise<void> {
   world.scene.add(snow);
 
   const asset = await loadRiderAsset();
-  const model = new RiderModel(asset, world.renderer, SUN_DIR);
+  const model = new RiderModel(asset, world.renderer, SUN_DIR, discipline);
   world.scene.add(model.root);
   const spray = new SnowSpray();
   world.scene.add(spray.points);
 
-  const s = createRider(0, 0, 0, 0);
+  const s = createRider(0, 0, 0, 0, discipline);
   shot.state(s);
   if (shot.turn) {
     // Start the turn earlier so it arrives at the shot's heading on the last frame.
@@ -200,20 +349,20 @@ async function main(): Promise<void> {
       s.heading += d;
     }
     model.update(s, normal, 1 / 60, ground, shot.timeToLand ?? 3);
-    spray.update(s, model.animator.boardQ, model.animator.boardPos, 1 / 60);
+    spray.update(s, model.contacts, 1 / 60);
     // Keep the spray in place: the rider stands still in the studio, so move it back.
   }
   spray.setViewport(canvas.height, world.camera.fov);
 
   // Camera: in the rider's heading frame, looking at the chest.
-  const h = s.heading;
+  const h = shot.camHeading ?? s.heading;
   const fwd = new Vector3(Math.cos(h), 0, Math.sin(h));
   const right = new Vector3(-Math.sin(h), 0, Math.cos(h));
   let [cf, cu, cr] = shot.cam;
   if (view === 'front') [cf, cu, cr] = [0, 0.6, 3.4];
   if (view === 'back') [cf, cu, cr] = [0, 0.8, -3.4];
   if (view === 'nose') [cf, cu, cr] = [3.6, 0.6, 0.3];
-  const target = new Vector3(s.pos.x, s.pos.y + (key === 'wipeout' ? 0.4 : 0.85), s.pos.z);
+  const target = new Vector3(s.pos.x, s.pos.y + (shot.target ?? (key === 'wipeout' ? 0.4 : 0.85)), s.pos.z);
   world.camera.position.copy(target).addScaledVector(fwd, cf).addScaledVector(right, cr);
   world.camera.position.y += cu;
   world.camera.fov = 40;
