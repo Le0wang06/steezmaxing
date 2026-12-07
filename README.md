@@ -13,18 +13,26 @@ npm install
 npm run dev        # http://localhost:5180
 ```
 
-Optional URL parameters: `?peak=mount-hood` (or `whistler`, `breithorn`, `mont-blanc`, `mount-fuji`) starts a preset straight away, `?lat=46.5582&lon=8.5612` starts any spot, and `?autopilot=1` lets the built-in autopilot ride.
+Optional URL parameters: `?peak=mount-hood` (or `whistler`, `breithorn`, `mont-blanc`, `mount-fuji`) starts a preset straight away, `?lat=46.5582&lon=8.5612` starts any spot, `?mode=free` rides without gates or a clock, and `?autopilot=1` lets the built-in autopilot ride. `STEEZ_PORT=5182 npm run test:e2e` runs the browser tests against another port.
+
+## How a run works
+
+Race mode (the default) lays gates down the fall line to a finish about 2,000 m below the start. A missed gate adds 5 s; landed tricks score through a combo that grows to x4 and ends on a wipeout. The results show your time, score, personal bests, stats and three goals per mountain. Every rule and number is in [docs/GAMEPLAY.md](docs/GAMEPLAY.md).
 
 ## Controls
 
-| Key | Does |
-| --- | --- |
-| A / D or ← / → | carve; spin in the air |
-| W or ↑ | tuck (faster, turns less) |
-| S or ↓ | brake |
-| hold Space | charge an ollie, release to pop |
-| R | back to the top |
-| Esc | menu |
+| Key | Gamepad | Does |
+| --- | --- | --- |
+| A / D or ← / → | left stick | carve; spin in the air |
+| W or ↑ | stick up or RT | tuck (faster, turns less) |
+| S or ↓ | stick down or LT | brake |
+| hold Space | hold A | charge an ollie, release to pop |
+|  | B or X | grab |
+| R | Y | back to the top |
+| Esc or P | Start | pause |
+| Enter |  | ride again from the results |
+
+On a phone held sideways, touch controls appear: a steering pad on the left, Ollie, Tuck, Brake and Grab on the right.
 
 Land with the board lined up with where you are going (either way round) or you wipe out.
 
