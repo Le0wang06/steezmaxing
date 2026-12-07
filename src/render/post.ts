@@ -74,6 +74,7 @@ export class PostPipeline {
     this.composer?.dispose();
     this.composer = null;
     this.fxaa = null;
+    this.grade = null;
     this.mode = q.post;
     this.size.set(width, height);
     if (q.post === 'none') return;
@@ -90,6 +91,7 @@ export class PostPipeline {
   }
 
   private pending: { bloom: boolean; fxaa: boolean } | null = null;
+  private grade: ShaderPass | null = null;
 
   private build(scene: Scene, camera: Camera): void {
     const composer = this.composer;
@@ -98,6 +100,7 @@ export class PostPipeline {
     composer.addPass(new RenderPass(scene, camera));
     if (p.bloom) composer.addPass(new UnrealBloomPass(this.size.clone(), 0.16, 0.45, 1.25));
     const grade = new ShaderPass(gradeMaterial());
+    this.grade = grade;
     composer.addPass(grade);
     if (p.fxaa) {
       this.fxaa = new FXAAPass();
@@ -122,6 +125,9 @@ export class PostPipeline {
     }
     // The passes are built on the first render after configure(); this game has one scene and one camera.
     if (this.pending) this.build(scene, camera);
+    // The grade does the tone mapping here, so it takes the renderer's exposure (as the direct path does).
+    const exposure = this.grade?.uniforms['toneMappingExposure'];
+    if (exposure) exposure.value = this.renderer.toneMappingExposure;
     this.composer.render();
   }
 }

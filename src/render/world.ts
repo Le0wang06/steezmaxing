@@ -50,7 +50,11 @@ export const SUN_DIR: Readonly<Vector3> = new Vector3(...sunDirection(DEFAULT_SU
 const SKY_SCALE = 0.25;
 /** Single scattering misses the light bounced between air and snow; this brings the shade up to what a snowfield shows. */
 const AMBIENT_BOOST = 2.6;
-const EXPOSURE = 1.05;
+/**
+ * Exposure for sunlit snow to sit just under white, as a photographer meters a
+ * snowfield (it used to be 1.0 on the post-processed paths, which left snow a mid grey).
+ */
+export const EXPOSURE = 1.6;
 
 export interface LoadedSpot {
   readonly terrain: Terrain;
@@ -172,7 +176,7 @@ export class World {
     const al = Math.max(1e-6, Math.max(a[0], a[1], a[2]));
     // Single scattering alone gives a sky light bluer than a snowfield sees: bounce and multiple scattering desaturate it.
     const lum = (0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2]) / al;
-    this.hemi.color.setRGB(a[0] / al, a[1] / al, a[2] / al).lerp(new Color(lum, lum, lum), 0.35);
+    this.hemi.color.setRGB(a[0] / al, a[1] / al, a[2] / al).lerp(new Color(lum, lum, lum), 0.18);
     this.hemi.intensity = Math.PI * al * SKY_SCALE * AMBIENT_BOOST;
     // Light bounced up from sunlit snow, for faces turned to the ground.
     this.hemi.groundColor.setRGB(0.55 * this.sun.color.r, 0.53 * this.sun.color.g, 0.52 * this.sun.color.b);
