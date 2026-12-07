@@ -14,6 +14,7 @@
 
 import { MeshStandardMaterial, Vector2, type Texture } from 'three';
 import { AERIAL_GLSL, sceneUniforms } from './sceneUniforms.ts';
+import { GROOM_HALF_WIDTH_M, GROOM_MAX_DIST_M, groomUniforms } from './groomed.ts';
 import { TRAIL_RES, trailUniforms } from './snowTrails.ts';
 
 const NOISE_GLSL = /* glsl */ `
@@ -69,6 +70,21 @@ vec2 stz_fbmGrad(vec2 p, int octaves) {
     freq *= 2.03;
   }
   return g;
+}
+// Triplanar sampling for steep rock: noise projected along the three axes and blended by the
+// normal, so faces near vertical are not smeared by a top-down projection.
+vec3 stz_triWeights(vec3 n) {
+  vec3 w = pow(abs(n), vec3(4.0));
+  return w / max(w.x + w.y + w.z, 1e-4);
+}
+// Value and world-space gradient of one octave of noise, projected three ways at frequency k.
+vec4 stz_triNoised(vec3 p, vec3 w, float k) {
+  vec3 x = stz_noised(p.zy * k);
+  vec3 y = stz_noised(p.xz * k);
+  vec3 z = stz_noised(p.xy * k);
+  float v = x.x * w.x + y.x * w.y + z.x * w.z;
+  vec3 g = vec3(0.0, x.z, x.y) * w.x + vec3(y.y, 0.0, y.z) * w.y + vec3(z.y, z.z, 0.0) * w.z;
+  return vec4(v, g * k);
 }
 float stz_fbm(vec2 p) {
   float v = 0.0;
@@ -126,7 +142,7 @@ export function createTerrainMaterial(
     ...(isTile ? { STZ_TILE: '' } : { STZ_FAR: '' }),
   };
   material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, sceneUniforms, trailUniforms);
+    Object.assign(shader.uniforms, sceneUniforms, trailUniforms, groomUniforms);
     shader.uniforms['uTreeLine'] = { value: options.treeLine };
     shader.uniforms['uTreeFade'] = { value: options.treeFade };
     if (inputs.tile) {
@@ -198,6 +214,10 @@ uniform sampler2D uTrail;
 uniform vec2 uTrailOrigin;
 uniform float uTrailSize;
 uniform float uTrailOn;
+uniform sampler2D uGroom;
+uniform vec2 uGroomOrigin;
+uniform vec2 uGroomSize;
+uniform float uGroomOn;
 #endif
 ${NOISE_GLSL}
 ${AERIAL_GLSL}
@@ -205,7 +225,9 @@ vec3 stzN;      // world normal from the bake
 float stzAo;
 float stzSun;
 float stzCanopy;
-float stzSnow;`,
+float stzSnow;
+float stzGroom;     // 1 on the groomed race course
+vec2 stzGroomDir;   // the course's direction there (unit, horizontal)`,
       )
       .replace(
         '#include <color_fragment>',
@@ -253,7 +275,23 @@ float stzSnow;`,
   float strata = mix(0.5, 0.5 + 0.5 * sin(vStzWorldPos.y * 0.31 + broad * 9.0), strataFade);
   vec3 rockDark = vec3(0.13, 0.12, 0.115);
   vec3 rockLight = vec3(0.34, 0.31, 0.28);
-  vec3 rockCol = mix(rockDark, rockLight, clamp(mid * 0.7 + strata * 0.35 + fine * 0.15 + (broad - 0.5) * 0.4 - 0.1, 0.0, 1.0));
+  float rockTone = mid * 0.7 + strata * 0.35 + fine * 0.15 + (broad - 0.5) * 0.4 - 0.1;
+#ifndef STZ_LOW
+  if (rock > 0.01 && dist < 900.0) {
+    // Up close, rock gets blotches and fractures projected along the face, not down onto it.
+    vec3 tw = stz_triWeights(stzN);
+    float near = 1.0 - smoothstep(300.0, 900.0, dist);
+    vec4 b1 = stz_triNoised(vStzWorldPos, tw, 0.11);
+    vec4 b2 = stz_triNoised(vStzWorldPos + 13.1, tw, 0.47);
+    // Joints: a few long dark seams (the noise's zero line, bent by the blotches so it does not read as a maze).
+    float crack = 1.0 - abs(2.0 * stz_triNoised(vStzWorldPos + 5.7 + b1.yzw * 6.0, tw, 0.21).x - 1.0);
+    crack = smoothstep(0.95, 0.995, crack) * (1.0 - smoothstep(60.0, 260.0, dist));
+    rockTone = mix(rockTone, rockTone * 0.55 + b1.x * 0.45 + (b2.x - 0.5) * 0.3, near) - crack * 0.28;
+  }
+#endif
+  vec3 rockCol = mix(rockDark, rockLight, clamp(rockTone, 0.0, 1.0));
+  // Lichen and iron staining: a slight warm or green cast in patches.
+  rockCol *= mix(vec3(1.0), vec3(1.06, 0.98, 0.9), smoothstep(0.55, 0.8, broad)) * mix(vec3(1.0), vec3(0.95, 1.0, 0.94), smoothstep(0.6, 0.85, mid));
   // Snow lodged on ledges of the rock.
   float ledge = smoothstep(0.5, 0.72, up) * smoothstep(0.5, 0.8, fine * 0.5 + mid * 0.6);
   rockCol = mix(rockCol, snow * 0.8, ledge * 0.55);
@@ -270,7 +308,24 @@ float stzSnow;`,
   diffuseColor.rgb = mix(diffuseColor.rgb, canopyCol, forest);
   // Ground under trees seen up close is shaded by them.
   stzAo *= 1.0 - 0.35 * stzCanopy * (1.0 - canopyShow);
+  stzGroom = 0.0;
+  stzGroomDir = vec2(1.0, 0.0);
 #ifdef STZ_TRAILS
+  if (uGroomOn > 0.5) {
+    vec2 guv = (wp - uGroomOrigin) / uGroomSize;
+    if (guv.x > 0.0 && guv.y > 0.0 && guv.x < 1.0 && guv.y < 1.0) {
+      vec4 gm = texture2D(uGroom, guv);
+      float gd = gm.r * ${GROOM_MAX_DIST_M.toFixed(1)};
+      // The groomed edge wanders a little, as a machine's passes do.
+      float edge = ${GROOM_HALF_WIDTH_M.toFixed(1)} + (stz_noise(wp * 0.045) - 0.5) * 5.0;
+      stzGroom = (1.0 - smoothstep(edge - 2.0, edge + 0.6, gd)) * stzSnow * (1.0 - smoothstep(600.0, 1500.0, dist));
+      vec2 c2 = gm.gb * 2.0 - 1.0;
+      float th = 0.5 * atan(c2.y, c2.x);
+      stzGroomDir = vec2(cos(th), sin(th));
+      // Groomed snow is packed: a touch brighter and smoother than the wind-worked snow beside it.
+      diffuseColor.rgb *= mix(1.0, 1.02, stzGroom);
+    }
+  }
   // Tracks: a pressed groove with a darker, bluer floor and small berms, as a normal perturbation.
   if (uTrailOn > 0.5) {
     vec2 tuv = (vStzWorldPos.xz - uTrailOrigin) / uTrailSize;
@@ -314,12 +369,46 @@ normal = normalize((viewMatrix * vec4(stzN, 0.0)).xyz);
   vec2 g = vec2(0.0);
   float drift = (1.0 - smoothstep(500.0, 1500.0, d)) * stzSnow;
   if (drift > 0.0) g += stz_fbmGrad(wp * 0.03, 3) * 0.03 * 0.9 * drift;
-  float ripple = (1.0 - smoothstep(25.0, 140.0, d)) * stzSnow;
+  // World metres per pixel here: fine relief fades out before it can shimmer.
+  float fw = length(fwidth(wp));
+  float rough = 1.0 - 0.85 * stzGroom;
+  float ripple = (1.0 - smoothstep(25.0, 140.0, d)) * stzSnow * rough;
   if (ripple > 0.0) {
     // Ripples run across the wind (here from the west), a little ragged.
     vec2 q = vec2(wp.x * 0.9 + wp.y * 0.25, wp.y * 0.35 - wp.x * 0.1);
     g += stz_fbmGrad(q, 3) * 0.07 * ripple;
   }
+  // Chop: soft bumps of a few metres, skied in and blown about, out to a few hundred metres.
+  float chop = (1.0 - smoothstep(90.0, 380.0, d)) * stzSnow * (1.0 - 0.6 * stzGroom) * (1.0 - smoothstep(0.6, 1.6, fw));
+  if (chop > 0.0) g += stz_fbmGrad(wp * 0.31 + 3.7, 2) * 0.085 * chop;
+  // Wind crust and small sastrugi (0.3 to 1.5 m) close to the camera.
+  float crust = (1.0 - smoothstep(10.0, 60.0, d)) * stzSnow * rough * (1.0 - smoothstep(0.05, 0.16, fw));
+  if (crust > 0.0) {
+    vec2 q2 = vec2(wp.x * 1.7 + wp.y * 0.55, wp.y * 0.8 - wp.x * 0.35) * 2.3;
+    g += stz_fbmGrad(q2, 3) * 0.05 * crust;
+  }
+  // Rock up close: blocks and fractures as a triplanar bump, so steep faces have edges to catch the light.
+  float rockAmt = 1.0 - stzSnow;
+  if (rockAmt > 0.01 && d < 700.0) {
+    vec3 tw = stz_triWeights(stzN);
+    vec3 rb = stz_triNoised(vStzWorldPos, tw, 0.11).yzw * 0.5 + stz_triNoised(vStzWorldPos + 13.1, tw, 0.47).yzw * 0.25;
+    rb += stz_triNoised(vStzWorldPos + 29.3, tw, 1.9).yzw * 0.06 * (1.0 - smoothstep(0.05, 0.25, fw));
+    rb -= stzN * dot(rb, stzN);
+    vec3 nw = normalize(stzN - rb * rockAmt * (1.0 - smoothstep(350.0, 700.0, d)) * 1.6);
+    normal = normalize(mix(normal, (viewMatrix * vec4(nw, 0.0)).xyz, rockAmt));
+  }
+#ifdef STZ_TRAILS
+  if (stzGroom > 0.0) {
+    // Corduroy: ridges about 6 cm apart running down the course. Each 4.2 m pass of the machine
+    // presses them a little differently, so the lanes show without any line drawn between them.
+    vec2 across = vec2(-stzGroomDir.y, stzGroomDir.x);
+    float a = dot(wp - uGroomOrigin, across);
+    float fa = fwidth(a);
+    float cord = stzGroom * (1.0 - smoothstep(0.012, 0.03, fa));
+    float pass = stz_hash(vec2(floor(a / 4.2), 7.0));
+    g += across * cos(a * 104.72) * (0.08 + 0.06 * pass) * cord;
+  }
+#endif
   normal = normalize(normal - mat3(viewMatrix) * vec3(g.x, 0.0, g.y));
 }
 #endif`,
@@ -332,19 +421,19 @@ normal = normalize((viewMatrix * vec4(stzN, 0.0)).xyz);
   // Sparkle: rare snow crystals that catch the sun, mostly at grazing angles.
   vec3 toCam = cameraPosition - vStzWorldPos;
   float d = length(toCam);
-  float near = 1.0 - smoothstep(4.0, 32.0, d);
+  float near = 1.0 - smoothstep(4.0, 45.0, d);
   if (near > 0.0) {
     vec3 v = toCam / d;
     vec3 cell = floor(vStzWorldPos * 28.0);
     float r = stz_hash3(cell + floor(v * 11.0));
     // A point inside the cell, not the whole cell, so close glints are specks rather than squares.
     vec3 inCell = fract(vStzWorldPos * 28.0) - 0.5;
-    float speck = 1.0 - smoothstep(0.05, 0.22, length(inCell));
+    float speck = 1.0 - smoothstep(0.04, 0.2, length(inCell));
     vec3 h = normalize(uSunDir + v);
-    float facing = smoothstep(0.55, 1.0, dot(stzN, h));
+    float facing = smoothstep(0.5, 1.0, dot(stzN, h));
     float grazing = 1.0 - abs(dot(stzN, v));
-    float glint = step(0.9965, r) * speck * facing * (0.35 + 0.65 * grazing);
-    totalEmissiveRadiance += vec3(1.0, 0.98, 0.94) * glint * near * stzSun * stzSnow * 2.5 * max(dot(stzN, uSunDir), 0.0);
+    float glint = step(0.994, r) * speck * facing * (0.35 + 0.65 * grazing);
+    totalEmissiveRadiance += vec3(1.0, 0.98, 0.94) * glint * near * stzSun * stzSnow * 3.2 * max(dot(stzN, uSunDir), 0.0);
   }
 }
 #endif`,
@@ -382,6 +471,6 @@ export function setTerrainShaderLow(material: MeshStandardMaterial, kind: Terrai
   if (low) defines['STZ_LOW'] = '';
   if (kind === 'tile' && !low) defines['STZ_TRAILS'] = '';
   material.defines = defines;
-  material.customProgramCacheKey = () => `steez-terrain-v8-${kind}-${low ? 'low' : 'full'}`;
+  material.customProgramCacheKey = () => `steez-terrain-v9-${kind}-${low ? 'low' : 'full'}`;
   material.needsUpdate = true;
 }
