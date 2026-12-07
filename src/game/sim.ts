@@ -6,6 +6,7 @@ import { TRUNK_RADIUS, type TreeIndex } from '../terrain/forest.ts';
 import type { Heightmap } from '../terrain/heightmap.ts';
 import { EDGE_MARGIN_M, type StartSpot } from '../terrain/startPoint.ts';
 import { createRider, crashRider, speedOf, stepRider, type Ground, type RiderEvent, type RiderInput, type RiderState } from './physics.ts';
+import type { Discipline } from './discipline.ts';
 import { TrickScorer, type Callout } from './tricks.ts';
 
 export const SIM_DT = 1 / 120;
@@ -16,6 +17,8 @@ export class GameSim {
   readonly start: StartSpot;
   readonly scorer = new TrickScorer();
   rider: RiderState;
+  /** Snowboard or skis for the next restart. */
+  discipline: Discipline = 'snowboard';
   private readonly trees: TreeIndex | null;
   private readonly events: RiderEvent[] = [];
   /** Callouts produced by the last step (reused array). */
@@ -49,7 +52,7 @@ export class GameSim {
   }
 
   private freshRider(): RiderState {
-    const r = createRider(this.start.x, this.start.y, this.start.z, this.start.heading);
+    const r = createRider(this.start.x, this.start.y, this.start.z, this.start.heading, this.discipline);
     // A small push so the run starts moving.
     r.vel.x = Math.cos(this.start.heading) * 2;
     r.vel.z = Math.sin(this.start.heading) * 2;

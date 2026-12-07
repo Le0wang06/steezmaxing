@@ -1,4 +1,4 @@
-// steezmaxing rider physics: an arcade snowboard model on a heightfield.
+// steezmaxing rider physics: an arcade snowboard and ski model on a heightfield.
 // Pure TypeScript, no rendering, deterministic for a given input sequence and
 // time step, so it runs the same in the browser, in tests and in scripts.
 //
@@ -12,8 +12,15 @@
 // radius R = sidecut radius x cos(edge angle) and the board turns along it.
 // The snow can only push sideways so hard (the grip limit); past it the board
 // skids, the turn widens and speed scrubs. docs/MOVEMENT.md has every formula.
+//
+// Skis use the same model with their own numbers (PHYS_BY_DISCIPLINE): both
+// skis edge together and carve on a 15 m sidecut, hold more grip, and the
+// brake is a snowplough at low speed and a hockey stop at speed. For skis the
+// heading is where the ski tips point and the skier faces; the edge is + when
+// the skis tip onto their right edges (a right turn), like the board's toe edge.
 
 import type { Vec3Like } from '../terrain/heightmap.ts';
+import type { Discipline } from './discipline.ts';
 
 export interface Ground {
   heightAt(x: number, z: number): number;
@@ -36,7 +43,8 @@ export interface RiderInput {
 
 export type RiderMode = 'ground' | 'air' | 'crashed';
 
-export type GrabName = 'indy' | 'melon' | 'method';
+/** Board grabs: indy, melon, method. Ski grabs: safety, mute, tail. */
+export type GrabName = 'indy' | 'melon' | 'method' | 'safety' | 'mute' | 'tail';
 
 export type RiderEvent =
   | { type: 'takeoff'; ollie: boolean; speed: number }
@@ -59,9 +67,13 @@ export type RiderEvent =
     }
   | { type: 'crash'; reason: 'misaligned' | 'impact' | 'tree'; airTime: number; spinDeg: number }
   | { type: 'recovered' }
-  | { type: 'boundary' };
+  | { type: 'boundary' }
+  /** Skis: a pole tip touched the snow at (x, z), on the inside of the turn starting now (+1 = right). */
+  | { type: 'polePlant'; side: number; x: number; z: number };
 
 export interface RiderState {
+  /** What the rider is on. Set when the rider is created; the physics and the animation key off it. */
+  readonly discipline: Discipline;
   pos: Vec3Like;
   vel: Vec3Like;
   heading: number;
@@ -76,9 +88,22 @@ export interface RiderState {
   skid: number;
   /** Direction of travel relative to the nose on the ground: +1 forwards, -1 switch. */
   stance: number;
-  /** 0..1 smoothed tuck and brake, for the animation. */
+  /** 0..1 smoothed tuck and brake (the hockey stop), for the animation. */
   tuck: number;
   brake: number;
+  /** Skis: 0..1 smoothed snowplough. Always 0 on a board. */
+  plough: number;
+  /** Which way the brake swings the gear across the travel line: +1 right, -1 left, 0 when not braking or ploughing. */
+  brakeSide: number;
+  /** Skis: the side of the turn being made (+1 right, -1 left, 0 straight), for pole plants. */
+  turnSide: number;
+  /** Skis: the pole being planted (+1 right, -1 left, 0 none), seconds since the plant began, and where its tip touches the snow. */
+  poleSide: number;
+  poleTime: number;
+  poleX: number;
+  poleZ: number;
+  /** True on the one step the pole tip touches the snow. */
+  poleTouch: boolean;
   /** 0..1, how far the rider is crouched (tuck or ollie charge). */
   crouch: number;
   /** 0..1 ollie charge. */
@@ -180,8 +205,103 @@ export const PHYS = {
   minTrickAir: 0.35,
 } as const;
 
-export function createRider(x: number, y: number, z: number, heading: number): RiderState {
+/** Constants that differ between a board and skis. */
+export type GearPhys = Pick<
+  typeof PHYS,
+  | 'sidecutRadius'
+  | 'maxEdge'
+  | 'edgeRate'
+  | 'edgeRelease'
+  | 'gripG'
+  | 'flatGrip'
+  | 'edgeGrip'
+  | 'skidPivot'
+  | 'maxSkidSlip'
+  | 'pivotRate'
+  | 'dragUpright'
+  | 'dragTuck'
+  | 'brakeYaw'
+  | 'brakeEdge'
+  | 'brakePivot'
+  | 'brakeG'
+>;
+
+type Widen<T> = { readonly [K in keyof T]: T[K] extends number ? number : T[K] };
+
+/** Everything the physics reads: the shared constants, the gear's own, and the snowplough and poles (skis only). */
+export interface Phys extends Widen<typeof PHYS> {
+  readonly discipline: Discipline;
+  /** Skis: below this speed (m/s) the brake is a snowplough; above it, a hockey stop. 0 = never plough. */
+  readonly ploughMaxSpeed: number;
+  /** Snowplough friction (x g) and extra deceleration per m/s of speed (1/s). */
+  readonly ploughFriction: number;
+  readonly ploughDrag: number;
+  /** Turning rate of a steered snowplough (rad/s). */
+  readonly ploughTurn: number;
+  /** Pole plant: seconds from the plant starting to the tip touching, least gap between plants (s), least speed (m/s). */
+  readonly poleLead: number;
+  readonly poleGap: number;
+  readonly poleMinSpeed: number;
+  /** Where the tip touches: ahead of the feet and out to the side of the turn (m). */
+  readonly poleAhead: number;
+  readonly poleOut: number;
+}
+
+/** The board: PHYS as it is, no snowplough and no poles. */
+export const BOARD_PHYS: Phys = {
+  ...PHYS,
+  discipline: 'snowboard',
+  ploughMaxSpeed: 0,
+  ploughFriction: 0,
+  ploughDrag: 0,
+  ploughTurn: 0,
+  poleLead: 0,
+  poleGap: 0,
+  poleMinSpeed: Number.POSITIVE_INFINITY,
+  poleAhead: 0,
+  poleOut: 0,
+};
+
+/**
+ * Skis (about 1.7 m, 15 m sidecut): a longer carve than the board, more edge
+ * grip before they skid, a lower top edge angle, a slipperier tuck, and a
+ * snowplough for slow speeds.
+ */
+export const SKI_PHYS: Phys = {
+  ...BOARD_PHYS,
+  discipline: 'ski',
+  sidecutRadius: 15,
+  maxEdge: 1.05,
+  edgeRate: 3.0,
+  edgeRelease: 5.0,
+  gripG: 2.9,
+  flatGrip: 0.5,
+  edgeGrip: 34,
+  skidPivot: 0.5,
+  maxSkidSlip: 0.26,
+  pivotRate: 2.2,
+  dragUpright: 0.0062,
+  dragTuck: 0.003,
+  brakeYaw: 1.3,
+  brakeEdge: 0.55,
+  brakePivot: 7.5,
+  brakeG: 1.25,
+  ploughMaxSpeed: 9,
+  ploughFriction: 0.42,
+  ploughDrag: 0.25,
+  ploughTurn: 1.1,
+  poleLead: 0.12,
+  poleGap: 0.45,
+  poleMinSpeed: 3,
+  poleAhead: 0.35,
+  poleOut: 0.45,
+};
+
+export const PHYS_BY_DISCIPLINE: Readonly<Record<Discipline, Phys>> = { snowboard: BOARD_PHYS, ski: SKI_PHYS };
+
+export function createRider(x: number, y: number, z: number, heading: number, discipline: Discipline = 'snowboard'): RiderState {
   return {
+    discipline,
     pos: { x, y, z },
     vel: { x: 0, y: 0, z: 0 },
     heading,
@@ -193,6 +313,14 @@ export function createRider(x: number, y: number, z: number, heading: number): R
     stance: 1,
     tuck: 0,
     brake: 0,
+    plough: 0,
+    brakeSide: 0,
+    turnSide: 0,
+    poleSide: 0,
+    poleTime: 10,
+    poleX: x,
+    poleZ: z,
+    poleTouch: false,
     crouch: 0,
     charge: 0,
     windup: 0,
@@ -216,16 +344,16 @@ export function speedOf(s: RiderState): number {
   return Math.hypot(s.vel.x, s.vel.y, s.vel.z);
 }
 
-/** Carve radius (m) of the board on its edge: R = sidecut x cos(edge). Infinite below the engage angle. */
-export function carveRadius(edge: number): number {
+/** Carve radius (m) of the gear on its edge: R = sidecut x cos(edge). Infinite below the engage angle. */
+export function carveRadius(edge: number, p: Phys = BOARD_PHYS): number {
   const a = Math.abs(edge);
-  return a < PHYS.edgeEngage ? Number.POSITIVE_INFINITY : PHYS.sidecutRadius * Math.cos(a);
+  return a < p.edgeEngage ? Number.POSITIVE_INFINITY : p.sidecutRadius * Math.cos(a);
 }
 
 /** Lateral grip limit in m/s^2 for an edge angle on a slope whose normal has vertical component ny. */
-export function gripLimit(edge: number, ny: number): number {
-  const hold = PHYS.flatGrip + (1 - PHYS.flatGrip) * smoothstep(0, 0.25, Math.abs(edge));
-  return PHYS.gripG * PHYS.gravity * ny * hold;
+export function gripLimit(edge: number, ny: number, p: Phys = BOARD_PHYS): number {
+  const hold = p.flatGrip + (1 - p.flatGrip) * smoothstep(0, 0.25, Math.abs(edge));
+  return p.gripG * p.gravity * ny * hold;
 }
 
 /** Absolute spin in degrees rounded to the nearest 180. */
@@ -291,12 +419,22 @@ function moveTowards(current: number, target: number, rate: number, dt: number):
  */
 export function stepRider(s: RiderState, input: RiderInput, ground: Ground, dt: number, events: RiderEvent[]): void {
   s.time += dt;
+  const p = PHYS_BY_DISCIPLINE[s.discipline];
   const steer = Number.isFinite(input.steer) ? Math.max(-1, Math.min(1, input.steer)) : 0;
+  s.poleTouch = false;
+  s.poleTime += dt;
+  // Brake: a board always hockey-stops; skis plough when slow and hockey-stop
+  // when fast, chosen when S goes down and kept while it is held.
+  const braking = input.brake && s.mode === 'ground';
+  if (!braking) s.brakeSide = 0;
+  else if (s.brakeSide === 0 && s.plough < 0.01) s.brakeSide = brakeSideFor(s, steer, ground, p);
+  const ploughing = braking && s.brakeSide === 0 ? 1 : 0;
   s.tuck = approach(s.tuck, input.tuck ? 1 : 0, 8, dt);
-  s.brake = approach(s.brake, input.brake && s.mode === 'ground' ? 1 : 0, 8, dt);
+  s.brake = approach(s.brake, braking && !ploughing ? 1 : 0, 8, dt);
+  s.plough = approach(s.plough, ploughing, 8, dt);
   if (s.mode === 'crashed') stepCrashed(s, ground, dt, events);
-  else if (s.mode === 'air') stepAir(s, steer, input, ground, dt, events);
-  else stepGround(s, steer, input, ground, dt, events);
+  else if (s.mode === 'air') stepAir(s, steer, input, ground, dt, events, p);
+  else stepGround(s, steer, input, ground, dt, events, p);
 
   if (!ground.inBounds(s.pos.x, s.pos.z)) {
     // Push back inside and stop: the mapped area ends here.
@@ -309,6 +447,24 @@ export function stepRider(s: RiderState, input: RiderInput, ground: Ground, dt: 
   }
 }
 
+const scratchFall: Vec3Like = { x: 0, y: 1, z: 0 };
+
+/**
+ * Which way a brake swings the gear across the travel line. A board always
+ * stops on its heel edge (-stance: swinging left when riding forwards). Skis
+ * below ploughMaxSpeed plough (0); faster they swing to the steered side, or
+ * else uphill, so the stop also turns out of the fall line.
+ */
+function brakeSideFor(s: RiderState, steer: number, ground: Ground, p: Phys): number {
+  if (p.ploughMaxSpeed <= 0) return -s.stance || -1;
+  if (Math.hypot(s.vel.x, s.vel.z) < p.ploughMaxSpeed) return 0;
+  if (steer !== 0) return Math.sign(steer);
+  const n = ground.normalAt(s.pos.x, s.pos.z, scratchFall);
+  // Downhill is along (n.x, n.z); the heading's right is (-sin h, cos h).
+  const downhillRight = -Math.sin(s.heading) * n.x + Math.cos(s.heading) * n.z;
+  return downhillRight > 0 ? -1 : 1;
+}
+
 function stepGround(
   s: RiderState,
   steer: number,
@@ -316,8 +472,9 @@ function stepGround(
   ground: Ground,
   dt: number,
   events: RiderEvent[],
+  p: Phys,
 ): void {
-  const G = PHYS.gravity;
+  const G = p.gravity;
   const n = ground.normalAt(s.pos.x, s.pos.z, scratchN);
   s.normal.x = n.x;
   s.normal.y = n.y;
@@ -335,22 +492,27 @@ function stepGround(
   let f = boardForward(s.heading, n);
   let vf = vx * f.x + vy * f.y + vz * f.z;
   if (Math.abs(vf) > 0.5) s.stance = vf >= 0 ? 1 : -1;
-  const braking = input.brake;
+  // A hockey stop (board or skis); a snowplough is handled on its own below.
+  const ploughing = input.brake && s.brakeSide === 0;
+  const braking = input.brake && !ploughing;
+  // Board: the heel edge, whatever the stance. Skis: the edge on the side they swing to.
+  const brakeEdge = p.discipline === 'ski' ? s.brakeSide * p.brakeEdge : -p.brakeEdge;
 
   // Edge angle: builds while steering towards the edge that turns the rider the
   // way they steer (toe edge for right when riding forwards), relaxes when released.
   // A tuck holds a lower edge; while charging an ollie, steering winds up a spin instead.
+  // A snowplough holds the skis' inside edges against each other: no carve.
   const edgeScale = (input.tuck ? 0.6 : 1) * (input.jump ? 0.25 : 1);
-  const edgeTarget = braking ? -PHYS.brakeEdge : steer * s.stance * PHYS.maxEdge * edgeScale;
-  const rate = Math.abs(edgeTarget) > Math.abs(s.edge) && Math.sign(edgeTarget) !== -Math.sign(s.edge) ? PHYS.edgeRate : PHYS.edgeRelease;
+  const edgeTarget = braking ? brakeEdge : ploughing ? 0 : steer * s.stance * p.maxEdge * edgeScale;
+  const rate = Math.abs(edgeTarget) > Math.abs(s.edge) && Math.sign(edgeTarget) !== -Math.sign(s.edge) ? p.edgeRate : p.edgeRelease;
   s.edge = moveTowards(s.edge, edgeTarget, rate, dt);
 
   // Board yaw. A carving board turns along its sidecut arc at |vf| / R. Over the
   // grip limit the travel line can only bend at aGrip / v; the board turns a
   // little faster than that (a skid) until the slip angle reaches maxSkidSlip.
-  const radius = carveRadius(s.edge);
+  const radius = carveRadius(s.edge, p);
   const kappa = Number.isFinite(radius) ? Math.sign(s.edge) / radius : 0;
-  const aGrip = braking ? PHYS.brakeG * G * n.y : gripLimit(s.edge, n.y);
+  const aGrip = braking ? p.brakeG * G * n.y : gripLimit(s.edge, n.y, p);
   const omegaCarve = vf * kappa;
   const aReq = Math.abs(vf * omegaCarve);
   // side = f x n, towards the toe edge (the nose's right).
@@ -363,21 +525,25 @@ function stepGround(
   if (aReq > aGrip && Math.abs(vf) > 0.5) {
     const omegaTravel = aGrip / Math.abs(vf);
     const excess = Math.abs(omegaCarve) - omegaTravel;
-    const room = Math.max(0, 1 - slipNow / PHYS.maxSkidSlip);
-    yawRate = Math.sign(omegaCarve) * (omegaTravel + PHYS.skidPivot * excess * room);
+    const room = Math.max(0, 1 - slipNow / p.maxSkidSlip);
+    yawRate = Math.sign(omegaCarve) * (omegaTravel + p.skidPivot * excess * room);
   }
   // Pivot steering at walking pace, where the sidecut alone barely turns the board.
-  const pivot = steer * PHYS.pivotRate * (1 - smoothstep(PHYS.pivotFadeStart, PHYS.pivotFadeEnd, speed));
+  const pivot = steer * p.pivotRate * (1 - smoothstep(p.pivotFadeStart, p.pivotFadeEnd, speed));
   yawRate += pivot * edgeScale;
+  // A steered snowplough turns slowly, by weighting one ski, at any speed.
+  if (ploughing) yawRate += steer * s.stance * p.ploughTurn * s.plough;
   if (braking && speed > 0.5) {
-    // Hockey stop: swing the board across the travel line onto the heel edge.
+    // Hockey stop: swing across the travel line onto the braking edge (a
+    // board: the heel edge, swinging left when riding forwards; skis: the side picked at the press).
     const travel = Math.atan2(vz, vx) + (s.stance < 0 ? Math.PI : 0);
-    const target = travel - s.stance * PHYS.brakeYaw;
-    yawRate += wrapAngle(target - s.heading) * PHYS.brakePivot;
-  } else if (slipNow > PHYS.maxSkidSlip + 0.05 && speed > 1) {
+    const swing = p.discipline === 'ski' ? s.brakeSide : -s.stance;
+    const target = travel + swing * p.brakeYaw;
+    yawRate += wrapAngle(target - s.heading) * p.brakePivot;
+  } else if (slipNow > p.maxSkidSlip + 0.05 && speed > 1) {
     // Straighten the board after a hockey stop or a sketchy landing.
     const sign = Math.sign(vsNow * vf) || 1;
-    yawRate += sign * PHYS.alignRate * (slipNow - PHYS.maxSkidSlip);
+    yawRate += sign * p.alignRate * (slipNow - p.maxSkidSlip);
   }
   s.heading += yawRate * dt;
 
@@ -392,12 +558,12 @@ function stepGround(
   // Edge grip removes sideways speed, at most aGrip * dt per step. A clean
   // carve redirects nearly all of it along the board; a skid keeps less.
   const slip = Math.atan2(Math.abs(vs), Math.abs(vf));
-  const wanted = Math.abs(vs) * (1 - Math.exp(-PHYS.edgeGrip * dt));
+  const wanted = Math.abs(vs) * (1 - Math.exp(-p.edgeGrip * dt));
   const removed = Math.min(wanted, aGrip * dt);
   const saturated = wanted > aGrip * dt * 0.999;
   const newVs = vs - Math.sign(vs) * removed;
   const removedSq = vs * vs - newVs * newVs;
-  const efficiency = braking ? 0 : saturated || slip > 0.9 ? PHYS.skidEfficiency : PHYS.carveEfficiency;
+  const efficiency = braking ? 0 : saturated || slip > 0.9 ? p.skidEfficiency : p.carveEfficiency;
   const dir = vf >= 0 ? 1 : -1;
   vf = dir * Math.sqrt(vf * vf + removedSq * efficiency);
   // Sideways acceleration the edge gave, towards the toe side when positive.
@@ -422,10 +588,12 @@ function stepGround(
   // Friction and drag, opposite to the direction of travel.
   speed = Math.hypot(vx, vy, vz);
   s.crouch = approach(s.crouch, input.tuck ? 1 : input.jump ? 0.8 : input.brake ? 0.35 : 0.15, 10, dt);
-  const drag = PHYS.dragUpright + (PHYS.dragTuck - PHYS.dragUpright) * (input.tuck ? 1 : 0);
-  let decel = (PHYS.snowFriction + (input.brake ? PHYS.brakeFriction : 0)) * G * n.y + drag * speed * speed;
-  decel += PHYS.skidDrag * G * s.skid * (braking ? 0 : 1);
-  if (speed > PHYS.maxSpeed) decel += PHYS.overspeedDrag * (speed - PHYS.maxSpeed);
+  const drag = p.dragUpright + (p.dragTuck - p.dragUpright) * (input.tuck ? 1 : 0);
+  let decel = (p.snowFriction + (braking ? p.brakeFriction : 0)) * G * n.y + drag * speed * speed;
+  // Snowplough: the inside edges scrape across the travel line.
+  if (ploughing) decel += s.plough * (p.ploughFriction * G * n.y + p.ploughDrag * speed);
+  decel += p.skidDrag * G * s.skid * (braking ? 0 : 1);
+  if (speed > p.maxSpeed) decel += p.overspeedDrag * (speed - p.maxSpeed);
   if (speed > 1e-6) {
     const newSpeed = Math.max(0, speed - decel * dt);
     const k = newSpeed / speed;
@@ -445,18 +613,23 @@ function stepGround(
   // Ollie: charge while held (a held steer winds up a spin), pop on release.
   let popped = false;
   if (input.jump) {
-    s.charge = Math.min(1, s.charge + dt / PHYS.ollieChargeTime);
-    s.windup = moveTowards(s.windup, steer, PHYS.windupRate, dt);
+    s.charge = Math.min(1, s.charge + dt / p.ollieChargeTime);
+    s.windup = moveTowards(s.windup, steer, p.windupRate, dt);
   } else if (s.charge > 0) {
-    const pop = PHYS.ollieBase + PHYS.ollieCharge * s.charge;
+    const pop = p.ollieBase + p.ollieCharge * s.charge;
     vx += n.x * pop;
     vy += n.y * pop;
     vz += n.z * pop;
     s.charge = 0;
     popped = true;
   } else {
-    s.windup = moveTowards(s.windup, 0, PHYS.windupRate * 1.5, dt);
+    s.windup = moveTowards(s.windup, 0, p.windupRate * 1.5, dt);
   }
+
+  // Skis: as a turn starts (the steer commits to the other side), the pole on
+  // the inside of it reaches forward; its tip touches the snow poleLead later,
+  // beside the ski tips, about when the edges change over.
+  if (p.discipline === 'ski') polePlant(s, edgeTarget, input, vx, vz, speed, dt, events, p);
 
   // Bank: the body leans so gravity balances the sideways push of the edge.
   s.lean = approach(s.lean, Math.max(-1.1, Math.min(1.1, Math.atan(s.carveG))), 8, dt);
@@ -505,10 +678,38 @@ function stepGround(
   s.pos.y = groundY;
 }
 
+function polePlant(s: RiderState, edgeTarget: number, input: RiderInput, vx: number, vz: number, speed: number, dt: number, events: RiderEvent[], p: Phys): void {
+  const side = Math.abs(edgeTarget) > 0.25 * p.maxEdge && !input.jump ? Math.sign(edgeTarget) : 0;
+  // Running straight again (no edge asked for, skis flat): the next turn either way starts fresh.
+  if (side === 0 && Math.abs(s.edge) < p.edgeEngage) s.turnSide = 0;
+  if (side !== 0 && side !== s.turnSide) {
+    s.turnSide = side;
+    // Only a real change of edges gets a plant: a steering correction that asks
+    // for the edge the skis are already on is not a new turn.
+    const changeover = Math.abs(s.edge) < p.edgeEngage || Math.sign(s.edge) !== side;
+    if (changeover && !input.brake && speed > p.poleMinSpeed && s.poleTime > p.poleGap) {
+      s.poleSide = side;
+      s.poleTime = 0;
+      // Where the skier will be at touchdown, a little ahead of the feet and out on the inside.
+      const h = Math.hypot(vx, vz) || 1;
+      const dx = vx / h;
+      const dz = vz / h;
+      // The travel line's right is (-dz, dx).
+      s.poleX = s.pos.x + vx * p.poleLead + dx * p.poleAhead - dz * side * p.poleOut;
+      s.poleZ = s.pos.z + vz * p.poleLead + dz * p.poleAhead + dx * side * p.poleOut;
+    }
+  }
+  if (s.poleSide !== 0 && s.poleTime >= p.poleLead && s.poleTime - dt < p.poleLead) {
+    s.poleTouch = true;
+    events.push({ type: 'polePlant', side: s.poleSide, x: s.poleX, z: s.poleZ });
+  }
+}
+
 function beginAir(s: RiderState, f: Vec3Like, events: RiderEvent[], ollie: boolean): void {
   s.mode = 'air';
   s.airTime = 0;
   s.spin = 0;
+  s.turnSide = 0;
   // A wound-up ollie leaves the ground already turning.
   s.spinRate = ollie ? s.windup * PHYS.spinRate * PHYS.windupShare : 0;
   s.windup = 0;
@@ -520,8 +721,12 @@ function beginAir(s: RiderState, f: Vec3Like, events: RiderEvent[], ollie: boole
   events.push({ type: 'takeoff', ollie, speed: speedOf(s) });
 }
 
-/** Which grab a press starts: plain = indy, with tuck = method, with brake = melon. */
-export function grabFor(input: RiderInput): GrabName {
+/**
+ * Which grab a press starts. Board: plain = indy, with tuck = method, with
+ * brake = melon. Skis: plain = safety, with tuck = tail, with brake = mute.
+ */
+export function grabFor(input: RiderInput, discipline: Discipline = 'snowboard'): GrabName {
+  if (discipline === 'ski') return input.tuck ? 'tail' : input.brake ? 'mute' : 'safety';
   if (input.tuck) return 'method';
   if (input.brake) return 'melon';
   return 'indy';
@@ -534,12 +739,13 @@ function stepAir(
   ground: Ground,
   dt: number,
   events: RiderEvent[],
+  p: Phys,
 ): void {
-  const G = PHYS.gravity;
+  const G = p.gravity;
   s.airTime += dt;
   s.vel.y -= G * dt;
   const speed = speedOf(s);
-  const drag = (input.tuck ? PHYS.dragTuck : PHYS.dragUpright) * speed;
+  const drag = (input.tuck ? p.dragTuck : p.dragUpright) * speed;
   s.vel.x -= s.vel.x * drag * dt;
   s.vel.y -= s.vel.y * drag * dt;
   s.vel.z -= s.vel.z * drag * dt;
@@ -547,7 +753,7 @@ function stepAir(
   // Grabs: held from the press until release; holding one steadies the spin.
   if (input.grab) {
     if (s.grab === null) {
-      s.grab = grabFor(input);
+      s.grab = grabFor(input, s.discipline);
       s.grabTime = 0;
     }
     s.grabTime += dt;
@@ -568,7 +774,7 @@ function stepAir(
   s.heading += s.spinRate * dt;
   s.spin += s.spinRate * dt;
   s.charge = 0;
-  s.edge = moveTowards(s.edge, 0, PHYS.edgeRelease, dt);
+  s.edge = moveTowards(s.edge, 0, p.edgeRelease, dt);
   s.carveG = approach(s.carveG, 0, 10, dt);
   s.skid = approach(s.skid, 0, 10, dt);
   s.crouch = approach(s.crouch, 0.55, 6, dt);

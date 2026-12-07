@@ -8,8 +8,13 @@
 // towards its target; easing two distributions that each sum to 1 with the
 // same factor keeps the sum at 1.
 
-import { PHYS, type RiderState } from '../game/physics.ts';
+import { PHYS, type GrabName, type RiderState } from '../game/physics.ts';
 import { POSE_NAMES, zeroWeights, type PoseName, type PoseWeights } from './poses.ts';
+
+/** The board's grabs are poses of their own; the ski grabs live in the ski library. */
+function boardGrab(g: GrabName | null): PoseName | null {
+  return g === 'indy' || g === 'melon' || g === 'method' ? g : null;
+}
 
 function smoothstep(a: number, b: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
@@ -41,7 +46,8 @@ export function targetWeights(sig: PoseSignals, out: PoseWeights = zeroWeights()
     // Spot the landing: legs reach for the snow in the last few tenths.
     take('landing', 1 - smoothstep(0.08, 0.32, sig.timeToLand));
     take('pop', 1 - smoothstep(0.05, 0.3, s.airTime));
-    if (s.grab) take(s.grab, smoothstep(0, 0.14, s.grabTime));
+    const grab = boardGrab(s.grab);
+    if (grab) take(grab, smoothstep(0, 0.14, s.grabTime));
     take('air', 1);
   } else {
     take('landing', Math.min(1, s.landImpact / 5) * Math.exp(-s.sinceLand / 0.3));

@@ -13,7 +13,7 @@ npm install
 npm run dev        # http://localhost:5180
 ```
 
-Optional URL parameters: `?peak=mount-hood` (or `whistler`, `breithorn`, `mont-blanc`, `mount-fuji`) starts a preset straight away, `?lat=46.5582&lon=8.5612` starts any spot, `?mode=free` rides without gates or a clock, `?discipline=ski` asks for skis (a snowboard until skiing is built), `?autopilot=1` lets the built-in autopilot ride, `?quality=low|medium|high|auto` fixes the graphics level (the default, `auto`, starts high, or low on a software renderer, and steps down if frames run long), and `?globe=1` opens the world map on load (the same as the menu's "Explore the globe"). `STEEZ_PORT=5182 npm run test:e2e` runs the browser tests against another port.
+Optional URL parameters: `?peak=mount-hood` (or `whistler`, `breithorn`, `mont-blanc`, `mount-fuji`) starts a preset straight away, `?lat=46.5582&lon=8.5612` starts any spot, `?mode=free` rides without gates or a clock, `?discipline=ski` rides on skis, `?autopilot=1` lets the built-in autopilot ride, `?quality=low|medium|high|auto` fixes the graphics level (the default, `auto`, starts high, or low on a software renderer, and steps down if frames run long), and `?globe=1` opens the world map on load (the same as the menu's "Explore the globe"). `STEEZ_PORT=5182 npm run test:e2e` runs the browser tests against another port.
 
 ## How a run works
 
@@ -25,9 +25,9 @@ Race mode (the default) lays gates down the fall line to a finish about 2,000 m 
 | --- | --- | --- |
 | A / D or ← / → | left stick | carve; spin in the air |
 | W or ↑ | stick up or RT | tuck (faster, turns less) |
-| S or ↓ | stick down or LT | brake |
+| S or ↓ | stick down or LT | brake (on skis: a snowplough when slow, a hockey stop when fast) |
 | hold Space | hold A | charge an ollie, release to pop; hold A / D while charging to wind up a spin |
-| E or Shift (in the air) | B or X | grab: indy; with W a method, with S a melon. Held grabs score more and steady the spin |
+| E or Shift (in the air) | B or X | grab: indy; with W a method, with S a melon (on skis: safety; with W a tail, with S a mute). Held grabs score more and steady the spin |
 | R | Y | back to the top |
 | Esc or P | Start | pause |
 | Enter |  | ride again from the results |

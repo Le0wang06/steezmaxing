@@ -193,3 +193,88 @@ test('menu to the globe, drop in on Whistler, race there, then pause and World m
   await page.waitForFunction(() => document.body.dataset['state'] === 'playing', null, { timeout: 5_000 });
   expect(errors, errors.join('\n')).toEqual([]);
 });
+
+interface RiderView {
+  discipline: string;
+  model: string;
+  drop: number;
+}
+
+const WHISTLER = { lat: 50.0596, lon: -122.9473 };
+
+test('skis: the menu switch rides a globe spawn on skis, tracks press grooves, bests stay per discipline, a restart swaps to the board', async ({ page }) => {
+  test.setTimeout(240_000);
+  const errors = collectErrors(page);
+  await page.goto('/?quality=high');
+  await page.locator('input[name="mode"][value="race"]').check({ force: true });
+  await page.locator('#menu input[name="discipline"][value="ski"]').check({ force: true });
+  // A ride from the globe's spawn event, in the menu's discipline (no URL parameter).
+  await page.evaluate((w) => window.dispatchEvent(new CustomEvent('steez:spawn', { detail: { ...w, name: 'Whistler from the globe' } })), WHISTLER);
+  await page.waitForFunction(() => document.body.dataset['state'] === 'playing', null, { timeout: 90_000 });
+  const first = await hook<RiderView>(page, 'rider');
+  expect(first.discipline).toBe('ski');
+  expect(first.model).toBe('ski');
+  const course = await hook<{ gates: unknown[] } | null>(page, 'course');
+  expect(course?.gates.length ?? 0).toBeGreaterThan(0);
+
+  // Ski tracks go into the world's grooves on high.
+  await hook(page, 'clearTrails');
+  await page.keyboard.down('KeyW');
+  await page.waitForTimeout(1200);
+  await page.keyboard.up('KeyW');
+  for (const key of ['KeyA', 'KeyD', 'KeyA']) {
+    await page.keyboard.down(key);
+    await page.waitForTimeout(600);
+    await page.keyboard.up(key);
+  }
+  const high = await hook<{ grooves: boolean; stamps: number }>(page, 'tracks');
+  expect(high.grooves).toBe(true);
+  expect(high.stamps).toBeGreaterThan(50);
+  // Low quality: the grooves go off and the ribbon takes the stamps instead.
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('steez:quality', { detail: 'low' })));
+  await page.waitForTimeout(800);
+  const low = await hook<{ grooves: boolean; stamps: number }>(page, 'tracks');
+  expect(low.grooves).toBe(false);
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('steez:quality', { detail: 'high' })));
+
+  // A finished ski race is saved under ski, and the results say so.
+  await hook(page, 'finishRace');
+  await expect(page.locator('#results')).toBeVisible({ timeout: 5_000 });
+  await expect(page.locator('#results-where')).toContainText('Whistler from the globe · Ski');
+  const keys = (): Promise<string[]> => page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('steez:bests:v1') ?? '{}')));
+  const afterSki = await keys();
+  expect(afterSki.filter((k) => k.endsWith('/ski'))).toHaveLength(1);
+  expect(afterSki.filter((k) => k.endsWith('/snowboard'))).toHaveLength(0);
+
+  // Switching to the board mid-session takes effect at the restart: model, physics and bests.
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('steez:discipline', { detail: 'snowboard' })));
+  expect((await hook<RiderView>(page, 'rider')).model).toBe('ski');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.body.dataset['state'] === 'playing', null, { timeout: 10_000 });
+  const board = await hook<RiderView>(page, 'rider');
+  expect(board.discipline).toBe('snowboard');
+  expect(board.model).toBe('snowboard');
+  await hook(page, 'finishRace');
+  await expect(page.locator('#results-where')).toContainText('· Snowboard');
+  const afterBoard = await keys();
+  const ski = afterSki.find((k) => k.endsWith('/ski'))!;
+  expect(afterBoard).toContain(ski);
+  expect(afterBoard).toContain(ski.replace(/\/ski$/, '/snowboard'));
+  expect(errors, errors.join('\n')).toEqual([]);
+});
+
+test('race gates work on skis: the autopilot on skis takes the first gate', async ({ page }) => {
+  test.setTimeout(150_000);
+  const errors = collectErrors(page);
+  await page.goto('/?peak=mount-hood&autopilot=1&mode=race&discipline=ski');
+  await page.waitForFunction(() => document.body.dataset['state'] === 'playing', null, { timeout: 90_000 });
+  expect((await hook<RiderView>(page, 'rider')).model).toBe('ski');
+  await page.waitForFunction(
+    () => (((window as unknown as { __steez: { race(): { gates: string[] } | null } }).__steez.race()?.gates ?? []) as string[]).some((g) => g !== 'pending'),
+    null,
+    { timeout: 60_000 },
+  );
+  const race = await hook<{ gates: string[]; mode: string }>(page, 'race');
+  expect(race.mode).toBe('race');
+  expect(errors, errors.join('\n')).toEqual([]);
+});

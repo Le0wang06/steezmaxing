@@ -83,14 +83,14 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     board: [0, 0, 0],
     knees: 0.35,
   },
-  // Heel edge: sit back over the heels, chest folds forward to balance, hands forward.
+  // Heel edge: hips stacked over the heel edge, chest up and open, hands out in front for balance.
   heelside: {
-    hip: [0.0, 0.76, -0.1],
-    hipRot: [0.42, 0.3, 0],
-    chest: [0.32, 0.22, 0],
-    head: [-0.15, 0.05],
-    lead: [0.24, -0.3, 0.34],
-    rear: [-0.12, -0.34, 0.32],
+    hip: [0.0, 0.9, -0.2],
+    hipRot: [0.2, 0.3, 0],
+    chest: [0.04, 0.22, 0],
+    head: [0.05, 0.05],
+    lead: [0.26, -0.34, 0.3],
+    rear: [-0.16, -0.36, 0.28],
     leadGrab: 0,
     rearGrab: 0,
     leadGrabAt: [0, 0, 0],
@@ -100,14 +100,14 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     board: [0, 0, 0],
     knees: 0.25,
   },
-  // Toe edge: knees and hips driven over the toes, chest stays taller (angulation), leading hand low.
+  // Toe edge: tall through the hips, knees soft over the toes (never down on the board), chest upright, leading hand low.
   toeside: {
-    hip: [0.0, 0.8, 0.02],
-    hipRot: [0.12, 0.26, 0],
-    chest: [-0.06, 0.2, 0],
-    head: [0.1, 0.05],
-    lead: [0.3, -0.52, 0.22],
-    rear: [-0.24, -0.38, -0.02],
+    hip: [0.0, 0.95, 0.02],
+    hipRot: [0.06, 0.26, 0],
+    chest: [0.0, 0.2, 0],
+    head: [0.08, 0.05],
+    lead: [0.3, -0.5, 0.22],
+    rear: [-0.24, -0.4, 0.0],
     leadGrab: 0,
     rearGrab: 0,
     leadGrabAt: [0, 0, 0],
@@ -115,7 +115,7 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     elbow: ELBOW,
     fist: 0.3,
     board: [0, 0, 0],
-    knees: 0.45,
+    knees: 0.22,
   },
   // Speed tuck: deep knees, chest flat, hands tucked in front of the knees.
   tuck: {
@@ -236,22 +236,23 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     board: [0.15, 0, 0],
     knees: 0.3,
   },
-  // Method: lead hand on the heel edge, board kicked up behind, back arched, rear arm high.
+  // Method: knees folded deep, lead hand on the heel edge, the board pulled up behind and turned
+  // base-out, back arched, rear arm high.
   method: {
-    hip: [0.0, 0.5, 0.12],
-    hipRot: [-0.05, 0.4, 0],
-    chest: [-0.3, 0.3, 0.1],
+    hip: [0.0, 0.36, 0.16],
+    hipRot: [-0.12, 0.45, 0],
+    chest: [-0.34, 0.32, 0.12],
     head: [-0.1, 0.45],
     lead: [0.1, -0.5, -0.2],
-    rear: [-0.32, 0.36, -0.06],
+    rear: [-0.32, 0.4, -0.06],
     leadGrab: 1,
     rearGrab: 0,
-    leadGrabAt: [0.06, 0.02, -0.15],
+    leadGrabAt: [0.04, 0.02, -0.15],
     rearGrabAt: [0, 0, 0],
     elbow: [0.4, -0.3, -0.8],
     fist: 1,
-    board: [1.0, 0.12, 0],
-    knees: 0.35,
+    board: [1.3, 0.22, 0.12],
+    knees: 0.6,
   },
   // Landing: absorb deep, chest over the knees, arms forward and out.
   landing: {

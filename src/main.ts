@@ -282,9 +282,10 @@ async function startRide(target: RideTarget, mode: RunMode = chosenMode()): Prom
       abort.signal,
     );
     if (abort.signal.aborted) return;
-    game = new Game(world, spot, start, hud, controls, autopilot, rider);
-    const course = mode === 'race' ? layCourse(start.fallLine.points, spot) : null;
     const discipline = rideDiscipline();
+    // The first run is in the menu's discipline; a later pick swaps model, physics and tracks at a restart.
+    game = new Game(world, spot, start, hud, controls, autopilot, rider, discipline);
+    const course = mode === 'race' ? layCourse(start.fallLine.points, spot) : null;
     // The rider picks the discipline up from this event; send it before the first step.
     announceDiscipline(discipline);
     session = new Session(
@@ -619,6 +620,8 @@ window.__steez = {
       score: session?.run.score ?? 0,
       time: r.time,
       phase: game.autopilot?.currentPhase ?? null,
+      discipline: r.discipline,
+      model: game.modelDiscipline,
     };
   },
   race: () => {

@@ -10,8 +10,8 @@ import {
   Points,
   ShaderMaterial,
   Vector3,
-  type Quaternion,
 } from 'three';
+import type { GearContact } from '../character/animatorCore.ts';
 import type { RiderState } from '../game/physics.ts';
 
 export const SPRAY = {
@@ -139,10 +139,11 @@ export class SnowSpray {
   }
 
   /**
-   * Emits from the rider's state and moves every particle. `boardQ`/`boardPos`
-   * are the board's pose relative to the rider position (from the animator).
+   * Emits from the rider's state and moves every particle. `contacts` are the
+   * board, or each ski, relative to the rider position (from the animator):
+   * spray leaves the cutting edge of each.
    */
-  update(s: RiderState, boardQ: Quaternion, boardPos: Vector3, dt: number): void {
+  update(s: RiderState, contacts: readonly GearContact[], dt: number): void {
     const speed = Math.hypot(s.vel.x, s.vel.y, s.vel.z);
     if (s.mode === 'ground') {
       // Landing: a ring of powder thrown out around the board.
@@ -168,14 +169,16 @@ export class SnowSpray {
       const carve = Math.min(1, Math.abs(s.carveG) / SPRAY.fullCarveG);
       const rate = (SPRAY.carveRate * carve * carve + SPRAY.skidRate * s.skid) * Math.min(1, speed / 8);
       this.carry += rate * dt;
-      if (this.carry >= 1) {
+      if (this.carry >= 1 && contacts.length > 0) {
         const sign = s.edge >= 0 ? 1 : -1;
-        this.side.set(0, 0, sign).applyQuaternion(boardQ);
-        this.side.y = Math.max(0.15, this.side.y);
         while (this.carry >= 1) {
           this.carry -= 1;
-          const along = (this.rand() - 0.35) * 1.1;
-          this.edge.set(along, 0.01, sign * 0.13).applyQuaternion(boardQ).add(boardPos);
+          // Each particle leaves one contact's cutting edge, spread from its tail towards its nose.
+          const c = contacts[Math.min(contacts.length - 1, Math.floor(this.rand() * contacts.length))] as GearContact;
+          this.side.set(0, 0, sign).applyQuaternion(c.q);
+          this.side.y = Math.max(0.15, this.side.y);
+          const along = -c.back + this.rand() * (c.front + c.back) * 0.85;
+          this.edge.set(along, 0.01, sign * (c.halfWidth + 0.005)).applyQuaternion(c.q).add(c.pos);
           const out = SPRAY.launch * speed * (0.4 + this.rand() * 0.8);
           this.emit(
             s.pos.x + this.edge.x,

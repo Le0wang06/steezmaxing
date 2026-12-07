@@ -122,9 +122,9 @@ Free rides and autopilot runs are not recorded.
 |---|---|---|---|
 | Carve / spin | A D or arrows | left stick or d-pad | slide the steering pad |
 | Tuck | W or up | stick up, RT or d-pad up | Tuck |
-| Brake | S or down | stick down, LT or d-pad down | Brake |
+| Brake (on skis: snowplough below 9 m/s, hockey stop above) | S or down | stick down, LT or d-pad down | Brake |
 | Ollie | hold Space, release to pop | hold A | hold Ollie |
-| Grab (in the air) | E or Shift (with W a method, with S a melon) | B or X | Grab |
+| Grab (in the air) | E or Shift (with W a method, with S a melon; on skis a safety, with W a tail, with S a mute) | B or X | Grab |
 | Restart | R | Y or Back | pause, then Restart |
 | Pause | Esc or P | Start | pause button |
 | Ride again (results) | Enter | A or Start | Ride again |

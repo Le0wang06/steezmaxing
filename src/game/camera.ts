@@ -3,6 +3,13 @@
 // the rider at speed; only its swing and height ease. Field of view widens
 // with speed, the view rolls a little with the rider's lean, and hard
 // landings and crashes add trauma: shake of size trauma squared that decays.
+//
+// Framing: the camera's height follows the rider with a lag, so on a jump the
+// rider would rise to the top of the frame or drop out of the bottom. Instead
+// the view pitches so the rider stays in the lower-middle of the frame: from
+// takeoff and through the air it holds the rider a set share of the half
+// height below the centre (pitch = elevation to the rider + atan(share x
+// tan(fov / 2))), and at all times it keeps the rider inside a band.
 
 import { Vector3, type PerspectiveCamera } from 'three';
 import type { Heightmap } from '../terrain/heightmap.ts';
@@ -20,6 +27,18 @@ export const CAMERA = {
   shakeOffset: 0.22,
   shakeAngle: 0.035,
   shakeHz: 19,
+  /**
+   * Where the rider's chest sits, as a share of the half frame height below the
+   * centre: held in the air, kept within [frameMin, frameMax] always. The
+   * framing eases in over takeoff and back out after landing (1/s).
+   */
+  frameAir: 0.22,
+  frameMin: 0.08,
+  frameMax: 0.42,
+  frameIn: 7,
+  frameOut: 2.5,
+  /** Height of the rider's chest above the physics position (m). */
+  chest: 0.9,
 } as const;
 
 /** Smooth pseudo-noise in [-1, 1] from a time and a channel. */
@@ -43,6 +62,8 @@ export class ChaseCamera {
   private trauma = 0;
   private clock = 0;
   private primed = false;
+  private air = 0;
+  private readonly aim = new Vector3();
 
   /** Adds camera trauma (0..1); shake is trauma squared, so small knocks barely show. */
   addTrauma(amount: number): void {
@@ -54,6 +75,7 @@ export class ChaseCamera {
     this.smoothY = s.pos.y;
     this.trauma = 0;
     this.roll = 0;
+    this.air = s.mode === 'air' ? 1 : 0;
     this.primed = true;
   }
 
@@ -82,7 +104,16 @@ export class ChaseCamera {
     cy = Math.max(cy, groundBehind + 1.8, groundMid + 1.4);
     camera.position.set(cx, cy, cz);
 
-    this.look.set(s.pos.x + this.dir.x * 4, this.smoothY + 0.9, s.pos.z + this.dir.z * 4);
+    const targetFov = CAMERA.fovBase + Math.min(1, speed / 27.8) * CAMERA.fovSpeed;
+    this.fov += (targetFov - this.fov) * ease(2, dt);
+    if (Math.abs(camera.fov - this.fov) > 0.01) {
+      camera.fov = this.fov;
+      camera.updateProjectionMatrix();
+    }
+
+    this.look.set(s.pos.x + this.dir.x * 4, this.smoothY + CAMERA.chest, s.pos.z + this.dir.z * 4);
+    this.air += ((s.mode === 'air' ? 1 : 0) - this.air) * ease(s.mode === 'air' ? CAMERA.frameIn : CAMERA.frameOut, dt);
+    this.frame(camera.position, s);
     this.clock += dt;
     this.trauma = Math.max(0, this.trauma - CAMERA.traumaDecay * dt);
     const shake = this.trauma * this.trauma;
@@ -98,11 +129,27 @@ export class ChaseCamera {
     this.roll += (targetRoll - this.roll) * ease(3, dt);
     camera.rotateZ(this.roll + noise(this.clock * CAMERA.shakeHz, 4) * CAMERA.shakeAngle * shake);
 
-    const targetFov = CAMERA.fovBase + Math.min(1, speed / 27.8) * CAMERA.fovSpeed;
-    this.fov += (targetFov - this.fov) * ease(2, dt);
-    if (Math.abs(camera.fov - this.fov) > 0.01) {
-      camera.fov = this.fov;
-      camera.updateProjectionMatrix();
-    }
+  }
+
+  /**
+   * Re-aims `look` (same heading, new pitch) so the rider's chest lands where
+   * the framing wants it.
+   */
+  private frame(eye: Vector3, s: RiderState): void {
+    const dx = this.look.x - eye.x;
+    const dz = this.look.z - eye.z;
+    const reach = Math.hypot(dx, dz);
+    const rx = s.pos.x - eye.x;
+    const rz = s.pos.z - eye.z;
+    const riderReach = Math.hypot(rx, rz);
+    if (reach < 1e-3 || riderReach < 1e-3) return;
+    const elevation = Math.atan2(s.pos.y + CAMERA.chest - eye.y, riderReach);
+    const pitchNow = Math.atan2(this.look.y - eye.y, reach);
+    const t = Math.tan((this.fov * Math.PI) / 360);
+    const at = (share: number): number => elevation + Math.atan(share * t);
+    let pitch = pitchNow + (at(CAMERA.frameAir) - pitchNow) * this.air;
+    pitch = Math.max(at(CAMERA.frameMin), Math.min(at(CAMERA.frameMax), pitch));
+    this.aim.set(dx / reach, Math.tan(pitch), dz / reach);
+    this.look.copy(eye).addScaledVector(this.aim, reach);
   }
 }

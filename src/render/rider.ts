@@ -1,8 +1,10 @@
 // The rider on screen: the CC0 base body dressed in skinned garments, on a
-// modelled board, posed every frame by the procedural animator.
+// modelled board or on skis with poles, posed every frame by that
+// discipline's procedural animator.
 //
-// Draw calls: skin (face) 1, soft goods 1, helmet and goggle frame 1, lens 1,
-// board 3, bindings 1.
+// Draw calls: skin (face) 1, soft goods 1, helmet and goggle frame 1, lens 1;
+// then board 3 and bindings 1 for the snowboarder, or skis, bindings and poles
+// 1 for the skier.
 
 import {
   BufferAttribute,
@@ -14,20 +16,23 @@ import {
   type Material,
   type Mesh,
   type Object3D,
-  type Quaternion,
   type SkinnedMesh as SkinnedMeshType,
   type Texture,
   type WebGLRenderer,
 } from 'three';
 import { SkinnedMesh } from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { RiderAnimator, type GroundSampler } from '../character/animator.ts';
+import { RiderAnimator } from '../character/animator.ts';
+import type { GearAnimator, GearContact, GroundSampler } from '../character/animatorCore.ts';
 import type { GarmentGeometry } from '../character/outfit.ts';
 import { Rig } from '../character/rig.ts';
-import { LANDMARKS } from '../character/wardrobe.ts';
+import { SkiAnimator } from '../character/skiAnimator.ts';
+import type { Discipline } from '../game/discipline.ts';
 import type { RiderState } from '../game/physics.ts';
 import { buildBoard, createBoardMaterials } from './board.ts';
+import { buildLensPatch } from './goggleLens.ts';
 import type { RiderAsset } from './riderAsset.ts';
+import { buildSkiGear, createSkiGearMaterial } from './skiGear.ts';
 import {
   createFabricMaterial,
   createHardGoodsMaterial,
@@ -39,7 +44,11 @@ import {
 } from './riderLook.ts';
 import { Color } from 'three';
 
-const SOFT = ['boots', 'pants', 'jacket', 'gloves', 'gaiter'] as const;
+/** Soft goods merged into one draw, by discipline: everything but the boots is shared. */
+const SOFT: Readonly<Record<Discipline, readonly (keyof typeof KIND)[]>> = {
+  snowboard: ['boots', 'pants', 'jacket', 'gloves', 'gaiter'],
+  ski: ['skiBoots', 'pants', 'jacket', 'gloves', 'gaiter'],
+};
 
 function garment(build: readonly GarmentGeometry[], name: string): GarmentGeometry {
   const g = build.find((x) => x.name === name);
@@ -100,22 +109,22 @@ function at(p: GarmentGeometry, i: number): { x: number; y: number; z: number } 
   return { x: p.positions[i * 3] ?? 0, y: p.positions[i * 3 + 1] ?? 0, z: p.positions[i * 3 + 2] ?? 0 };
 }
 
-/** The goggle lens: the front of the goggle band, inside the frame. */
-function isLens(p: { x: number; y: number; z: number }): boolean {
-  return p.z > 0.06 && Math.abs(p.x) < 0.082 && p.y > LANDMARKS.goggleBottom + 0.008 && p.y < LANDMARKS.goggleTop - 0.009;
-}
-
 export class RiderModel {
   readonly root = new Group();
-  readonly animator: RiderAnimator;
-  readonly board: Group;
+  readonly discipline: Discipline;
+  readonly animator: GearAnimator;
+  /** The board group (snowboard only; the skis ride on the skeleton). */
+  readonly board: Group | null = null;
+  private readonly boardAnimator: RiderAnimator | null = null;
   private readonly armature: Object3D;
   private readonly meshes: Mesh[] = [];
   private readonly materials: Material[] = [];
   private readonly textures: Texture[] = [];
 
-  constructor(asset: RiderAsset, renderer: WebGLRenderer, sunDir: Vector3) {
+  constructor(asset: RiderAsset, renderer: WebGLRenderer, sunDir: Vector3, discipline: Discipline = 'snowboard') {
     this.root.name = 'rider';
+    this.discipline = discipline;
+    const build = asset.build(discipline);
     this.armature = cloneSkinned(asset.scene);
     let body: SkinnedMeshType | null = null;
     this.armature.traverse((o) => {
@@ -131,7 +140,10 @@ export class RiderModel {
 
     // Face: only the body triangles between the gaiter and the goggles.
     const skinGeo = bodyMesh.geometry.clone();
-    skinGeo.setIndex(new BufferAttribute(asset.build.skinIndex, 1));
+    // The slimmed body (physique.ts), so the face meets the gaiter and helmet built on it.
+    skinGeo.setAttribute('position', new BufferAttribute(asset.body.positions, 3));
+    skinGeo.setAttribute('normal', new BufferAttribute(asset.body.normals, 3));
+    skinGeo.setIndex(new BufferAttribute(build.skinIndex, 1));
     bodyMesh.geometry = skinGeo;
     const skin = createSkinMaterial(asset.skinMap);
     bodyMesh.material = skin;
@@ -139,15 +151,15 @@ export class RiderModel {
 
     // Soft goods in one draw call.
     const soft = mergeGarments(
-      SOFT.map((n) => garment(asset.build.garments, n)),
-      SOFT.map((n) => KIND[n]),
+      SOFT[discipline].map((n) => garment(build.garments, n)),
+      SOFT[discipline].map((n) => KIND[n]),
     );
     const fabric = createFabricMaterial(env);
     this.addSkinned(soft, fabric, skeleton, bodyMesh);
 
-    // Helmet and goggles: frame and shell in one draw, the lens in another.
-    const helmet = garment(asset.build.garments, 'helmet');
-    const goggles = garment(asset.build.garments, 'goggles');
+    // Helmet and goggle frame in one draw; the lens is its own smooth patch over the band.
+    const helmet = garment(build.garments, 'helmet');
+    const goggles = garment(build.garments, 'goggles');
     const shell = new Color(PALETTE.helmet);
     const frame = new Color(PALETTE.goggleFrame);
     const strap = new Color(PALETTE.mustard);
@@ -155,43 +167,33 @@ export class RiderModel {
       if (g === helmet) out.copy(shell);
       else out.copy(at(g, i).z < 0.03 ? strap : frame);
     });
-    // Split the goggle triangles into frame and lens groups.
-    const hardIndex = hard.getIndex();
-    if (!hardIndex) throw new Error('No index');
-    const helmetTris = helmet.index.length;
-    const helmetVerts = helmet.positions.length / 3;
-    const frameIdx: number[] = [];
-    const lensIdx: number[] = [];
-    for (let t = 0; t < goggles.index.length; t += 3) {
-      let lens = true;
-      for (let k = 0; k < 3; k++) lens &&= isLens(at(goggles, goggles.index[t + k] ?? 0));
-      const target = lens ? lensIdx : frameIdx;
-      for (let k = 0; k < 3; k++) target.push((goggles.index[t + k] ?? 0) + helmetVerts);
-    }
-    const all = new Uint32Array(helmetTris + frameIdx.length + lensIdx.length);
-    all.set((hardIndex.array as Uint32Array).subarray(0, helmetTris), 0);
-    all.set(frameIdx, helmetTris);
-    all.set(lensIdx, helmetTris + frameIdx.length);
-    hard.setIndex(new BufferAttribute(all, 1));
-    hard.addGroup(0, helmetTris + frameIdx.length, 0);
-    hard.addGroup(helmetTris + frameIdx.length, lensIdx.length, 1);
-    const hardMat = createHardGoodsMaterial(env);
-    const lensMat = createLensMaterial(env);
-    this.addSkinned(hard, [hardMat, lensMat], skeleton, bodyMesh);
+    this.addSkinned(hard, createHardGoodsMaterial(env), skeleton, bodyMesh);
+    const rig = new Rig(bones);
+    const lens = buildLensPatch(goggles, rig.index('Head'));
+    if (lens) this.addSkinned(lens, createLensMaterial(env), skeleton, bodyMesh);
 
     this.root.add(this.armature);
 
-    const boardMats = createBoardMaterials(env);
-    this.board = buildBoard(boardMats);
-    this.board.traverse((o) => {
-      const m = o as Mesh;
-      if (m.isMesh) this.meshes.push(m);
-    });
-    this.materials.push(boardMats.top, boardMats.base, boardMats.side, boardMats.binding);
-    for (const t of [boardMats.top.map, boardMats.base.map]) if (t) this.textures.push(t);
-    this.root.add(this.board);
-
-    this.animator = new RiderAnimator(new Rig(bones), asset.build.soles);
+    if (discipline === 'ski') {
+      const soles = { left: build.soles.lead, right: build.soles.rear };
+      const gearMat = createSkiGearMaterial(env);
+      for (const t of [gearMat.map, gearMat.roughnessMap]) if (t) this.textures.push(t);
+      this.addSkinned(buildSkiGear(rig, soles), gearMat, skeleton, bodyMesh);
+      this.animator = new SkiAnimator(rig, soles);
+    } else {
+      const boardMats = createBoardMaterials(env);
+      const board = buildBoard(boardMats);
+      board.traverse((o) => {
+        const m = o as Mesh;
+        if (m.isMesh) this.meshes.push(m);
+      });
+      this.materials.push(boardMats.top, boardMats.base, boardMats.side, boardMats.binding);
+      for (const t of [boardMats.top.map, boardMats.base.map]) if (t) this.textures.push(t);
+      this.root.add(board);
+      this.board = board;
+      this.boardAnimator = new RiderAnimator(rig, build.soles);
+      this.animator = this.boardAnimator;
+    }
   }
 
   private track(mesh: Mesh, material: Material | Material[]): void {
@@ -210,16 +212,18 @@ export class RiderModel {
     this.track(mesh, material);
   }
 
-  /** Board pose in world space, for effects (valid after update). */
-  get boardQuaternion(): Quaternion {
-    return this.animator.boardQ;
+  /** Where the board or each ski meets the snow, relative to the rider position (valid after update). */
+  get contacts(): readonly GearContact[] {
+    return this.animator.contacts;
   }
 
   update(s: RiderState, smoothedNormal: Vector3, dt: number, ground: GroundSampler, timeToLand: number): void {
     this.root.position.set(s.pos.x, s.pos.y, s.pos.z);
     this.animator.update(s, smoothedNormal, dt, ground, timeToLand);
-    this.board.position.copy(this.animator.boardPos);
-    this.board.quaternion.copy(this.animator.boardQ);
+    if (this.board && this.boardAnimator) {
+      this.board.position.copy(this.boardAnimator.boardPos);
+      this.board.quaternion.copy(this.boardAnimator.boardQ);
+    }
   }
 
   reset(): void {

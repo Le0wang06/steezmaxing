@@ -21,6 +21,9 @@ export const TRACKS = {
   skiHalfSpacing: 0.11,
   skiDepthPerG: 0.03,
   maxSkiDepth: 0.06,
+  /** Snowplough: extra half-spacing and width of each ski's mark at full plough (m). */
+  ploughSpread: 0.08,
+  ploughWidth: 0.3,
   /** Pole plant: dot size and depth (m). */
   poleWidth: 0.05,
   poleDepth: 0.05,
@@ -70,14 +73,16 @@ export function trailStamps(s: RiderState, discipline: Discipline, out: TrailSta
   const px = -hz;
   const pz = hx;
   const depth = Math.min(TRACKS.maxSkiDepth, TRACKS.skiDepthPerG * load);
+  // A snowplough pushes the tails apart: two wider, scraped fans further apart.
+  const spacing = TRACKS.skiHalfSpacing + TRACKS.ploughSpread * s.plough;
   for (const side of [-1, 1]) {
     out.push({
-      x: s.pos.x + px * TRACKS.skiHalfSpacing * side,
-      z: s.pos.z + pz * TRACKS.skiHalfSpacing * side,
+      x: s.pos.x + px * spacing * side,
+      z: s.pos.z + pz * spacing * side,
       dirX,
       dirZ,
-      width: TRACKS.skiWidth + 0.6 * s.skid,
-      depth,
+      width: TRACKS.skiWidth + 0.6 * s.skid + TRACKS.ploughWidth * s.plough,
+      depth: depth * (1 - 0.4 * s.plough),
     });
   }
   return 2;

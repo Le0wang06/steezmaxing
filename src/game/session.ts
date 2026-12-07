@@ -52,7 +52,8 @@ export interface SessionDeps {
 }
 
 export class Session {
-  readonly mountain: Mountain;
+  /** Its discipline follows the character on screen, which can change at a restart. */
+  private current: Mountain;
   readonly mode: RunMode;
   readonly run: RaceRun;
   private readonly deps: SessionDeps;
@@ -72,7 +73,7 @@ export class Session {
 
   constructor(deps: SessionDeps, mountain: Mountain, mode: RunMode, course: Course | null) {
     this.deps = deps;
-    this.mountain = mountain;
+    this.current = mountain;
     // A spot too flat or short for a course falls back to free ride.
     this.mode = mode === 'race' && course ? 'race' : 'free';
     this.run = new RaceRun(this.mode, course);
@@ -89,6 +90,10 @@ export class Session {
     this.restart();
   }
 
+  get mountain(): Mountain {
+    return this.current;
+  }
+
   get finished(): boolean {
     return this.run.finished;
   }
@@ -101,6 +106,8 @@ export class Session {
   restart(): void {
     const { game, hud, controls, onboarding } = this.deps;
     game.restart();
+    // A discipline picked mid-session rides from this run on: its bests and results go under it.
+    if (game.modelDiscipline !== this.current.discipline) this.current = { ...this.current, discipline: game.modelDiscipline };
     this.run.reset();
     this.view?.reset();
     this.prev.x = game.sim.rider.pos.x;
