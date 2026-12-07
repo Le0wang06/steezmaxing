@@ -11,7 +11,7 @@ import type { StartSpot } from '../terrain/startPoint.ts';
 import type { Hud } from '../ui/hud.ts';
 import { Autopilot, timeToLand } from './autopilot.ts';
 import { ChaseCamera } from './camera.ts';
-import { initialDiscipline, type Discipline } from './discipline.ts';
+import { initialDiscipline, onDisciplineChange, playable, type Discipline } from './discipline.ts';
 import type { RiderInput } from './physics.ts';
 import { GameSim, SIM_DT } from './sim.ts';
 import { trailStamps } from './trailStamps.ts';
@@ -44,7 +44,9 @@ export class Game {
   /** Where tracks are pressed into the snow. */
   private trails: SnowTrails = noTrails;
   private readonly stamps: TrailStamp[] = [];
-  private readonly discipline: Discipline = initialDiscipline();
+  /** Discipline in use (a request for one not built yet rides a snowboard). */
+  private discipline: Discipline = playable(initialDiscipline());
+  private readonly stopDiscipline: () => void;
   private readonly chase = new ChaseCamera();
   private readonly normal = new Vector3(0, 1, 0);
   private readonly shadowTarget = new Vector3();
@@ -62,6 +64,10 @@ export class Game {
     world.scene.add(this.model.root, this.spray.points, this.ribbon.mesh);
     // Tracks: the ribbon until the terrain provides pressed-in grooves (setTrails).
     this.trails = this.ribbon;
+    // The menu picks a discipline; it takes effect on the next restart.
+    this.stopDiscipline = onDisciplineChange((d) => {
+      this.discipline = playable(d);
+    });
     this.restart();
   }
 
@@ -142,6 +148,7 @@ export class Game {
   }
 
   dispose(): void {
+    this.stopDiscipline();
     this.model.dispose();
     this.spray.dispose();
     this.trails.clear();

@@ -27,3 +27,14 @@ export function onDisciplineChange(callback: (d: Discipline) => void, target: Ev
   target.addEventListener(DISCIPLINE_EVENT, listener);
   return () => target.removeEventListener(DISCIPLINE_EVENT, listener);
 }
+
+/**
+ * Disciplines the game can draw and simulate today. Ski is planned (docs/MOVEMENT.md,
+ * "Ski plan"); until it lands, a ski request rides a snowboard so nothing breaks.
+ */
+export const BUILT: Readonly<Record<Discipline, boolean>> = { snowboard: true, ski: false };
+
+/** The discipline actually used for a request: itself when built, else snowboard. */
+export function playable(d: Discipline): Discipline {
+  return BUILT[d] ? d : 'snowboard';
+}
