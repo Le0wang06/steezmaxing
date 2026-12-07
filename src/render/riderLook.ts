@@ -174,6 +174,20 @@ void garment(float kind, vec3 p, out vec3 col, out float rough, out float h) {
     col = mix(col, vec3(0.03), strap);
     rough = mix(rough, 0.7, strap);
   }
+  if (kind > 0.5 && kind < 2.5) {
+    // Shell fabric (pants and jacket): soft drape folds running round the limbs (stretched along
+    // them), and a ripstop grid that fades out before it could shimmer.
+    float drape = sNoise(p * vec3(11.0, 3.2, 11.0)) + 0.5 * sNoise(p * vec3(23.0, 7.0, 23.0) + 4.1);
+    h += 7.0 * (drape - 0.75);
+    vec2 rs = vec2(p.x + p.z, p.y) * 260.0;
+    float rw = max(fwidth(rs.x), fwidth(rs.y));
+    float grid = max(1.0 - smoothstep(0.0, 0.12, abs(fract(rs.x) - 0.5) - 0.38), 1.0 - smoothstep(0.0, 0.12, abs(fract(rs.y) - 0.5) - 0.38));
+    float ripstop = grid * (1.0 - smoothstep(0.25, 0.6, rw));
+    h += 0.35 * ripstop;
+    rough += 0.06 * ripstop;
+    // Worn shell is a touch glossier on the folds' crowns, where it rubs.
+    rough -= 0.06 * smoothstep(0.9, 1.3, drape);
+  }
 }
 `;
 
@@ -225,7 +239,7 @@ export function createFabricMaterial(envMap: Texture | null): MeshPhysicalMateri
       )
       .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= mix(0.45, 1.0, vAo);');
   };
-  mat.customProgramCacheKey = () => 'rider-fabric-v1';
+  mat.customProgramCacheKey = () => 'rider-fabric-v2';
   return mat;
 }
 
