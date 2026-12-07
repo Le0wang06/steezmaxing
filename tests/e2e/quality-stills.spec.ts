@@ -17,6 +17,9 @@ const dir = process.env['QSTILLS_DIR'];
 const tag = process.env['QSTILLS_TAG'] ?? 'after';
 const only = (process.env['QSTILLS_ONLY'] ?? 'world,studio,drops').split(',');
 const settleMs = Number(process.env['QSTILLS_SETTLE_MS'] ?? 2500);
+/** QSTILLS_DROPS=piz-morteratsch,vail and QSTILLS_VIEWS=race-gate,snow narrow a run while iterating. */
+const dropFilter = process.env['QSTILLS_DROPS']?.split(',') ?? null;
+const viewFilter = process.env['QSTILLS_VIEWS']?.split(',') ?? null;
 
 type V3 = [number, number, number];
 
@@ -73,6 +76,7 @@ function luma(png: Buffer): { all: number; ground: number } {
 }
 
 async function shoot(page: Page, name: string, pos: V3, target: V3): Promise<void> {
+  if (viewFilter && !viewFilter.includes(name)) return;
   await call(page, (h, a) => {
     const { p, t } = a as { p: V3; t: V3 };
     h.view(p, t);
@@ -170,7 +174,10 @@ test('world: gates, far view, rock, trees, snow and tracks at chase distance', a
       console.log(`ROCK at ${best.x.toFixed(0)},${best.z.toFixed(0)} slope ${((Math.atan(best.slope) * 180) / Math.PI).toFixed(0)} deg`);
       await shoot(page, 'rock', [cx, Math.max(await ground(cx, cz), gy - 25) + 8, cz], [best.x, gy + 4, best.z]);
       // And a wider look at the same face.
-      await shoot(page, 'rock-wide', [best.x + best.nx * 160, gy + 40, best.z + best.nz * 160], [best.x, gy, best.z]);
+      // Kept well above the ground where it stands (out there the slope can rise again).
+      const wx = best.x + best.nx * 160;
+      const wz = best.z + best.nz * 160;
+      await shoot(page, 'rock-wide', [wx, Math.max(gy + 40, (await ground(wx, wz)) + 35), wz], [best.x, gy, best.z]);
     }
   }
 
@@ -293,7 +300,7 @@ test('drops: the chase view at the start of globe-style drops', async ({ page })
   mkdirSync(out, { recursive: true });
   const errors = collectErrors(page);
   const rows: unknown[] = [];
-  for (const d of DROPS) {
+  for (const d of DROPS.filter((x) => !dropFilter || dropFilter.includes(x.name))) {
     // The globe's steez:spawn starts a ride exactly like a lat/lon in the URL (src/main.ts).
     await page.goto(`/?lat=${d.lat}&lon=${d.lon}&mode=race&quality=high`);
     await page.waitForFunction(() => document.body.dataset['state'] === 'playing', null, { timeout: 180_000 });
