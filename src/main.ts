@@ -65,7 +65,7 @@ const keyboard = new KeyboardInput(window, (action) => {
   }
 });
 
-function setState(next: AppState): void {
+function setState(next: AppState, focusMenu = true): void {
   state = next;
   document.body.dataset['state'] = next;
   menu.hidden = !(next === 'menu' || next === 'paused');
@@ -73,7 +73,7 @@ function setState(next: AppState): void {
   hud.show(next === 'playing' || next === 'paused');
   keyboard.setEnabled(next === 'playing');
   resumeButton.hidden = !game;
-  if (!menu.hidden) {
+  if (!menu.hidden && focusMenu) {
     const first = game ? resumeButton : peakList.querySelector('button');
     first?.focus({ preventScroll: true });
   }
@@ -265,8 +265,8 @@ window.__steez = {
   },
 };
 
-// Start state, or straight into a ride from the URL.
-setState('menu');
+// Start state (no focus ring on first paint for mouse users), or straight into a ride from the URL.
+setState('menu', false);
 const presetParam = params.get('peak');
 const latParam = params.get('lat');
 const lonParam = params.get('lon');
