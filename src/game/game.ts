@@ -1,7 +1,7 @@
 // A run in the browser: the shared simulation plus rendering, camera and HUD.
 
 import { Vector3 } from 'three';
-import { SUN_DIR, type LoadedSpot, type World } from '../render/world.ts';
+import type { LoadedSpot, World } from '../render/world.ts';
 import { RiderModel } from '../render/rider.ts';
 import type { RiderAsset } from '../render/riderAsset.ts';
 import { SnowSpray } from '../render/riderEffects.ts';
@@ -80,7 +80,7 @@ export class Game {
     this.sim = new GameSim(spot.terrain.near, start, spot.treeIndex);
     this.autopilot = autopilot ? new Autopilot() : null;
     this.riderAsset = rider;
-    this.model = new RiderModel(rider, world.renderer, SUN_DIR, this.discipline);
+    this.model = new RiderModel(rider, world.renderer, world.sunDir, this.discipline);
     // The ribbon follows whichever heightmap the rider is on (the streamed window moves with them).
     this.ribbon = new RibbonTrails((x, z) => this.sim.near.heightAt(x, z));
     world.scene.add(this.model.root, this.spray.points, this.ribbon.mesh);
@@ -121,7 +121,7 @@ export class Game {
     // physics and its tracks change together.
     if (this.model.discipline !== this.discipline) {
       this.model.dispose();
-      this.model = new RiderModel(this.riderAsset, this.world.renderer, SUN_DIR, this.discipline);
+      this.model = new RiderModel(this.riderAsset, this.world.renderer, this.world.sunDir, this.discipline);
       this.world.scene.add(this.model.root);
     }
     this.sim.discipline = this.discipline;

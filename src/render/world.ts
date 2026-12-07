@@ -36,18 +36,15 @@ import { PostPipeline } from './post.ts';
 import { QUALITY_PRESETS, type QualitySettings } from './quality.ts';
 import { sceneUniforms } from './sceneUniforms.ts';
 import { createSky } from './sky.ts';
+import { chooseSun, DEFAULT_SUN_AZIMUTH, SUN_ELEVATION_DEG, sunDirection, type SunPick } from './sunChoice.ts';
 import { createSnowTrails, type SnowTrailsRenderer } from './snowTrails.ts';
 import type { SnowTrails } from './snowTrailsApi.ts';
 import { TerrainStreamer, type StreamSettings } from './terrainStreamer.ts';
 import { resetTreeCorridors, setTreeRanges } from './trees.ts';
 
-/** Direction towards the sun: low in the south-west sky, 15 degrees up (z is south). */
-export const SUN_ELEVATION_DEG = 15;
-export const SUN_DIR = (() => {
-  const az = Math.atan2(0.741, -0.6715); // from +x towards +z
-  const el = (SUN_ELEVATION_DEG * Math.PI) / 180;
-  return new Vector3(Math.cos(az) * Math.cos(el), Math.sin(el), Math.sin(az) * Math.cos(el)).normalize();
-})();
+export { SUN_ELEVATION_DEG };
+/** The default sun before a spot is loaded (the studio, the menu): low in the south-west sky, 15 degrees up (z is south). */
+export const SUN_DIR: Readonly<Vector3> = new Vector3(...sunDirection(DEFAULT_SUN_AZIMUTH)).normalize();
 
 /** Sky radiance units to scene units (see sceneUniforms.uSkyScale). */
 const SKY_SCALE = 0.25;
@@ -67,6 +64,10 @@ export class World {
   readonly scene = new Scene();
   readonly camera = new PerspectiveCamera(62, 1, 0.5, 70_000);
   readonly sun: DirectionalLight;
+  /** Unit vector towards the sun for the loaded spot (chosen per spawn from the start's fall line, see sunChoice.ts). */
+  readonly sunDir = SUN_DIR.clone();
+  /** How the sun for the loaded spot was chosen (debug hook and stills). */
+  sunPick: SunPick | null = null;
   readonly trails: SnowTrails & SnowTrailsRenderer;
   private readonly hemi: HemisphereLight;
   private sky: Mesh;
@@ -101,12 +102,12 @@ export class World {
     this.sun.shadow.normalBias = 0.12;
     this.sun.shadow.radius = 2;
     this.scene.add(this.sun, this.sun.target);
-    sceneUniforms.uSunDir.value.copy(SUN_DIR);
+    sceneUniforms.uSunDir.value.copy(this.sunDir);
     sceneUniforms.uSkyScale.value = SKY_SCALE;
 
     this.sky = createSky(60_000, 48);
     this.scene.add(this.sky);
-    this.setSky(buildSkyTable([SUN_DIR.x, SUN_DIR.y, SUN_DIR.z], 2500));
+    this.setSky(buildSkyTable([this.sunDir.x, this.sunDir.y, this.sunDir.z], 2500));
 
     this.trails = createSnowTrails(this.renderer);
     this.post = new PostPipeline(this.renderer);
@@ -192,17 +193,21 @@ export class World {
     this.clearTerrain();
     const field = terrain.field ?? new TileField();
     const layout = terrain.layout;
+    // The sun for this spot: low, ahead and to one side of the start's fall line, so the run ahead is lit.
+    this.sunPick = chooseSun(start.fallLine.points, terrain.near);
+    this.sunDir.set(...this.sunPick.dir).normalize();
+    sceneUniforms.uSunDir.value.copy(this.sunDir);
     const params: BakeParams = {
       originPx: layout.centerPx,
       originPy: layout.centerPy,
       spacing: layout.nearSpacing,
-      sunDir: [SUN_DIR.x, SUN_DIR.y, SUN_DIR.z],
+      sunDir: [this.sunDir.x, this.sunDir.y, this.sunDir.z],
       treeLine: treeLineFor(layout.lat),
       // A place always grows the same forest, whichever spot it was reached from.
       seed: 0x5eed,
     };
     // Sky seen from the start altitude.
-    this.setSky(buildSkyTable([SUN_DIR.x, SUN_DIR.y, SUN_DIR.z], Math.max(0, start.y)));
+    this.setSky(buildSkyTable([this.sunDir.x, this.sunDir.y, this.sunDir.z], Math.max(0, start.y)));
     const streamer = new TerrainStreamer({
       service: terrainService(),
       renderer: this.renderer,
@@ -308,7 +313,7 @@ export class World {
     const y = Math.round(target.y / texel) * texel;
     const z = Math.round(target.z / texel) * texel;
     this.sun.target.position.set(x, y, z);
-    this.sun.position.set(x + SUN_DIR.x * 400, y + SUN_DIR.y * 400, z + SUN_DIR.z * 400);
+    this.sun.position.set(x + this.sunDir.x * 400, y + this.sunDir.y * 400, z + this.sunDir.z * 400);
     this.sun.target.updateMatrixWorld();
   }
 

@@ -655,6 +655,13 @@ window.__steez = {
   treeAt: (x: number, z: number, radius: number) => world.loaded?.treeIndex.hits(x, z, radius) ?? false,
   /** Baked sun visibility at (x, z): 0 in a mountain's shadow, 1 in sun. */
   sunAt: (x: number, z: number) => world.sunAt(x, z),
+  /** The sun chosen for this spot (compass degrees from +x towards +z) and the fall line it was chosen for. */
+  sun: () => {
+    const p = world.sunPick;
+    if (!p) return null;
+    const deg = (r: number) => Math.round((r * 180) / Math.PI);
+    return { azimuthDeg: deg(p.azimuth), elevationDeg: deg(p.elevation), fallLineDeg: p.fallLineAzimuth === null ? null : deg(p.fallLineAzimuth), litShare: Number(p.score.toFixed(3)) };
+  },
   /** Which tracks are drawn: the terrain's pressed grooves or the ribbon fallback, and grooves stamped so far. */
   tracks: () => ({ grooves: world.trails.enabled, stamps: world.trails.stampCount }),
   terrain: () => {
