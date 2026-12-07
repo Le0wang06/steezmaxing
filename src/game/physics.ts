@@ -684,7 +684,10 @@ function polePlant(s: RiderState, edgeTarget: number, input: RiderInput, vx: num
   if (side === 0 && Math.abs(s.edge) < p.edgeEngage) s.turnSide = 0;
   if (side !== 0 && side !== s.turnSide) {
     s.turnSide = side;
-    if (!input.brake && speed > p.poleMinSpeed && s.poleTime > p.poleGap) {
+    // Only a real change of edges gets a plant: a steering correction that asks
+    // for the edge the skis are already on is not a new turn.
+    const changeover = Math.abs(s.edge) < p.edgeEngage || Math.sign(s.edge) !== side;
+    if (changeover && !input.brake && speed > p.poleMinSpeed && s.poleTime > p.poleGap) {
       s.poleSide = side;
       s.poleTime = 0;
       // Where the skier will be at touchdown, a little ahead of the feet and out on the inside.
