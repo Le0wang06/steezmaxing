@@ -11,7 +11,8 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "check:peaks": "node scripts/check-peaks.ts"
+    "check:peaks": "node scripts/check-peaks.ts",
+    "sim:autopilot": "node scripts/sim-autopilot.ts"
   },
   "engines": {
     "node": ">=23.6.0"

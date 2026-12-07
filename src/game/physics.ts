@@ -41,7 +41,7 @@ export type RiderEvent =
       /** Angle between the board and the travel line at touchdown, degrees (0..90). */
       offsetDeg: number;
     }
-  | { type: 'crash'; reason: 'misaligned' | 'impact'; airTime: number; spinDeg: number }
+  | { type: 'crash'; reason: 'misaligned' | 'impact' | 'tree'; airTime: number; spinDeg: number }
   | { type: 'recovered' }
   | { type: 'boundary' };
 
@@ -416,6 +416,19 @@ function stepAir(
   });
   s.spin = 0;
   s.airTime = 0;
+}
+
+/** Ends the run of play in a wipeout (used for collisions the physics step does not know about). */
+export function crashRider(s: RiderState, reason: 'tree', events: RiderEvent[]): void {
+  if (s.mode === 'crashed') return;
+  const airTime = s.mode === 'air' ? s.airTime : 0;
+  const spinDeg = s.mode === 'air' ? countSpinDeg(s.spin) : 0;
+  s.mode = 'crashed';
+  s.crashTime = 0;
+  s.vel.x *= -0.15;
+  s.vel.z *= -0.15;
+  s.vel.y = 0;
+  events.push({ type: 'crash', reason, airTime, spinDeg });
 }
 
 function stepCrashed(s: RiderState, ground: Ground, dt: number, events: RiderEvent[]): void {

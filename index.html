@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Snowboard real mountains in your browser, built live from real elevation data." />
+    <meta name="theme-color" content="#0f1724" />
+    <title>steezmaxing</title>
+  </head>
+  <body data-state="menu">
+    <canvas id="view" aria-label="Mountain view"></canvas>
+    <div class="vignette" aria-hidden="true"></div>
+
+    <div id="hud" class="hud" hidden>
+      <div class="hud-speed" aria-hidden="true">
+        <span id="hud-speed" class="hud-speed-value">0</span>
+        <span class="hud-unit">km/h</span>
+      </div>
+      <dl class="hud-stats">
+        <div><dt>Altitude</dt><dd><span id="hud-alt">0</span> m</dd></div>
+        <div><dt>Drop</dt><dd><span id="hud-drop">0</span> m</dd></div>
+        <div><dt>Score</dt><dd id="hud-score">0</dd></div>
+      </dl>
+      <div id="hud-callouts" class="hud-callouts" aria-live="polite" aria-atomic="false"></div>
+      <p class="hud-hint">A / D carve · W tuck · S brake · hold Space to ollie · R restart · Esc menu</p>
+    </div>
+
+    <div id="menu" class="overlay" role="dialog" aria-modal="true" aria-labelledby="menu-title">
+      <div class="panel">
+        <header class="brand">
+          <h1 id="menu-title">steezmaxing</h1>
+          <p class="tagline">Ride real mountains. The terrain is built live from elevation data.</p>
+        </header>
+
+        <button id="resume" class="btn btn-primary resume" type="button" hidden>Resume riding</button>
+
+        <section aria-labelledby="peaks-heading">
+          <h2 id="peaks-heading">Pick a mountain</h2>
+          <ul id="peaks" class="peaks"></ul>
+        </section>
+
+        <section aria-labelledby="spot-heading">
+          <h2 id="spot-heading">Or drop a pin anywhere</h2>
+          <form id="spot-form" class="spot" novalidate>
+            <label>
+              <span>Latitude</span>
+              <input id="spot-lat" name="lat" inputmode="decimal" autocomplete="off" placeholder="46.5582" aria-describedby="spot-error" />
+            </label>
+            <label>
+              <span>Longitude</span>
+              <input id="spot-lon" name="lon" inputmode="decimal" autocomplete="off" placeholder="8.5612" aria-describedby="spot-error" />
+            </label>
+            <button class="btn" type="submit">Ride here</button>
+            <p id="spot-error" class="field-error" role="alert"></p>
+          </form>
+        </section>
+
+        <p id="touch-note" class="touch-note" hidden>
+          steezmaxing is ridden with a keyboard. On a phone or tablet you can look around the menu, but you will need a computer with a keyboard to ride.
+        </p>
+
+        <section class="keys" aria-labelledby="keys-heading">
+          <h2 id="keys-heading">Controls</h2>
+          <ul>
+            <li><kbd>A</kbd><kbd>D</kbd> or <kbd>←</kbd><kbd>→</kbd> carve, spin in the air</li>
+            <li><kbd>W</kbd> tuck · <kbd>S</kbd> brake</li>
+            <li>hold <kbd>Space</kbd> to charge an ollie, release to pop</li>
+            <li>land with the board lined up with where you are going</li>
+            <li><kbd>R</kbd> back to the top · <kbd>Esc</kbd> menu</li>
+          </ul>
+        </section>
+
+        <footer class="credits">
+          Elevation data: <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Terrain Tiles</a> on AWS, made by Mapzen from SRTM, GMTED2010, ETOPO1, NED, CDEM, ArcticDEM and other sources listed in <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">tilezen/joerd attribution</a>.
+        </footer>
+      </div>
+    </div>
+
+    <div id="status" class="overlay status" hidden>
+      <div class="panel panel-small" role="status" aria-live="polite">
+        <h2 id="status-title">Loading</h2>
+        <p id="status-text"></p>
+        <div id="status-bar" class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-labelledby="status-title">
+          <div id="status-bar-fill" class="bar-fill"></div>
+        </div>
+        <div id="status-actions" class="actions" hidden>
+          <button id="status-retry" class="btn btn-primary" type="button">Try again</button>
+          <button id="status-back" class="btn" type="button">Back to the menu</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

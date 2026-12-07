@@ -50,7 +50,12 @@ export class TrickScorer {
       case 'crash':
         return {
           text: 'wipeout',
-          detail: event.reason === 'impact' ? 'landed too hard' : event.spinDeg > 0 ? `under-rotated ${event.spinDeg}` : 'caught an edge',
+          detail:
+            event.reason === 'impact'
+              ? 'landed too hard'
+              : event.reason === 'tree'
+                ? 'met a tree'
+                : 'board not lined up',
           points: 0,
           tone: 'bad',
         };
