@@ -1,34 +1,59 @@
-// Renderer, scene, light, sky, fog, and the terrain meshes for one spot.
+// Renderer, scene, sun and sky, the streamed terrain for one spot, and the
+// post-processing chain. Everything that depends on the graphics quality
+// level reads a QualitySettings (see quality.ts).
 
 import {
-  ACESFilmicToneMapping,
+  AgXToneMapping,
   Color,
+  DataTexture,
   DirectionalLight,
   FogExp2,
   Group,
+  HalfFloatType,
   HemisphereLight,
+  LinearFilter,
   Mesh,
   PCFShadowMap,
   PerspectiveCamera,
+  RepeatWrapping,
+  ClampToEdgeWrapping,
+  RGBAFormat,
   SRGBColorSpace,
   Scene,
   Vector3,
   WebGLRenderer,
 } from 'three';
+import type { BakeParams } from '../terrain/bake.ts';
+import { TreeIndex, treeLineFor, type Forest } from '../terrain/forest.ts';
+import type { Heightmap } from '../terrain/heightmap.ts';
+import { terrainService } from '../terrain/loadTiles.ts';
+import type { StartSpot } from '../terrain/startPoint.ts';
 import type { Terrain } from '../terrain/terrainSpec.ts';
-import { seedFromLonLat } from '../util/rng.ts';
+import { TileField } from '../terrain/tileField.ts';
+import { toHalf } from '../terrain/halfFloat.ts';
+import { LUT_HEIGHT, LUT_WIDTH, SUN_INTENSITY, buildSkyTable, type SkyTable } from './atmosphere.ts';
+import { PostPipeline } from './post.ts';
+import { QUALITY_PRESETS, type QualitySettings } from './quality.ts';
+import { sceneUniforms } from './sceneUniforms.ts';
 import { createSky } from './sky.ts';
-import { createTerrainMaterial } from './terrainMaterial.ts';
-import { buildTerrainGeometry } from './terrainMesh.ts';
-import { placeTrees, treeLineFor, TreeIndex, TREE_STRIDE, type Forest } from '../terrain/forest.ts';
-import { createTreeMeshes } from './trees.ts';
+import { createSnowTrails, type SnowTrailsRenderer } from './snowTrails.ts';
+import type { SnowTrails } from './snowTrailsApi.ts';
+import { TerrainStreamer, type StreamSettings } from './terrainStreamer.ts';
+import { resetTreeCorridors, setTreeRanges } from './trees.ts';
 
-/** Direction towards the sun: south-west, about 30 degrees up (z is south). */
-export const SUN_DIR = new Vector3(-0.58, 0.5, 0.64).normalize();
-const HORIZON = new Color(0.52, 0.65, 0.82);
-const ZENITH = new Color(0.09, 0.22, 0.5);
-const SHADOW_HALF = 28;
-const SHADOW_MAP = 2048;
+/** Direction towards the sun: low in the south-west sky, 15 degrees up (z is south). */
+export const SUN_ELEVATION_DEG = 15;
+export const SUN_DIR = (() => {
+  const az = Math.atan2(0.741, -0.6715); // from +x towards +z
+  const el = (SUN_ELEVATION_DEG * Math.PI) / 180;
+  return new Vector3(Math.cos(az) * Math.cos(el), Math.sin(el), Math.sin(az) * Math.cos(el)).normalize();
+})();
+
+/** Sky radiance units to scene units (see sceneUniforms.uSkyScale). */
+const SKY_SCALE = 0.25;
+/** Single scattering misses the light bounced between air and snow; this brings the shade up to what a snowfield shows. */
+const AMBIENT_BOOST = 2.6;
+const EXPOSURE = 1.05;
 
 export interface LoadedSpot {
   readonly terrain: Terrain;
@@ -42,129 +67,253 @@ export class World {
   readonly scene = new Scene();
   readonly camera = new PerspectiveCamera(62, 1, 0.5, 70_000);
   readonly sun: DirectionalLight;
-  private readonly sky: Mesh;
+  readonly trails: SnowTrails & SnowTrailsRenderer;
+  private readonly hemi: HemisphereLight;
+  private sky: Mesh;
+  private skyTable: SkyTable | null = null;
+  private skyTexture: DataTexture | null = null;
   private spot: LoadedSpot | null = null;
+  private streamer: TerrainStreamer | null = null;
+  private readonly post: PostPipeline;
+  private quality: QualitySettings = QUALITY_PRESETS.high;
+  private sunBase = 3;
+  private riderSun = 1;
+  private readonly shadowFocus = new Vector3();
+  private width = 1;
+  private height = 1;
 
   constructor(canvas: HTMLCanvasElement) {
-    this.renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer = new WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false });
     this.renderer.outputColorSpace = SRGBColorSpace;
-    this.renderer.toneMapping = ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.82;
+    this.renderer.toneMapping = AgXToneMapping;
+    this.renderer.toneMappingExposure = EXPOSURE;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = PCFShadowMap;
+    // Several passes render per frame; info is reset once per frame in render().
+    this.renderer.info.autoReset = false;
 
-    this.scene.background = HORIZON.clone();
-    this.scene.fog = new FogExp2(HORIZON.getHex(), 4.6e-5);
-
-    const hemi = new HemisphereLight(new Color(0.5, 0.64, 0.95), new Color(0.3, 0.28, 0.26), 0.85);
-    this.scene.add(hemi);
-
-    this.sun = new DirectionalLight(new Color(1.0, 0.94, 0.84), 3.6);
+    this.hemi = new HemisphereLight(new Color(0.5, 0.64, 0.95), new Color(0.6, 0.58, 0.55), 0.85);
+    this.scene.add(this.hemi);
+    this.sun = new DirectionalLight(new Color(1.0, 0.9, 0.78), 3.6);
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP);
-    const cam = this.sun.shadow.camera;
-    cam.left = -SHADOW_HALF;
-    cam.right = SHADOW_HALF;
-    cam.top = SHADOW_HALF;
-    cam.bottom = -SHADOW_HALF;
-    cam.near = 1;
-    cam.far = 600;
-    this.sun.shadow.bias = -0.0004;
-    this.sun.shadow.normalBias = 0.04;
-    this.sun.shadow.radius = 3;
+    // A 15 degree sun grazes most slopes: biased well past a texel to keep acne off the snow.
+    this.sun.shadow.bias = -0.0002;
+    this.sun.shadow.normalBias = 0.12;
+    this.sun.shadow.radius = 2;
     this.scene.add(this.sun, this.sun.target);
+    sceneUniforms.uSunDir.value.copy(SUN_DIR);
+    sceneUniforms.uSkyScale.value = SKY_SCALE;
 
-    this.sky = createSky(60_000, SUN_DIR, { zenith: ZENITH, horizon: HORIZON, sunColor: new Color(1.0, 0.9, 0.75) });
+    this.sky = createSky(60_000, 48);
     this.scene.add(this.sky);
+    this.setSky(buildSkyTable([SUN_DIR.x, SUN_DIR.y, SUN_DIR.z], 2500));
+
+    this.trails = createSnowTrails(this.renderer);
+    this.post = new PostPipeline(this.renderer);
+    this.applyQuality(this.quality);
   }
 
   get loaded(): LoadedSpot | null {
     return this.spot;
   }
 
-  /** Builds meshes and trees for a terrain, replacing whatever was there. */
-  setTerrain(terrain: Terrain): LoadedSpot {
+  /** The heightmap physics should use this frame (the streamer moves it with the rider). */
+  physicsHeightmap(): Heightmap | null {
+    return this.streamer?.physics ?? null;
+  }
+
+  /** Streaming and timing figures for the debug hook. */
+  stats(): Record<string, unknown> {
+    return {
+      ...(this.streamer?.stats ?? {}),
+      treeTimes: this.streamer?.treeTimes.slice(-40) ?? [],
+      quality: this.quality.name,
+      pixelRatio: this.renderer.getPixelRatio(),
+    };
+  }
+
+  private setSky(table: SkyTable): void {
+    this.skyTable = table;
+    const data = new Uint16Array(table.data.length);
+    for (let i = 0; i < data.length; i++) data[i] = toHalf(table.data[i] ?? 0);
+    const tex = new DataTexture(data, LUT_WIDTH, LUT_HEIGHT, RGBAFormat, HalfFloatType);
+    tex.wrapS = RepeatWrapping;
+    tex.wrapT = ClampToEdgeWrapping;
+    tex.magFilter = LinearFilter;
+    tex.minFilter = LinearFilter;
+    tex.needsUpdate = true;
+    this.skyTexture?.dispose();
+    this.skyTexture = tex;
+    sceneUniforms.uSky.value = tex;
+
+    // Light colours from the same model: sunlight through the air, sky light from the dome.
+    const t = table.sunTransmittance;
+    const tl = Math.max(1e-6, Math.max(t[0], t[1], t[2]));
+    this.sun.color.setRGB(t[0] / tl, t[1] / tl, t[2] / tl);
+    this.sunBase = SUN_INTENSITY * tl * SKY_SCALE;
+    const a = table.ambient;
+    const al = Math.max(1e-6, Math.max(a[0], a[1], a[2]));
+    // Single scattering alone gives a sky light bluer than a snowfield sees: bounce and multiple scattering desaturate it.
+    const lum = (0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2]) / al;
+    this.hemi.color.setRGB(a[0] / al, a[1] / al, a[2] / al).lerp(new Color(lum, lum, lum), 0.35);
+    this.hemi.intensity = Math.PI * al * SKY_SCALE * AMBIENT_BOOST;
+    // Light bounced up from sunlit snow, for faces turned to the ground.
+    this.hemi.groundColor.setRGB(0.55 * this.sun.color.r, 0.53 * this.sun.color.g, 0.52 * this.sun.color.b);
+    const h = table.horizon;
+    this.scene.fog = new FogExp2(new Color(h[0] * SKY_SCALE, h[1] * SKY_SCALE, h[2] * SKY_SCALE).getHex(), 1.2e-5);
+  }
+
+  /**
+   * Builds the streamed world for a terrain and waits until the area around
+   * the start is baked (progress goes to onProgress), replacing what was there.
+   */
+  async setTerrain(
+    terrain: Terrain,
+    start: StartSpot,
+    onProgress: (done: number, total: number) => void,
+    signal: AbortSignal,
+  ): Promise<LoadedSpot> {
     this.clearTerrain();
-    const group = new Group();
-    group.name = 'terrain';
-    const treeLine = treeLineFor(terrain.layout.lat);
-    const near = new Mesh(buildTerrainGeometry(terrain.near, { skirtDepth: 250 }), createTerrainMaterial({ treeLine, forestTint: 0.75 }));
-    near.receiveShadow = true;
-    near.name = 'terrain-near';
-    const n = terrain.near;
-    const inset = n.spacing;
-    const far = new Mesh(
-      buildTerrainGeometry(terrain.far, {
-        hole: {
-          minX: n.originX + inset,
-          maxX: n.originX + n.extent - inset,
-          minZ: n.originZ + inset,
-          maxZ: n.originZ + n.extent - inset,
-        },
-        holeDrop: 80,
-      }),
-      createTerrainMaterial({ treeLine, forestTint: 0.92 }),
-    );
-    far.name = 'terrain-far';
-    group.add(near, far);
-    const forest = placeTrees(n, terrain.layout.lat, seedFromLonLat(terrain.layout.lon, terrain.layout.lat));
-    group.add(createTreeMeshes(forest, n));
-    this.scene.add(group);
-    this.spot = { terrain, group, forest, treeIndex: new TreeIndex(forest) };
+    const field = terrain.field ?? new TileField();
+    const layout = terrain.layout;
+    const params: BakeParams = {
+      originPx: layout.centerPx,
+      originPy: layout.centerPy,
+      spacing: layout.nearSpacing,
+      sunDir: [SUN_DIR.x, SUN_DIR.y, SUN_DIR.z],
+      treeLine: treeLineFor(layout.lat),
+      // A place always grows the same forest, whichever spot it was reached from.
+      seed: 0x5eed,
+    };
+    // Sky seen from the start altitude.
+    this.setSky(buildSkyTable([SUN_DIR.x, SUN_DIR.y, SUN_DIR.z], Math.max(0, start.y)));
+    const streamer = new TerrainStreamer({
+      service: terrainService(),
+      renderer: this.renderer,
+      layout,
+      field,
+      near: terrain.near,
+      params,
+      settings: this.streamSettings(),
+    });
+    this.streamer = streamer;
+    this.scene.add(streamer.group);
+    await streamer.prime(start.x, start.z, onProgress, signal);
+    const forest: Forest = { trees: new Float32Array(0), count: 0 };
+    const treeIndex = new TreeIndex(forest);
+    treeIndex.useLookup(streamer.treeHits);
+    this.spot = { terrain, group: streamer.group, forest, treeIndex };
+    this.trails.clear();
+    this.shadowFocus.set(start.x, start.y, start.z);
+    this.trails.follow(start.x, start.z);
     return this.spot;
   }
 
   /** Debug/stills: the tree nearest (x, z) as [x, groundY, z, height], or null. */
   nearestTree(x: number, z: number): [number, number, number, number] | null {
-    const f = this.spot?.forest;
-    if (!f) return null;
-    let best = -1;
-    let bestD = Infinity;
-    for (let k = 0; k < f.count; k++) {
-      const d = ((f.trees[k * TREE_STRIDE] ?? 0) - x) ** 2 + ((f.trees[k * TREE_STRIDE + 2] ?? 0) - z) ** 2;
-      if (d < bestD) {
-        bestD = d;
-        best = k;
-      }
-    }
-    if (best < 0) return null;
-    const o = best * TREE_STRIDE;
-    return [f.trees[o] ?? 0, f.trees[o + 1] ?? 0, f.trees[o + 2] ?? 0, f.trees[o + 3] ?? 0];
+    return this.streamer?.nearestTree(x, z) ?? null;
   }
 
   clearTerrain(): void {
-    if (!this.spot) return;
-    this.scene.remove(this.spot.group);
-    this.spot.group.traverse((o) => {
-      if (o instanceof Mesh) {
-        o.geometry.dispose();
-        const mats = Array.isArray(o.material) ? o.material : [o.material];
-        for (const m of mats) m.dispose();
-      }
-    });
+    if (this.streamer) {
+      this.scene.remove(this.streamer.group);
+      this.streamer.dispose();
+      this.streamer = null;
+    }
+    // Courses belong to the spot they were laid on.
+    resetTreeCorridors();
     this.spot = null;
+  }
+
+  private streamSettings(): StreamSettings {
+    const q = this.quality;
+    return { tileRadiusM: q.tileRadiusM, l1M: q.l1M, l0M: q.l0M, treeRadiusM: q.treeFarM + 1800, low: q.terrainLow };
+  }
+
+  /** Applies a quality level: resolution, shadows, post, terrain and tree ranges. */
+  applyQuality(q: QualitySettings): void {
+    this.quality = q;
+    const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
+    this.renderer.setPixelRatio(Math.max(0.35, Math.min(dpr, q.maxPixelRatio) * q.renderScale));
+    this.renderer.setSize(this.width, this.height, false);
+    this.sun.castShadow = q.shadowMapSize > 0;
+    this.renderer.shadowMap.enabled = q.shadowMapSize > 0;
+    if (q.shadowMapSize > 0) {
+      this.sun.shadow.mapSize.set(q.shadowMapSize, q.shadowMapSize);
+      const cam = this.sun.shadow.camera;
+      cam.left = -q.shadowHalfM;
+      cam.right = q.shadowHalfM;
+      cam.top = q.shadowHalfM;
+      cam.bottom = -q.shadowHalfM;
+      cam.near = 1;
+      cam.far = 800;
+      cam.updateProjectionMatrix();
+      this.sun.shadow.map?.dispose();
+      this.sun.shadow.map = null;
+    }
+    setTreeRanges(q.treeNearM, q.treeFarM);
+    this.scene.remove(this.sky);
+    (this.sky.material as { dispose(): void }).dispose();
+    this.sky.geometry.dispose();
+    this.sky = createSky(60_000, q.terrainLow ? 24 : 48);
+    this.scene.add(this.sky);
+    this.streamer?.setSettings(this.streamSettings());
+    this.trails.setEnabled(q.trails);
+    this.post.configure(q, this.width, this.height);
+    // Materials pick up changed defines (shadows on/off, cheaper shaders) on their next compile.
+    this.scene.traverse((o) => {
+      const m = (o as { material?: { needsUpdate: boolean } | Array<{ needsUpdate: boolean }> }).material;
+      if (Array.isArray(m)) for (const x of m) x.needsUpdate = true;
+      else if (m) m.needsUpdate = true;
+    });
+  }
+
+  get qualitySettings(): QualitySettings {
+    return this.quality;
   }
 
   /** Keeps the sun's shadow box centred on the rider, snapped to shadow texels to stop shimmering. */
   followWithShadow(target: Vector3): void {
-    const texel = (SHADOW_HALF * 2) / SHADOW_MAP;
+    this.shadowFocus.copy(target);
+    const half = this.quality.shadowHalfM;
+    const texel = (half * 2) / Math.max(1, this.quality.shadowMapSize);
     const x = Math.round(target.x / texel) * texel;
     const y = Math.round(target.y / texel) * texel;
     const z = Math.round(target.z / texel) * texel;
     this.sun.target.position.set(x, y, z);
-    this.sun.position.set(x + SUN_DIR.x * 300, y + SUN_DIR.y * 300, z + SUN_DIR.z * 300);
+    this.sun.position.set(x + SUN_DIR.x * 400, y + SUN_DIR.y * 400, z + SUN_DIR.z * 400);
     this.sun.target.updateMatrixWorld();
   }
 
   resize(width: number, height: number): void {
-    this.renderer.setSize(width, height, false);
-    this.camera.aspect = width / Math.max(1, height);
+    this.width = Math.max(1, width);
+    this.height = Math.max(1, height);
+    this.renderer.setSize(this.width, this.height, false);
+    this.camera.aspect = this.width / this.height;
     this.camera.updateProjectionMatrix();
+    this.post.setSize(this.width, this.height);
   }
 
   render(): void {
-    this.sky.position.copy(this.camera.position);
-    this.renderer.render(this.scene, this.camera);
+    this.renderer.info.reset();
+    const cam = this.camera.position;
+    this.streamer?.update(cam.x, cam.z);
+    // In a mountain's shadow the rider (and anything else without the baked
+    // shadow) loses the sun too; the terrain and trees undo this scale.
+    if (this.streamer) {
+      const target = this.streamer.sunAt(this.shadowFocus.x, this.shadowFocus.z);
+      this.riderSun += (target - this.riderSun) * 0.15;
+    }
+    const vis = Math.max(0.03, this.riderSun);
+    this.sun.intensity = this.sunBase * vis;
+    sceneUniforms.uSunScale.value = 1 / vis;
+    this.sky.position.copy(cam);
+    this.trails.update();
+    this.post.render(this.scene, this.camera);
+  }
+
+  /** The sky table in use (for tests and tuning). */
+  get skyModel(): SkyTable | null {
+    return this.skyTable;
   }
 }

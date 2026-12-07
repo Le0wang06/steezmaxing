@@ -8,6 +8,7 @@ import './styles.css';
 import { PEAKS, findPeak } from './config/peaks.ts';
 import { Game } from './game/game.ts';
 import { KeyboardInput } from './game/input.ts';
+import { bindQuality, qualityController } from './render/quality.ts';
 import { World } from './render/world.ts';
 import { loadTerrain, type LoadProgress } from './terrain/loadTiles.ts';
 import { findStart, findSummit } from './terrain/startPoint.ts';
@@ -49,6 +50,15 @@ const params = new URLSearchParams(window.location.search);
 const autopilot = params.get('autopilot') === '1';
 
 const world = new World(canvas);
+bindQuality({
+  applyQuality: (q) => world.applyQuality(q),
+  isRiding: () => state === 'playing' && !frozenView,
+  rendererName: () => {
+    const gl = world.renderer.getContext();
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    return ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : String(gl.getParameter(gl.RENDERER));
+  },
+});
 const hud = new Hud();
 let game: Game | null = null;
 let state: AppState = 'menu';
@@ -112,7 +122,15 @@ async function startRide(target: RideTarget): Promise<void> {
     const start = findStart(terrain.near, summit);
     game?.dispose();
     game = null;
-    const spot = world.setTerrain(terrain);
+    const spot = await world.setTerrain(
+      terrain,
+      start,
+      (done, total) => {
+        statusText.textContent = `Shaping the mountain ${done} of ${total}`;
+      },
+      abort.signal,
+    );
+    if (abort.signal.aborted) return;
     game = new Game(world, spot, start, hud, keyboard, autopilot);
     // Compile shaders and upload buffers now rather than on the first ridden frame.
     world.renderer.compile(world.scene, world.camera);
@@ -203,6 +221,7 @@ function loop(time: number): void {
   lastTime = time;
   frameTimes.push(elapsed * 1000);
   if (frameTimes.length > 600) frameTimes.shift();
+  qualityController.frame(time);
   if (game && state === 'playing' && !frozenView) game.frame(elapsed);
   if (frozenView) {
     world.camera.position.set(...frozenView.pos);
@@ -246,7 +265,7 @@ window.__steez = {
     const spot = world.loaded;
     if (!spot) return null;
     const { min, max } = spot.terrain.near.minMax();
-    return { min, max, trees: spot.forest.count, spacing: spot.terrain.near.spacing };
+    return { min, max, spacing: spot.terrain.near.spacing, ...world.stats() };
   },
   /** Renders `frames` frames back to back, forcing the GPU to finish each one; average ms per frame. */
   benchRender: (frames = 60) => {
@@ -266,7 +285,14 @@ window.__steez = {
     return { x: s.x, y: s.y, z: s.z, heading: s.heading, fallLine: s.fallLine.points.map((p) => [p.x, p.y, p.z]) };
   },
   nearestTree: (x: number, z: number) => world.nearestTree(x, z),
-  heightAt: (x: number, z: number) => game?.sim.near.heightAt(x, z) ?? null,
+  quality: () => qualityController.describe(),
+  stream: () => world.stats(),
+  /** Press scripted tracks into the snow (tests and stills). */
+  stampTrail: (s: { x: number; z: number; dirX: number; dirZ: number; width: number; depth: number }) => world.trails.stamp(s),
+  followTrail: (x: number, z: number) => world.trails.follow(x, z),
+  clearTrails: () => world.trails.clear(),
+  // The streamed window follows the camera even while a fixed view freezes the ride.
+  heightAt: (x: number, z: number) => (world.physicsHeightmap() ?? game?.sim.near)?.heightAt(x, z) ?? null,
   view: (pos: [number, number, number] | null, target?: [number, number, number]) => {
     frozenView = pos && target ? { pos, target } : null;
   },

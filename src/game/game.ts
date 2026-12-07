@@ -43,12 +43,15 @@ export class Game {
     this.autopilot?.reset();
     this.accumulator = 0;
     this.hud.clearCallouts();
+    this.world.trails.clear();
     this.chase.reset(this.sim.rider);
     this.syncVisuals(1);
   }
 
   /** Advances by real elapsed seconds (fixed physics steps inside) and updates visuals. */
   frame(elapsed: number): void {
+    const hm = this.world.physicsHeightmap();
+    if (hm && hm !== this.sim.near) this.sim.setNear(hm);
     this.accumulator += Math.min(elapsed, 0.1);
     let steps = 0;
     while (this.accumulator >= SIM_DT && steps < MAX_STEPS_PER_FRAME) {
