@@ -22,10 +22,13 @@ import {
   type Texture,
 } from 'three';
 import type { Course, CourseLine } from '../game/course.ts';
+import { useBakedSun, type SunVisibility } from './bakedSun.ts';
 import type { GateState } from '../game/run.ts';
 
 export interface CourseGround {
   heightAt(x: number, z: number): number;
+  /** Baked sun visibility at (x, z), 0 in a mountain's shadow to 1 in sun. Without it markers light as plain materials. */
+  sunAt?(x: number, z: number): number;
 }
 
 const POLE_HEIGHT = 2.5;
@@ -45,6 +48,10 @@ const MISSED_COLOR = new Color('#4a5160');
 
 interface GateMeshes {
   readonly group: Group;
+  /** Sun visibility at the gate, refreshed each frame (tiles bake in as the rider streams towards them). */
+  readonly sun: SunVisibility;
+  readonly x: number;
+  readonly z: number;
   readonly panel: MeshStandardMaterial;
   readonly line: MeshBasicMaterial;
   readonly base: Color;
@@ -158,6 +165,7 @@ export class CourseView {
   private readonly ground: CourseGround;
   private readonly disposables: Array<BufferGeometry | Material | Texture> = [];
   private next: number | null = null;
+  private readonly finishSun: SunVisibility = { value: 1 };
 
   constructor(course: Course, ground: CourseGround) {
     this.course = course;
@@ -167,14 +175,19 @@ export class CourseView {
     const poleGeo = new CylinderGeometry(POLE_RADIUS, POLE_RADIUS * 1.2, POLE_HEIGHT, 8);
     poleGeo.translate(0, POLE_HEIGHT / 2, 0);
     const panelGeo = new PlaneGeometry(PANEL_W, PANEL_H);
-    const poleMat = new MeshStandardMaterial({ color: '#f2f4f7', roughness: 0.5, metalness: 0.1 });
-    this.disposables.push(poleGeo, panelGeo, poleMat);
+    this.disposables.push(poleGeo, panelGeo);
 
     for (const gate of course.gates) {
       const base = (GATE_COLORS[gate.index % 2] ?? GATE_COLORS[0] ?? new Color('#ff6b2c')).clone();
+      const sun: SunVisibility = { value: ground.sunAt?.(gate.x, gate.z) ?? 1 };
+      const poleMat = new MeshStandardMaterial({ color: '#f2f4f7', roughness: 0.5, metalness: 0.1 });
       const panel = new MeshStandardMaterial({ color: base, roughness: 0.85, side: DoubleSide });
+      if (ground.sunAt) {
+        useBakedSun(poleMat, sun);
+        useBakedSun(panel, sun);
+      }
       const line = new MeshBasicMaterial({ color: base, transparent: true, opacity: 0.55, depthWrite: false });
-      this.disposables.push(panel, line);
+      this.disposables.push(poleMat, panel, line);
       const group = new Group();
       group.name = `gate-${gate.index}`;
       const px = -gate.dirZ;
@@ -198,7 +211,7 @@ export class CourseView {
       this.disposables.push(lineGeo);
       group.add(new Mesh(lineGeo, line));
       this.root.add(group);
-      this.gates.push({ group, panel, line, base });
+      this.gates.push({ group, sun, x: gate.x, z: gate.z, panel, line, base });
     }
 
     // The curtain marks the next gate: a tall, fading sheet of the gate's colour.
@@ -255,6 +268,11 @@ export class CourseView {
    * stay clear through the gate. A gentle pulse unless reduced motion is on.
    */
   update(time: number, reducedMotion: boolean, riderX: number, riderZ: number): void {
+    const ground = this.ground;
+    if (ground.sunAt) {
+      for (const g of this.gates) g.sun.value = ground.sunAt(g.x, g.z);
+      this.finishSun.value = ground.sunAt(this.course.finish.x, this.course.finish.z);
+    }
     if (!this.curtain.visible) return;
     const d = Math.hypot(this.curtain.position.x - riderX, this.curtain.position.z - riderZ);
     const t = Math.min(1, Math.max(0, (d - CURTAIN_FADE_NEAR) / (CURTAIN_FADE_FAR - CURTAIN_FADE_NEAR)));
@@ -285,6 +303,11 @@ export class CourseView {
     postGeo.translate(0, FINISH_POST_H / 2, 0);
     const bannerTex = finishBannerTexture();
     const bannerMat = new MeshStandardMaterial({ map: bannerTex, roughness: 0.8, side: DoubleSide });
+    if (this.ground.sunAt) {
+      this.finishSun.value = this.ground.sunAt(f.x, f.z);
+      useBakedSun(postMat, this.finishSun);
+      useBakedSun(bannerMat, this.finishSun);
+    }
     const bannerGeo = new PlaneGeometry(f.halfWidth * 2, 2.1);
     const checker = checkerTexture();
     checker.wrapS = RepeatWrapping;

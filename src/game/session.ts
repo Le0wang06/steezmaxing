@@ -77,7 +77,13 @@ export class Session {
     this.mode = mode === 'race' && course ? 'race' : 'free';
     this.run = new RaceRun(this.mode, course);
     this.bests = new BestsStore(deps.storage);
-    this.view = this.run.course ? new CourseView(this.run.course, deps.game.sim.near) : null;
+    // Flags, strips and the arch stand on the streamed terrain, not only the heightmap loaded at the start.
+    const ground = {
+      heightAt: (x: number, z: number) => deps.world.groundHeight(x, z) ?? deps.game.sim.near.heightAt(x, z),
+      // Lit by the baked sun where each marker stands, as the snow around it is.
+      sunAt: (x: number, z: number) => deps.world.sunAt(x, z),
+    };
+    this.view = this.run.course ? new CourseView(this.run.course, ground) : null;
     if (this.view) deps.world.scene.add(this.view.root);
     deps.game.onStep = (events, input) => this.onStep(events, input);
     this.restart();
