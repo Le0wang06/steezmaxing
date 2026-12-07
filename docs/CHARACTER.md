@@ -55,11 +55,11 @@ Colourway: an ember jacket (`#d4562a`) with slate (`#2b323c`) shoulder yoke, cuf
 
 Materials (`src/render/riderLook.ts`):
 
-- **Fabric**: `MeshPhysicalMaterial`, roughness 0.5 to 0.92 by garment, sheen 0.45 so cloth catches a soft rim of light. Panels, seams, zips, pockets, knee panels, folds behind the knees and elbows and the knit of the gaiter are drawn in the fragment shader from the garment's bind-pose position, so edges are crisp at any distance and cost no texture memory. Seams press 1.5 mm into the surface through a surface-gradient bump.
+- **Fabric**: `MeshPhysicalMaterial`, roughness 0.5 to 0.92 by garment, sheen 0.45 so cloth catches a soft rim of light. Panels, seams, zips, pockets, knee panels, folds behind the knees and elbows and the knit of the gaiter are drawn in the fragment shader from the garment's bind-pose position, so edges are crisp at any distance and cost no texture memory. Seams press 1.5 mm into the surface through a surface-gradient bump. The pants and jacket shell also get soft drape folds round the limbs (two octaves of noise stretched along them, about 1 cm deep), a ripstop grid up close that fades out by screen size before it can shimmer, and a little gloss where folds rub.
 - **Helmet**: matte plastic with a light clear coat.
 - **Lens**: fully metallic ember mirror, near-zero roughness, clear coat, strong iridescence (0.85) and a bright environment (2.2) so it reads as a mirror at gameplay distance.
-- **Board**: topsheet with an original topographic-contour graphic of a made-up summit and the game's name near the tail, clear-coated; black sintered base with an ember stripe; metallic edges.
-- **Reflections**: a small prefiltered environment (deep sky above, pale horizon, bright snow below, a warm sun) made once per rider, so the lens, helmet and board reflect the scene's colours without touching the world's own lighting.
+- **Board**: topsheet with an original topographic-contour graphic of a made-up summit and the game's name near the tail, under a thin, broad clear coat; a satin sintered base (waxed P-tex, no coat) with an ember stripe; metallic edges. The topsheet and base used to be glossy coats, and tipped up into a grab (a method) they mirrored the sun and the bright snow horizon across their whole width, a white streak.
+- **Reflections**: a small prefiltered environment (deep sky above, pale horizon, bright snow below, a warm glow round the sun) made once per rider for the spawn's sun, so the lens, helmet and board reflect the scene's colours without touching the world's own lighting. It has no sun disc of its own: the directional light already gives every material the sun's highlight, and a disc here too lit glossy faces twice.
 
 ## Board and bindings
 

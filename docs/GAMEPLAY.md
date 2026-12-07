@@ -38,7 +38,7 @@ The start spot already traces the fall line downhill in 10 m steps
 | Gate stagger | later gates alternate 12 m left and right of the line |
 | Gate opening | 16 m (8 m each side of the centre) |
 | Trees | the forest is cleared 22 m either side of the line (feathered beyond, see docs/RENDERING.md), on tiles already streamed and on every tile streamed later; a gate whose opening still holds a tree slides 3, 6, 9 or 12 m (towards the line first) until it is clear |
-| Markers | flags, timing strips and the finish stand on the streamed terrain (the same triangles the rider rides) and are lit by the baked sun where they stand |
+| Markers | speed-event gates (two poles and a fabric panel each side, orange and blue alternating) and an inflatable finish arch over a red dye line stand on the streamed terrain (the same triangles the rider rides) and are lit by the baked sun where they stand; the corridor is groomed corduroy (docs/RENDERING.md) |
 | Finish | the end of the line, at least 120 m past the last gate, 52 m wide |
 
 Measured on the presets: Whistler's whole line is the course (4,620 m long,
