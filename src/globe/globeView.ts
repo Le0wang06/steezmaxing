@@ -968,6 +968,11 @@ export class GlobeView {
     return { x: (v.x * 0.5 + 0.5) * this.width, y: (-v.y * 0.5 + 0.5) * this.height };
   }
 
+  /** Name of the marker under a client point (touch-sized radius), for tests. */
+  markerAt(x: number, y: number): string | null {
+    return this.markers.hitTest(x, y, 22)?.name ?? null;
+  }
+
   /** Jumps the camera (tests and stills). */
   lookAt(lat: number, lon: number, distanceKm: number, heading = 0): void {
     this.flight = null;

@@ -14,6 +14,7 @@ function load(): Promise<GlobeView> {
       screenOf: (lat: number, lon: number) => v.screenOf(lat, lon),
       lookAt: (lat: number, lon: number, km: number, heading?: number) => v.lookAt(lat, lon, km, heading),
       pick: (x: number, y: number) => v.pick(x, y),
+      markerAt: (x: number, y: number) => v.markerAt(x, y),
     };
     return v;
   });

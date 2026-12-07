@@ -20,6 +20,7 @@ describe('search ranking', () => {
     m('Kitzbühel', 25, { kind: 'ski', country: 'AT' }),
     m('Mont Blanc', 128, { lat: 45.8328, lon: 6.865 }),
     m('Blanc de Moming', 2),
+    m('Fujiten', 30, { kind: 'ski', lat: 35.47, lon: 138.7 }),
   ]);
 
   it('puts the game preset first for "Whistler"', () => {
@@ -38,6 +39,11 @@ describe('search ranking', () => {
     expect(hits[0]).toBe('Blanc de Moming');
     expect(hits[1]).toBe('Mont Blanc');
     expect(searchMountains('whist', list)[0]?.mountain.id).toBe('preset:whistler');
+  });
+
+  it('ranks a whole-word match above a longer name that merely starts the same', () => {
+    expect(searchMountains('fuji', list)[0]?.mountain.id).toBe('preset:mount-fuji');
+    expect(searchMountains('fujit', list)[0]?.mountain.name).toBe('Fujiten');
   });
 
   it('ignores accents and case, and tolerates one typo', () => {

@@ -37,6 +37,9 @@ export function boundedLevenshtein(a: string, b: string, max: number): number {
 export function matchScore(query: string, key: string): number {
   if (!query) return 0;
   if (key === query) return 1000;
+  // Whole words beat bare prefixes: "fuji" is Mount Fuji before Fujiten.
+  if (key.startsWith(`${query} `)) return 900;
+  if (` ${key} `.includes(` ${query} `)) return 850;
   if (key.startsWith(query)) return 800;
   const words = key.split(' ');
   if (words.some((w) => w.startsWith(query))) return 650;
