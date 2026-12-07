@@ -1,5 +1,6 @@
 // Instanced conifers for streamed tiles. Two meshes per tree:
-//  - near: seven drooping, ragged tiers with snow loaded on their upper faces;
+//  - near: seven drooping, ragged tiers with snow loaded on their upper faces,
+//    each tier's rim cut into branch tips and its branches shaded per pixel;
 //  - far: a three-tier silhouette of a few dozen triangles.
 // They cross-fade with a complementary screen-door dither (each pixel shows
 // exactly one of them), and the far mesh thins out with distance per instance
@@ -63,6 +64,13 @@ function tier(radius: number, height: number, baseY: number, segments: number, s
   const rand = mulberry32(seed);
   const phase = rand() * 6.283;
   const phase2 = rand() * 6.283;
+  // Where each vertex sits on its tier (0 at the rim, 1 at the apex, before the rim droops) and the
+  // tier's own branch phase: the near material cuts the rim into branch tips and shades branches from it.
+  const tierAt = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i++) {
+    tierAt[i * 2] = Math.min(1, Math.max(0, (pos.getY(i) - baseY) / height));
+    tierAt[i * 2 + 1] = phase;
+  }
   for (let i = 0; i < pos.count; i++) {
     const y = pos.getY(i);
     const a = Math.atan2(pos.getZ(i), pos.getX(i));
@@ -76,6 +84,7 @@ function tier(radius: number, height: number, baseY: number, segments: number, s
     }
   }
   cone.computeVertexNormals();
+  cone.setAttribute('tierAt', new BufferAttribute(tierAt, 2));
   return paint(cone, (x, y, z, ny) => {
     const t = Math.min(1, Math.max(0, (y - baseY) / height)); // 0 rim .. 1 apex
     const a = Math.atan2(z, x);
@@ -92,6 +101,8 @@ export function coniferNearGeometry(): BufferGeometry {
   const parts: BufferGeometry[] = [];
   const trunk = new CylinderGeometry(0.02, 0.035, 0.2, 7, 1, true);
   trunk.translate(0, 0.1, 0);
+  // The trunk is never cut: it sits at the top of the "tier" range.
+  trunk.setAttribute('tierAt', new BufferAttribute(new Float32Array(trunk.getAttribute('position').count * 2).fill(1), 2));
   parts.push(paint(trunk, () => BARK));
   const tiers: Array<[number, number, number]> = [
     // radius, height, base y
@@ -124,7 +135,9 @@ export function coniferFarGeometry(): BufferGeometry {
     parts.push(
       paint(cone, (_x, yy) => {
         const t = Math.min(1, Math.max(0, (yy - y) / h));
-        return mixRGB(mixRGB(FOLIAGE, FOLIAGE_LIGHT, 0.3), SNOW, (1 - t) * 0.45 + 0.05 * k);
+        // Snow on the lower part of each tier, but far less than before: a forest seen from afar
+        // reads dark green with a dusting, not as white cones.
+        return mixRGB(mixRGB(FOLIAGE, FOLIAGE_LIGHT, 0.35), SNOW, (1 - t) * 0.24 + 0.03 * k);
       }),
     );
   });
@@ -164,6 +177,45 @@ export interface TreeTileInputs {
   readonly spacing: number;
 }
 
+/** Branches around a tier: how many and which way round, from the angle about the trunk. */
+const NEAR_BRANCH_FN = /* glsl */ `
+float stzBranchComb(vec3 local, vec2 tier, float seed) {
+  float a = atan(local.z, local.x);
+  float n = 11.0 + floor(seed * 4.0);
+  float c = fract(a * n / 6.2831853 + tier.y + seed * 3.1);
+  // 1 on a branch's centre line, 0 halfway between two branches.
+  return 1.0 - abs(c - 0.5) * 2.0;
+}`;
+
+/**
+ * Near conifer silhouette: the rim of each tier is cut back between branches,
+ * so the edge reads as a row of drooping branch tips rather than a cone's hem.
+ */
+const NEAR_BRANCH_CUT_GLSL = /* glsl */ `
+{
+  float comb = stzBranchComb(vStzLocal, vStzTier, vStzSeed);
+  // Between two branches the tier ends up to a third of the way in from its rim; on a branch it reaches the rim.
+  float reach = 0.34 * pow(1.0 - comb, 1.6);
+  if (vStzTier.x < reach) discard;
+}`;
+
+/**
+ * Near conifer shading: needles bunched along each branch, darker in the gaps
+ * between branches and towards the trunk, with fine streaks along the branch.
+ */
+const NEAR_BRANCH_SHADE_GLSL = /* glsl */ `
+float stzBranch = 1.0;
+{
+  float comb = stzBranchComb(vStzLocal, vStzTier, vStzSeed);
+  stzBranch = smoothstep(0.15, 0.75, comb);
+  float a = atan(vStzLocal.z, vStzLocal.x);
+  float streak = stzTreeHash3(floor(vec3(a * 60.0, vStzTier.x * 9.0, vStzSeed * 50.0)));
+  float shade = mix(0.5, 1.12, stzBranch) * mix(0.82, 1.08, streak) * mix(0.75, 1.0, smoothstep(0.0, 0.5, 1.0 - vStzTier.x));
+  diffuseColor.rgb *= shade;
+  // A little warmer and lighter at the branch tips, where new growth catches the light.
+  diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.25, 1.3, 1.05), stzBranch * (1.0 - vStzTier.x) * 0.5);
+}`;
+
 /**
  * Snow lodged on the near conifer's branches: on faces turned up, broken
  * into clumps by noise in the tree's own frame (so each tree keeps its
@@ -180,9 +232,12 @@ const NEAR_SNOW_GLSL = /* glsl */ `
                     mix(stzTreeHash3(i + vec3(0, 1, 0)), stzTreeHash3(i + vec3(1, 1, 0)), f.x), f.y),
                 mix(mix(stzTreeHash3(i + vec3(0, 0, 1)), stzTreeHash3(i + vec3(1, 0, 1)), f.x),
                     mix(stzTreeHash3(i + vec3(0, 1, 1)), stzTreeHash3(i + vec3(1, 1, 1)), f.x), f.y), f.z);
-  float load = wn.y * 0.8 + n * 0.62 - 0.38 + uSnowLoad;
-  float snow = smoothstep(0.42, 0.5, load) * (gl_FrontFacing ? 1.0 : 0.0);
-  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.88, 0.9, 0.94), snow);
+  // A finer, smooth second octave breaks the clumps' edges, and the snow sits on the branches, not in the gaps.
+  vec3 q2 = q * 2.9 + 5.0;
+  float n2 = 0.5 + 0.25 * sin(q2.x + 1.7 * sin(q2.z)) + 0.25 * sin(q2.y * 1.3 + 1.9 * sin(q2.x * 0.7));
+  float load = wn.y * 0.8 + n * 0.5 + n2 * 0.2 - 0.38 + uSnowLoad - (1.0 - stzBranch) * 0.25;
+  float snow = smoothstep(0.38, 0.56, load) * (gl_FrontFacing ? 1.0 : 0.0);
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.89, 0.94), snow);
   stzTreeSnow = snow;
 }`;
 
@@ -210,6 +265,7 @@ varying vec3 vStzWorldPos;
 varying vec2 vStzBase;
 varying vec3 vStzLocal;
 varying float vStzSeed;
+${lod === 'near' ? 'attribute vec2 tierAt;\nvarying vec2 vStzTier;' : ''}
 float stzTreeHash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }`,
       )
       .replace(
@@ -220,6 +276,7 @@ float stzTreeHash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43
   vStzBase = base.xz;
   vStzLocal = position;
   vStzSeed = stzTreeHash(base.xz * 0.37);
+  ${lod === 'near' ? 'vStzTier = tierAt;' : ''}
   float d = distance(base, cameraPosition);
   float fade = smoothstep(uRange.x, uRange.y, d) * (1.0 - smoothstep(uRange.z, uRange.w, d));
   // Thin the forest with distance: each tree has its own threshold.
@@ -243,6 +300,7 @@ varying vec3 vStzWorldPos;
 varying vec2 vStzBase;
 varying vec3 vStzLocal;
 varying float vStzSeed;
+${lod === 'near' ? 'varying vec2 vStzTier;' : ''}
 uniform float uSnowLoad;
 float stzTreeSnow = 0.0;
 float stzTreeHash3(vec3 p) {
@@ -250,6 +308,7 @@ float stzTreeHash3(vec3 p) {
   p += dot(p, p.yxz + 33.33);
   return fract((p.x + p.y) * p.z);
 }
+${lod === 'near' ? NEAR_BRANCH_FN : ''}
 uniform sampler2D uDetail;
 uniform vec2 uTileOrigin;
 uniform float uInvSpacing;
@@ -269,10 +328,11 @@ float stzBayer(vec2 p) {
   float b = stzBayer(gl_FragCoord.xy);
   ${lod === 'far' ? 'b = 1.0 - b;' : ''}
   if (vStzFade < b) discard;
-}`,
+}
+${lod === 'near' ? NEAR_BRANCH_CUT_GLSL : ''}`,
       )
       .replace('#include <color_fragment>', `#include <color_fragment>
-${lod === 'near' ? NEAR_SNOW_GLSL : ''}`)
+${lod === 'near' ? NEAR_BRANCH_SHADE_GLSL + NEAR_SNOW_GLSL : ''}`)
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
@@ -294,7 +354,7 @@ roughnessFactor = mix(roughnessFactor, 0.7, stzTreeSnow);`,
 #include <opaque_fragment>`,
       );
   };
-  material.customProgramCacheKey = () => `steez-tree-v5-${lod}`;
+  material.customProgramCacheKey = () => `steez-tree-v6-${lod}`;
   return material;
 }
 
