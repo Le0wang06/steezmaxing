@@ -4,7 +4,7 @@ import pngjs from 'pngjs';
 interface SteezHook {
   state(): string;
   frameStats(last?: number): { frames: number; avgMs: number; p95Ms: number };
-  rider(): { y: number; mode: string; speedKmh: number; drop: number; time: number } | null;
+  rider(): { y: number; mode: string; speedKmh: number; drop: number; time: number; discipline: string; model: string } | null;
   terrain(): { min: number; max: number; trees: number; spacing: number } | null;
   gl(): { renderer: string; vendor: string; triangles: number; calls: number };
   benchRender(frames?: number): number;
@@ -125,6 +125,47 @@ test('Esc opens the menu with Resume, R restarts at the top', async ({ page }) =
   await page.keyboard.press('Escape');
   await expect(page.locator('#menu')).toBeHidden();
   expect(await h((x) => x.state())).toBe('playing');
+  expect(errors, errors.join('\n')).toEqual([]);
+});
+
+test('skis: ride them from the URL, then switch to the board at the next restart', async ({ page }, info) => {
+  const errors = collectErrors(page);
+  const h = hook(page);
+  await page.goto('/?peak=whistler&discipline=ski');
+  await page.waitForFunction(() => document.body.dataset['state'] === 'playing', null, { timeout: 90_000 });
+  const start = await h((x) => x.rider());
+  expect(start?.discipline).toBe('ski');
+  expect(start?.model).toBe('ski');
+  // Tuck, carve both ways (pole plants), snowplough, pop.
+  await page.keyboard.down('KeyW');
+  await page.waitForTimeout(1200);
+  await page.keyboard.up('KeyW');
+  for (const key of ['KeyA', 'KeyD', 'KeyA']) {
+    await page.keyboard.down(key);
+    await page.waitForTimeout(700);
+    await page.keyboard.up(key);
+  }
+  await page.keyboard.down('Space');
+  await page.waitForTimeout(600);
+  await page.keyboard.up('Space');
+  await page.waitForTimeout(800);
+  const rider = await h((x) => x.rider());
+  expect(rider?.drop ?? 0).toBeGreaterThan(3);
+  const stats = await h((x) => x.frameStats(180));
+  const gl = await h((x) => x.gl());
+  const renderMs = await h((x) => x.benchRender(60));
+  const report = { discipline: 'ski', drawCalls: gl.calls, trianglesPerFrame: gl.triangles, renderMsGpuSynced: Number(renderMs.toFixed(2)), frameAvgMs: Number(stats.avgMs.toFixed(2)), frameP95Ms: Number(stats.p95Ms.toFixed(2)), frames: stats.frames, rider };
+  console.log(`SMOKE ${JSON.stringify(report)}`);
+  info.annotations.push({ type: 'perf', description: JSON.stringify(report) });
+
+  // The menu's discipline event takes effect on the next restart: model, physics and tracks together.
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('steez:discipline', { detail: 'snowboard' })));
+  expect((await h((x) => x.rider()))?.model).toBe('ski');
+  await page.keyboard.press('KeyR');
+  await page.waitForTimeout(200);
+  const board = await h((x) => x.rider());
+  expect(board?.discipline).toBe('snowboard');
+  expect(board?.model).toBe('snowboard');
   expect(errors, errors.join('\n')).toEqual([]);
 });
 

@@ -1,6 +1,6 @@
 // Frame-by-frame recording of an autopilot run on a paused clock.
 // Only runs with RECORD_DIR set:
-//   RECORD_DIR=/path/to/frames RECORD_PEAK=mount-hood RECORD_SECONDS=20 npx playwright test record
+//   RECORD_DIR=/path/to/frames RECORD_PEAK=mount-hood RECORD_SECONDS=20 [RECORD_DISCIPLINE=ski] npx playwright test record
 // then encode with ffmpeg (see README).
 
 import { mkdirSync } from 'node:fs';
@@ -9,6 +9,7 @@ import { test } from '@playwright/test';
 
 const dir = process.env['RECORD_DIR'];
 const peak = process.env['RECORD_PEAK'] ?? 'mount-hood';
+const discipline = process.env['RECORD_DISCIPLINE'] ?? 'snowboard';
 const seconds = Number(process.env['RECORD_SECONDS'] ?? 20);
 const fps = 30;
 
@@ -26,7 +27,7 @@ test('record an autopilot run', async ({ page }) => {
   });
   await page.clock.install({ time: new Date('2026-12-07T10:00:00Z') });
   await page.clock.pauseAt(new Date('2026-12-07T10:00:01Z'));
-  await page.goto(`/?peak=${peak}&autopilot=1`);
+  await page.goto(`/?peak=${peak}&autopilot=1&discipline=${discipline}`);
   // Tiles load over the real network; nudge the paused clock until the ride starts.
   for (let k = 0; k < 600; k++) {
     if ((await page.evaluate(() => document.body.dataset['state'])) === 'playing') break;

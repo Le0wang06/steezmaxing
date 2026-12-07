@@ -73,6 +73,11 @@ export class Game {
     this.restart();
   }
 
+  /** The discipline of the character on screen (changes only at a restart). */
+  get modelDiscipline(): Discipline {
+    return this.model.discipline;
+  }
+
   /** Uses another SnowTrails (the terrain's grooves) instead of the ribbon fallback. */
   setTrails(trails: SnowTrails): void {
     this.trails.clear();

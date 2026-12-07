@@ -239,6 +239,8 @@ window.__steez = {
       score: game.sim.scorer.score,
       time: r.time,
       phase: game.autopilot?.currentPhase ?? null,
+      discipline: r.discipline,
+      model: game.modelDiscipline,
     };
   },
   terrain: () => {
