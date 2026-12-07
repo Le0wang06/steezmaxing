@@ -13,7 +13,7 @@ npm install
 npm run dev        # http://localhost:5180
 ```
 
-Optional URL parameters: `?peak=mount-hood` (or `whistler`, `breithorn`, `mont-blanc`, `mount-fuji`) starts a preset straight away, `?lat=46.5582&lon=8.5612` starts any spot, and `?autopilot=1` lets the built-in autopilot ride.
+Optional URL parameters: `?peak=mount-hood` (or `whistler`, `breithorn`, `mont-blanc`, `mount-fuji`) starts a preset straight away, `?lat=46.5582&lon=8.5612` starts any spot, `?autopilot=1` lets the built-in autopilot ride, and `?quality=low|medium|high|auto` fixes the graphics level (the default, `auto`, starts high, or low on a software renderer, and steps down if frames run long).
 
 ## Controls
 
@@ -30,9 +30,9 @@ Land with the board lined up with where you are going (either way round) or you 
 
 ## How it works
 
-- `src/terrain/`: lat/lon to web-mercator tiles, terrarium decoding (`R * 256 + G + B / 256 - 32768` metres), stitching into one heightmap (zoom 13, 641 x 641 samples, about 8.5 km square), a coarser zoom 10 backdrop for distant peaks, the start spot and the forest. `Heightmap.heightAt()` samples exactly the triangles the mesh draws.
+- `src/terrain/`: lat/lon to web-mercator tiles, terrarium decoding (`R * 256 + G + B / 256 - 32768` metres), the start spot and the forest. A module worker fetches and decodes tiles and bakes each one (normals, occlusion, the mountain's own shadow, forest, quadtree meshes). The world streams around the rider, so a run is not limited to the 8.5 km square loaded at the start; the physics heightmap (641 x 641 samples) is rebuilt around the rider as they go. `Heightmap.heightAt()` samples exactly the triangles drawn under the rider.
 - `src/game/`: the rider physics (pure, fixed 120 Hz step), scoring, the deterministic autopilot, the chase camera.
-- `src/render/`: Three.js meshes, the snow and rock shader, sky, trees and rider.
+- `src/render/`: Three.js scene, the streamed terrain and its snow, rock and forest shader, the physically based sky and aerial perspective, trees, tracks in the snow, post-processing and graphics quality levels, and the rider. See [docs/RENDERING.md](docs/RENDERING.md).
 
 ## Checks
 
@@ -54,5 +54,7 @@ ffmpeg -framerate 30 -i /tmp/steez-frames/%05d.png -c:v libx264 -crf 18 -pix_fmt
 ```
 
 ## Credits
+
+No textures, models or other downloaded assets: snow, rock, forest, sky and trees are all drawn from code.
 
 Elevation data: [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) on AWS, made by Mapzen from SRTM, GMTED2010, ETOPO1, NED, CDEM, ArcticDEM and other sources listed in [tilezen/joerd attribution](https://github.com/tilezen/joerd/blob/master/docs/attribution.md).
