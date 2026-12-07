@@ -43,8 +43,8 @@ export const ANIM = {
   boardRateAir: 10,
   bodyRate: 9,
   /** Share of the physical bank angle shown, and its cap (rad). */
-  leanShare: 0.85,
-  leanMax: 1.0,
+  leanShare: 0.75,
+  leanMax: 0.8,
   /** Extra hip shift into the turn per g of carve (m): angulation. */
   angulation: 0.07,
   /** Knee spring (1/s^2) and damping ratio; landing kick per m/s of impact (m/s). */
