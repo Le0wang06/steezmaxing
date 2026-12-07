@@ -25,6 +25,12 @@ export interface LineQuality {
 
 export const CLIFF_DEG = 48;
 export const STEEP_DEG = 40;
+/** A start whose fall line has more than this much cliff is not offered (sheer rock the rider would not hold). */
+export const MAX_LINE_CLIFF_M = 40;
+/** A start whose race line drops less than this is not offered. */
+export const MIN_START_VERTICAL_M = 600;
+/** Gates and the finish must stand on ground gentler than this. */
+export const MAX_GATE_SLOPE_DEG = 46;
 
 export interface StartPick {
   readonly spot: StartSpot;
@@ -124,10 +130,14 @@ function evaluate(hm: Heightmap, summit: Summit, x: number, z: number, minGates:
   const end = line.points[line.points.length - 1];
   if (!end || end.y < 1) return null;
   const quality = assessFallLine(hm, line);
-  if (quality.openingSlopeDeg < 8) return null;
+  if (quality.openingSlopeDeg < 8 || quality.cliffM > MAX_LINE_CLIFF_M) return null;
   const course = buildCourse(line.points);
   if (!course || course.gates.length < minGates) return null;
+  for (const g of [...course.gates, course.finish]) {
+    if (hm.heightAt(g.x, g.z) < 5 || hm.slopeDegAt(g.x, g.z) > MAX_GATE_SLOPE_DEG) return null;
+  }
   const verticalM = courseVertical(line);
+  if (verticalM < MIN_START_VERTICAL_M) return null;
   const belowSummitM = summit.height - y;
   const score = verticalM - 0.35 * belowSummitM - 2 * quality.cliffM - 0.35 * quality.steepM - (quality.meanSlopeDeg > 32 ? 150 : 0);
   return { spot, verticalM, belowSummitM, quality, score, gates: course.gates.length };
@@ -179,4 +189,45 @@ export function searchStart(hm: Heightmap, summit: Summit, options: SearchOption
   const wj = Math.round((coarse.spot.z - hm.originZ) / hm.spacing);
   for (let j = wj - step; j <= wj + step; j++) for (let i = wi - step; i <= wi + step; i++) consider(i, j);
   return best;
+}
+
+/** Offsets, in metres, at which a start must hold up for refineStart to trust it. */
+const WOBBLE_M = 2.5;
+
+/**
+ * Settles a start on the nearby spot whose race line survives small nudges. A fall
+ * line is sensitive: a metre sideways can send it down another gully or into a
+ * bench, and the game rebuilds the start from a latitude and longitude rounded
+ * to a metre. Each point within `reachM` of (x, z) is scored by the worst of
+ * itself and four neighbours WOBBLE_M away; the best of those wins. Null when no
+ * point nearby has a line that holds up.
+ */
+export function refineStart(hm: Heightmap, summit: Summit, x: number, z: number): StartPick | null {
+  return settle(hm, summit, x, z, 12, 3) ?? settle(hm, summit, x, z, 45, 5) ?? settle(hm, summit, x, z, 120, 8);
+}
+
+function settle(hm: Heightmap, summit: Summit, x: number, z: number, reachM: number, stepM: number): StartPick | null {
+  let best: { robust: number; pick: StartPick } | null = null;
+  const n = Math.floor(reachM / stepM);
+  for (let j = -n; j <= n; j++) {
+    for (let i = -n; i <= n; i++) {
+      const cx = x + i * stepM;
+      const cz = z + j * stepM;
+      if (!startable(hm, cx, cz, 10)) continue;
+      const here = evaluate(hm, summit, cx, cz, 3);
+      if (!here) continue;
+      let robust = here.score;
+      for (const [dx, dz] of [
+        [WOBBLE_M, 0],
+        [-WOBBLE_M, 0],
+        [0, WOBBLE_M],
+        [0, -WOBBLE_M],
+      ] as const) {
+        const near = evaluate(hm, summit, cx + dx, cz + dz, 3);
+        robust = Math.min(robust, near ? near.score : -Infinity);
+      }
+      if (Number.isFinite(robust) && (!best || robust > best.robust)) best = { robust, pick: here };
+    }
+  }
+  return best ? best.pick : null;
 }

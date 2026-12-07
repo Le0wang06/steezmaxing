@@ -10,7 +10,7 @@
 // demo above.
 
 import type { Vec3Like } from '../terrain/heightmap.ts';
-import type { Course, CourseLine } from './course.ts';
+import { directionAt, type Course, type CourseLine } from './course.ts';
 import { PHYS, type Ground, type RiderInput, type RiderState } from './physics.ts';
 
 export interface AutopilotPlan {
@@ -80,18 +80,61 @@ export function timeToLand(s: RiderState, ground: Ground): number {
 export const COURSE_RIDE = {
   /** Steering gain on the heading error, per radian. */
   steerGain: 2.6,
-  /** Tuck while the heading error is under this (radians) and the target is further than tuckMinDistM. */
+  /** Tuck while the heading error is under this (radians) and the opening is further than tuckMinDistM. */
   tuckErrorRad: 0.1,
   tuckMinDistM: 45,
-  /** Within this distance of an opening the aim point slides towards the next one, so the exit is already set up. */
-  blendDistM: 28,
-  /** Share of the way to the following target the aim point slides while blending. */
-  blendShare: 0.35,
+  /** Pure pursuit: the aim point sits this far ahead along the path through the openings (metres + seconds of travel). */
+  lookAheadM: 10,
+  lookAheadS: 0.45,
+  /** Brake above brakingMps while the aim is this far (radians) off the heading, and the opening is nearer than previewDistM. */
+  sharpTurnRad: 0.45,
+  brakingMps: 18,
+  previewDistM: 90,
 } as const;
+
+/**
+ * The line to ride: the course's centre line, each point moved sideways by the
+ * offset the openings ask for there (interpolated between openings, back to the
+ * middle at the finish). It passes through every opening and stays inside the
+ * cleared forest corridor, where a straight chord between openings would not on a bend.
+ */
+export function ridePath(course: Course): Array<{ x: number; z: number }> {
+  const gates = course.gates;
+  const out: Array<{ x: number; z: number }> = [];
+  for (const p of course.line) {
+    let offset = 0;
+    const first = gates[0];
+    const last = gates[gates.length - 1];
+    if (first && last) {
+      if (p.s <= first.s) offset = first.offset;
+      else if (p.s >= last.s) {
+        const t = course.length > last.s ? Math.min(1, (p.s - last.s) / (course.length - last.s)) : 1;
+        offset = last.offset * (1 - t);
+      } else {
+        for (let k = 1; k < gates.length; k++) {
+          const a = gates[k - 1];
+          const b = gates[k];
+          if (a && b && p.s <= b.s) {
+            offset = a.offset + ((b.offset - a.offset) * (p.s - a.s)) / (b.s - a.s);
+            break;
+          }
+        }
+      }
+    }
+    const { dx, dz } = directionAt(course.line, p.s);
+    // Right of travel is (-dz, dx), as in buildCourse.
+    out.push({ x: p.x - dz * offset, z: p.z + dx * offset });
+  }
+  return out;
+}
 
 export class Autopilot {
   readonly plan: AutopilotPlan;
   private course: Course | null = null;
+  /** The path to ride: the course's centre line shifted sideways to pass through every opening. */
+  private path: Array<{ x: number; z: number }> = [];
+  /** Index into path of the point nearest the rider (only moves forward). */
+  private cursor = 0;
   /** Index of the gate being aimed at; gates.length means the finish. */
   private target = 0;
   private phase: Phase = 'straight';
@@ -108,6 +151,8 @@ export class Autopilot {
   setCourse(course: Course | null): void {
     this.course = course;
     this.target = 0;
+    this.cursor = 0;
+    this.path = course ? ridePath(course) : [];
   }
 
   /** Index of the gate being aimed at, or the gate count once it is heading for the finish (0 without a course). */
@@ -117,6 +162,7 @@ export class Autopilot {
 
   reset(): void {
     this.target = 0;
+    this.cursor = 0;
     this.phase = 'straight';
     this.phaseStart = 0;
     this.spinAim = 0;
@@ -159,20 +205,44 @@ export class Autopilot {
     const behind = (l: CourseLine): boolean => (s.pos.x - l.x) * l.dirX + (s.pos.z - l.z) * l.dirZ >= 0;
     while (this.target < gates.length && behind(gates[this.target] ?? course.finish)) this.target++;
     const here = this.target < gates.length ? (gates[this.target] ?? course.finish) : course.finish;
-    const after = this.target + 1 < gates.length ? (gates[this.target + 1] ?? course.finish) : course.finish;
+    const speed = Math.hypot(s.vel.x, s.vel.z);
+    const dist = Math.hypot(here.x - s.pos.x, here.z - s.pos.z);
+    // Pure pursuit along the ride path: aim a look-ahead past the nearest point of it, so the turn into the
+    // next stretch starts before the opening instead of after it.
+    const path = this.path;
+    const nearest = (i: number): number => (path[i] ? (path[i]!.x - s.pos.x) ** 2 + (path[i]!.z - s.pos.z) ** 2 : Infinity);
+    while (this.cursor + 1 < path.length && nearest(this.cursor + 1) <= nearest(this.cursor)) this.cursor++;
+    const off = Math.sqrt(nearest(this.cursor));
+    let left = COURSE_RIDE.lookAheadM + COURSE_RIDE.lookAheadS * speed + off;
     let aimX = here.x;
     let aimZ = here.z;
-    const dist = Math.hypot(here.x - s.pos.x, here.z - s.pos.z);
-    if (this.target < gates.length && dist < COURSE_RIDE.blendDistM) {
-      // Close to the opening: lean the aim towards the next one so the exit is set up.
-      const k = (1 - dist / COURSE_RIDE.blendDistM) * COURSE_RIDE.blendShare;
-      aimX += (after.x - here.x) * k;
-      aimZ += (after.z - here.z) * k;
+    for (let k = this.cursor; k + 1 < path.length; k++) {
+      const a = path[k];
+      const b = path[k + 1];
+      if (!a || !b) break;
+      const seg = Math.hypot(b.x - a.x, b.z - a.z);
+      // The first segment counts from the rider's own nearest point, not its start.
+      const from = k === this.cursor ? Math.min(seg, Math.hypot(s.pos.x - a.x, s.pos.z - a.z)) : 0;
+      if (left <= seg - from) {
+        const t = seg > 0 ? (from + left) / seg : 0;
+        aimX = a.x + (b.x - a.x) * t;
+        aimZ = a.z + (b.z - a.z) * t;
+        left = 0;
+        break;
+      }
+      left -= seg - from;
+      aimX = b.x;
+      aimZ = b.z;
     }
     const want = Math.atan2(aimZ - s.pos.z, aimX - s.pos.x);
     const err = wrapAngle(want - s.heading);
     input.steer = Math.max(-1, Math.min(1, err * COURSE_RIDE.steerGain));
     input.tuck = Math.abs(err) < COURSE_RIDE.tuckErrorRad && dist > COURSE_RIDE.tuckMinDistM;
+    // Slow for a sharp turn: the board only grips so hard, and at full speed a bend in the course is a skid and a miss.
+    if (this.target < gates.length && dist < COURSE_RIDE.previewDistM && Math.abs(err) > COURSE_RIDE.sharpTurnRad && speed > COURSE_RIDE.brakingMps) {
+      input.brake = true;
+      input.tuck = false;
+    }
     return input;
   }
 
