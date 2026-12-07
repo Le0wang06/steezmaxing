@@ -69,7 +69,7 @@ export function placeTrees(hm: Heightmap, lat: number, seed: number): Forest {
       const nearLine = Math.min(1, (line - y) / 250);
       if (rKeep > (density * 1.4 - 0.3) * nearLine) continue;
       const height = 9 + rHeight * 11;
-      out.push(x, y, z, height, height * (0.55 + rWidth * 0.25), rYaw * Math.PI * 2);
+      out.push(x, y, z, height, height * (0.45 + rWidth * 0.2), rYaw * Math.PI * 2);
     }
   }
   const total = out.length / TREE_STRIDE;

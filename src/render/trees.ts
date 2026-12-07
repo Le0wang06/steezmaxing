@@ -17,12 +17,16 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { TREE_STRIDE, type Forest } from '../terrain/forest.ts';
 import type { Heightmap } from '../terrain/heightmap.ts';
 
-function paint(geometry: BufferGeometry, foliage: [number, number, number], snow: [number, number, number], snowAmount: number): BufferGeometry {
-  const normal = geometry.getAttribute('normal');
-  const colors = new Float32Array(normal.count * 3);
-  for (let i = 0; i < normal.count; i++) {
-    const up = normal.getY(i);
-    const s = Math.min(1, Math.max(0, (up - 0.25) / 0.45)) * snowAmount;
+type RGB = readonly [number, number, number];
+
+/** Colours a tier from dark green at its apex to a snow-loaded rim. */
+function paintTier(geometry: BufferGeometry, baseY: number, height: number, foliage: RGB, snow: RGB, snowAmount: number): BufferGeometry {
+  const pos = geometry.getAttribute('position');
+  const colors = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    // 0 at the rim, 1 at the apex.
+    const t = Math.min(1, Math.max(0, (pos.getY(i) - baseY) / height));
+    const s = snowAmount * (1 - t) ** 1.6;
     colors[i * 3] = foliage[0] + (snow[0] - foliage[0]) * s;
     colors[i * 3 + 1] = foliage[1] + (snow[1] - foliage[1]) * s;
     colors[i * 3 + 2] = foliage[2] + (snow[2] - foliage[2]) * s;
@@ -31,28 +35,39 @@ function paint(geometry: BufferGeometry, foliage: [number, number, number], snow
   return geometry;
 }
 
-/** One conifer, 1 m tall at scale 1: three stacked cones and a trunk. */
+/** One conifer, 1 m tall at scale 1: four stacked open cones over a short trunk. */
 function coniferGeometry(): BufferGeometry {
-  const foliage: [number, number, number] = [0.045, 0.1, 0.075];
-  const snow: [number, number, number] = [0.82, 0.86, 0.9];
+  const foliage: RGB = [0.03, 0.085, 0.05];
+  const snow: RGB = [0.8, 0.84, 0.88];
   const parts: BufferGeometry[] = [];
-  const trunk = new CylinderGeometry(0.025, 0.035, 0.2, 6, 1, true);
-  trunk.translate(0, 0.1, 0);
-  parts.push(paint(trunk, [0.12, 0.085, 0.06], [0.12, 0.085, 0.06], 0));
+  const trunk = new CylinderGeometry(0.022, 0.032, 0.16, 6, 1, true);
+  trunk.translate(0, 0.08, 0);
+  parts.push(paintTier(trunk, 0, 1, [0.11, 0.08, 0.06], [0.11, 0.08, 0.06], 0));
   const tiers: Array<[number, number, number]> = [
     // radius, height, base y
-    [0.3, 0.5, 0.12],
-    [0.23, 0.42, 0.38],
-    [0.15, 0.34, 0.64],
+    [0.3, 0.4, 0.1],
+    [0.25, 0.36, 0.3],
+    [0.19, 0.32, 0.5],
+    [0.12, 0.3, 0.7],
   ];
-  for (const [r, h, y] of tiers) {
-    const cone = new ConeGeometry(r, h, 7, 1, true);
+  tiers.forEach(([r, h, y], tier) => {
+    const cone = new ConeGeometry(r, h, 11, 1, true);
     cone.translate(0, y + h / 2, 0);
-    parts.push(paint(cone, foliage, snow, 0.75));
-  }
+    // Ragged, drooping rim: push rim vertices in and out by a function of their
+    // angle (so duplicated vertices move together) instead of a perfect circle.
+    const pos = cone.getAttribute('position');
+    for (let i = 0; i < pos.count; i++) {
+      if (pos.getY(i) > y + 1e-4) continue;
+      const a = Math.atan2(pos.getZ(i), pos.getX(i));
+      const ragged = 1 + 0.16 * Math.sin(a * 5 + tier * 1.7) + 0.08 * Math.sin(a * 11 + tier * 4.1);
+      pos.setXYZ(i, pos.getX(i) * ragged, y - 0.025 * (ragged - 0.85), pos.getZ(i) * ragged);
+    }
+    cone.computeVertexNormals();
+    parts.push(paintTier(cone, y, h, foliage, snow, 0.55));
+  });
+  // Keep each part's own smooth normals (recomputing on merged, non-indexed data would facet them).
   const merged = mergeGeometries(parts.map((g) => g.toNonIndexed()));
   if (!merged) throw new Error('Could not build the tree geometry');
-  merged.computeVertexNormals();
   return merged;
 }
 
