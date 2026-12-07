@@ -1,0 +1,275 @@
+// One mountain's play session: the run rules (race or free ride) wired to the
+// game's physics steps, the course markers, the HUD, audio, onboarding and the
+// personal bests. main.ts owns screens and app state; this owns a run.
+
+import { Vector3 } from 'three';
+import type { AudioEngine } from '../audio/audio.ts';
+import type { World } from '../render/world.ts';
+import { CourseView } from '../render/course.ts';
+import type { Hud } from '../ui/hud.ts';
+import type { Onboarding } from '../ui/onboarding.ts';
+import type { Course } from './course.ts';
+import type { Controls } from './devices.ts';
+import type { Game } from './game.ts';
+import { InputTape, saveTape } from './ghost.ts';
+import { goalMask, goalsFor, type Goal } from './goals.ts';
+import { speedOf, type RiderEvent, type RiderInput } from './physics.ts';
+import { BestsStore, bestsKey, type BestUpdate, type StorageLike } from './records.ts';
+import type { Discipline } from './settings.ts';
+import { RaceRun, RULES, type RunMode, type RunResult } from './run.ts';
+import { SIM_DT } from './sim.ts';
+
+/** Seconds the rider coasts past the finish before the results show. */
+const FINISH_COAST_S = 1.4;
+
+export interface Mountain {
+  /** mountainKey() of the preset or spot. */
+  readonly key: string;
+  readonly name: string;
+  readonly discipline: Discipline;
+}
+
+export interface Finished {
+  readonly mountain: Mountain;
+  readonly result: RunResult;
+  readonly goals: readonly Goal[];
+  /** Goals met by this run (bitmask). */
+  readonly goalsMet: number;
+  /** null when the run was not recorded (autopilot). */
+  readonly update: BestUpdate | null;
+}
+
+export interface SessionDeps {
+  readonly world: World;
+  readonly game: Game;
+  readonly hud: Hud;
+  readonly audio: AudioEngine;
+  readonly controls: Controls;
+  readonly onboarding: Onboarding;
+  readonly storage: StorageLike | null;
+  readonly autopilot: boolean;
+  readonly onFinish: (f: Finished) => void;
+}
+
+export class Session {
+  readonly mountain: Mountain;
+  readonly mode: RunMode;
+  readonly run: RaceRun;
+  private readonly deps: SessionDeps;
+  private readonly view: CourseView | null;
+  private readonly bests: BestsStore;
+  private readonly tape = new InputTape();
+  private readonly prev = { x: 0, z: 0 };
+  private readonly forward = new Vector3();
+  private lastInput: RiderInput = { steer: 0, tuck: false, brake: false, jump: false };
+  private finishedAt: number | null = null;
+  private finishedReported = false;
+  private pendingFinish: Finished | null = null;
+  private fpsTimer = 0;
+  private fpsFrames = 0;
+  private showFps = false;
+  private readonly reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  constructor(deps: SessionDeps, mountain: Mountain, mode: RunMode, course: Course | null) {
+    this.deps = deps;
+    this.mountain = mountain;
+    // A spot too flat or short for a course falls back to free ride.
+    this.mode = mode === 'race' && course ? 'race' : 'free';
+    this.run = new RaceRun(this.mode, course);
+    this.bests = new BestsStore(deps.storage);
+    this.view = this.run.course ? new CourseView(this.run.course, deps.game.sim.near) : null;
+    if (this.view) deps.world.scene.add(this.view.root);
+    deps.game.onStep = (events, input) => this.onStep(events, input);
+    this.restart();
+  }
+
+  get finished(): boolean {
+    return this.run.finished;
+  }
+
+  setShowFps(on: boolean): void {
+    this.showFps = on;
+    this.deps.hud.setFps(on ? 60 : null);
+  }
+
+  restart(): void {
+    const { game, hud, controls, onboarding } = this.deps;
+    game.restart();
+    this.run.reset();
+    this.view?.reset();
+    this.prev.x = game.sim.rider.pos.x;
+    this.prev.z = game.sim.rider.pos.z;
+    this.finishedAt = null;
+    this.finishedReported = false;
+    this.pendingFinish = null;
+    controls.coast = false;
+    this.tape.clear();
+    controls.tape = this.mode === 'race' && !this.deps.autopilot ? this.tape : null;
+    hud.setMode(this.mode, this.run.gates.length);
+    hud.clearCallouts();
+    if (onboarding.active) onboarding.show(controls.lastDevice);
+    else onboarding.hide();
+    if (this.mode === 'race' && onboarding.raceTipPending) {
+      hud.showBanner('race-tip', `Ride between the flags. A missed gate adds ${RULES.missPenaltyS} s.`, 'info', 0);
+    }
+    this.syncHud();
+  }
+
+  /** Once per rendered frame while riding. */
+  frame(dt: number): void {
+    const { game, audio, controls, onboarding } = this.deps;
+    const r = game.sim.rider;
+    audio.update(
+      {
+        speed: speedOf(r),
+        mode: r.mode,
+        turn: Math.min(1, Math.abs(r.lean) / 0.6),
+        braking: this.lastInput.brake,
+      },
+      dt,
+    );
+    onboarding.update(controls.used);
+    this.view?.update(r.time, this.reducedMotion, r.pos.x, r.pos.z);
+    this.syncHud();
+    if (this.showFps) {
+      this.fpsFrames++;
+      this.fpsTimer += dt;
+      if (this.fpsTimer >= 0.5) {
+        this.deps.hud.setFps(this.fpsFrames / this.fpsTimer);
+        this.fpsFrames = 0;
+        this.fpsTimer = 0;
+      }
+    }
+    // After the finish the rider coasts a moment, then the results come up.
+    if (this.pendingFinish && this.finishedAt !== null && !this.finishedReported && r.time - this.finishedAt >= FINISH_COAST_S) {
+      this.finishedReported = true;
+      this.deps.onFinish(this.pendingFinish);
+    }
+  }
+
+  /** Test hook: finishes the race where the rider stands (remaining gates count as missed). */
+  forceFinish(): void {
+    if (this.mode !== 'race' || this.run.finished) return;
+    this.run.forceFinish();
+    this.onFinishLine();
+    // Skip the coast: results straight away.
+    this.finishedReported = true;
+    if (this.pendingFinish) this.deps.onFinish(this.pendingFinish);
+  }
+
+  dispose(): void {
+    this.deps.game.onStep = null;
+    this.deps.controls.tape = null;
+    this.deps.controls.coast = false;
+    this.view?.dispose();
+  }
+
+  private onStep(events: readonly RiderEvent[], input: RiderInput): void {
+    const { game, audio, hud } = this.deps;
+    const r = game.sim.rider;
+    this.lastInput = input;
+    this.run.observeSpeed(speedOf(r));
+
+    // Every landing feeds the air-time and spin stats; the scorer's callouts
+    // carry trick points, which the combo multiplies.
+    for (const e of events) if (e.type === 'land') this.run.landed(e.airTime, e.spinDeg);
+    for (const c of game.sim.callouts) {
+      if (c.points <= 0) continue;
+      const award = this.run.trick(c.points, c.text);
+      if (award.multiplier > 1) {
+        hud.tagLatest(`x${award.multiplier.toFixed(1).replace(/\.0$/, '')} combo · +${award.points.toLocaleString('en-US')}`);
+        audio.play('combo');
+      }
+    }
+    for (const e of events) {
+      if (e.type === 'land' && e.airTime > 0.22) audio.play('land', Math.min(1, e.airTime / 1.4));
+      if (e.type === 'crash') {
+        if (this.run.chain >= 2) hud.showBanner('combo', `Wipeout. Combo ended at ${this.run.chain} tricks`, 'bad', r.time + 1.6);
+        this.run.crash();
+        audio.play('wipeout');
+      }
+    }
+
+    for (const e of this.run.step(SIM_DT, this.prev.x, this.prev.z, r.pos.x, r.pos.z)) {
+      if (e.type === 'gate') {
+        this.view?.setGateState(e.index, e.passed ? 'passed' : 'missed');
+        hud.gateDot(e.index, e.passed ? 'passed' : 'missed');
+        audio.play(e.passed ? 'gate' : 'gate-miss');
+        if (e.passed) {
+          hud.hideBanner('missed');
+          if (this.deps.onboarding.raceTipPending) {
+            this.deps.onboarding.completeRaceTip();
+            hud.hideBanner('race-tip');
+          }
+        } else {
+          hud.showBanner('missed', `Missed gate ${e.index + 1}  +${RULES.missPenaltyS} s`, 'bad', r.time + 1.8);
+        }
+      } else if (e.type === 'combo-lost') {
+        hud.showBanner('combo', `Combo ended at ${e.chain} tricks`, 'info', r.time + 1.4);
+      } else if (e.type === 'finish') {
+        this.onFinishLine();
+      }
+    }
+    this.prev.x = r.pos.x;
+    this.prev.z = r.pos.z;
+    if (this.view) {
+      const next = this.run.nextGate < this.run.gates.length ? this.run.nextGate : null;
+      if (!this.run.finished && next !== this.view.nextIndex) this.view.setNext(next);
+    }
+  }
+
+  private onFinishLine(): void {
+    const { game, audio, hud, controls } = this.deps;
+    const r = game.sim.rider;
+    this.finishedAt = r.time;
+    controls.coast = true;
+    controls.tape = null;
+    this.view?.hideCurtain();
+    audio.play('finish');
+    hud.showBanner('finish', 'Finish', 'good', 0);
+    const result = this.run.result();
+    const goals = this.run.course ? goalsFor(this.run.course) : [];
+    const met = goalMask(goals, result);
+    let update: BestUpdate | null = null;
+    if (!this.deps.autopilot) {
+      const key = bestsKey(this.mountain.key, this.mountain.discipline);
+      update = this.bests.record(key, result, met);
+      if (update.newBestTime) saveTape(this.deps.storage, key, this.tape);
+    }
+    this.pendingFinish = { mountain: this.mountain, result, goals, goalsMet: met, update };
+  }
+
+  private syncHud(): void {
+    const { hud, world } = this.deps;
+    const run = this.run;
+    hud.setScore(run.score, run.multiplier, run.chain > 0 ? run.comboLeft / RULES.comboWindowS : 0);
+    const course = run.course;
+    if (!course) {
+      hud.freeClock(run.time);
+      return;
+    }
+    const r = this.deps.game.sim.rider;
+    const finishNext = run.nextGate >= course.gates.length;
+    const target = finishNext ? course.finish : (course.gates[run.nextGate] ?? course.finish);
+    const vx = target.x - r.pos.x;
+    const vz = target.z - r.pos.z;
+    world.camera.getWorldDirection(this.forward);
+    const fl = Math.hypot(this.forward.x, this.forward.z) || 1;
+    const fx = this.forward.x / fl;
+    const fz = this.forward.z / fl;
+    // Right of the view is (-fz, fx) with x east and z south.
+    const bearing = Math.atan2(vx * -fz + vz * fx, vx * fx + vz * fz);
+    hud.race({
+      time: run.time + run.penaltyTime,
+      penalty: run.penaltyTime,
+      progress: run.progress,
+      nextGate: run.nextGate + 1,
+      gateCount: course.gates.length,
+      bearing,
+      distance: Math.hypot(vx, vz),
+      finishNext,
+    });
+    if (run.offCourse) hud.showBanner('off-course', 'Off course. Head for the flags, or restart.', 'info', 0);
+    else hud.hideBanner('off-course');
+  }
+}

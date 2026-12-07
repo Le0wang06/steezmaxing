@@ -36,6 +36,11 @@ export function mountainKey(target: { readonly presetId?: string | undefined; re
   return `spot:${target.lat.toFixed(4)},${target.lon.toFixed(4)}`;
 }
 
+/** Bests are kept per mountain and per discipline (snowboard or ski). */
+export function bestsKey(mountain: string, discipline: string): string {
+  return `${mountain}/${discipline}`;
+}
+
 /** The stored value as a MountainBest, or null if it is not one. */
 function asBest(v: unknown): MountainBest | null {
   if (typeof v !== 'object' || v === null) return null;

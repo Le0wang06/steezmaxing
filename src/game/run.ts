@@ -187,14 +187,19 @@ export class RaceRun {
     if (!this.finished && speed > this.topSpeed) this.topSpeed = speed;
   }
 
+  /** Notes a landing for the run's stats, trick or not: seconds in the air and the spin (degrees). */
+  landed(airTime: number, spinDeg: number): void {
+    if (this.finished) return;
+    if (Number.isFinite(airTime) && airTime > 0) this.airTime += airTime;
+    if (Number.isFinite(spinDeg)) this.biggestSpin = Math.max(this.biggestSpin, Math.abs(spinDeg));
+  }
+
   /**
-   * Scores a landed trick worth `base` points through the combo. `name` and
-   * `spinDeg` and `airTime` feed the run's stats. Returns what was awarded.
+   * Scores a landed trick worth `base` points through the combo; `name` feeds
+   * the best-trick stat. Returns what was awarded.
    */
-  trick(base: number, name = 'trick', spinDeg = 0, airTime = 0): TrickAward {
+  trick(base: number, name = 'trick'): TrickAward {
     if (this.finished || base <= 0) return { base, multiplier: 1, points: 0, chain: this.chain };
-    this.airTime += Math.max(0, airTime);
-    this.biggestSpin = Math.max(this.biggestSpin, spinDeg);
     this.chain += 1;
     this.tricks += 1;
     this.bestChain = Math.max(this.bestChain, this.chain);

@@ -194,6 +194,39 @@ describe('race rules', () => {
   });
 });
 
+describe('run stats', () => {
+  it('keeps top speed, air time from every landing, the biggest spin and the best trick', () => {
+    const run = new RaceRun('free', null);
+    run.observeSpeed(12);
+    run.observeSpeed(21.5);
+    run.observeSpeed(18);
+    run.landed(0.4, 0);
+    run.landed(1.1, -540);
+    run.landed(Number.NaN, Number.NaN);
+    run.trick(100, 'Ollie');
+    run.trick(300, 'Backside 360');
+    run.trick(50, 'Shifty');
+    const r = run.result();
+    expect(r.topSpeed).toBe(21.5);
+    expect(r.airTime).toBeCloseTo(1.5);
+    expect(r.biggestSpin).toBe(540);
+    // 300 x1.5 = 450 beats 100 and 50 x2 = 100.
+    expect(r.bestTrick).toEqual({ name: 'Backside 360', points: 450 });
+  });
+
+  it('stops counting stats once the run is finished and clears them on reset', () => {
+    const run = new RaceRun('race', course(400));
+    run.observeSpeed(10);
+    run.forceFinish();
+    run.observeSpeed(40);
+    run.landed(2, 720);
+    expect(run.result()).toMatchObject({ topSpeed: 10, airTime: 0, biggestSpin: 0, bestTrick: null });
+    run.reset();
+    expect(run.topSpeed).toBe(0);
+    expect(run.bestTrick).toBeNull();
+  });
+});
+
 describe('combo rules', () => {
   it('raises the multiplier by half a step per chained trick, capped', () => {
     expect([1, 2, 3, 4, 5, 6, 7, 20].map(comboMultiplier)).toEqual([1, 1.5, 2, 2.5, 3, 3.5, 4, 4]);

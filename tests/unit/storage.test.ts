@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { BESTS_KEY, BestsStore, formatTime, mountainKey, type StorageLike } from '../../src/game/records.ts';
+import { BESTS_KEY, BestsStore, bestsKey, formatTime, mountainKey, type StorageLike } from '../../src/game/records.ts';
 import type { RunResult } from '../../src/game/run.ts';
 import { buildCourse } from '../../src/game/course.ts';
 import { GHOST_KEY_PREFIX, InputTape, loadTape, PHYSICS_VERSION, saveTape, unpack } from '../../src/game/ghost.ts';
 import { countGoals, goalMask, goalsFor, PAR_SPEED, parTime } from '../../src/game/goals.ts';
-import { announceQuality, DEFAULT_SETTINGS, sanitizeSettings, SETTINGS_KEY, SettingsStore } from '../../src/game/settings.ts';
+import { announceDiscipline, announceQuality, DEFAULT_SETTINGS, sanitizeSettings, SETTINGS_KEY, SettingsStore } from '../../src/game/settings.ts';
 
 class MemoryStorage implements StorageLike {
   readonly data = new Map<string, string>();
@@ -33,6 +33,8 @@ describe('personal bests', () => {
   it('keys presets by id and spots by rounded coordinates', () => {
     expect(mountainKey({ presetId: 'whistler', lat: 50, lon: -122 })).toBe('whistler');
     expect(mountainKey({ lat: 46.558234, lon: 8.561249 })).toBe('spot:46.5582,8.5612');
+    expect(bestsKey('whistler', 'ski')).toBe('whistler/ski');
+    expect(bestsKey('whistler', 'ski')).not.toBe(bestsKey('whistler', 'snowboard'));
   });
 
   it('starts empty, records the first race as a best, keeps the better of each', () => {
@@ -109,17 +111,18 @@ describe('settings', () => {
     expect(store.current).toEqual(DEFAULT_SETTINGS);
     const seen: string[] = [];
     const stop = store.subscribe((s, prev) => seen.push(`${prev.quality}->${s.quality}`));
-    store.update({ quality: 'low', volume: 0.3, invertSteer: true, showFps: true, mode: 'free', muted: true });
+    store.update({ quality: 'low', volume: 0.3, invertSteer: true, showFps: true, mode: 'free', muted: true, discipline: 'ski' });
     stop();
     store.update({ quality: 'high' });
     expect(seen).toEqual(['auto->low']);
     const reloaded = new SettingsStore(storage);
-    expect(reloaded.current).toEqual({ quality: 'high', volume: 0.3, muted: true, invertSteer: true, showFps: true, mode: 'free' });
+    expect(reloaded.current).toEqual({ quality: 'high', volume: 0.3, muted: true, invertSteer: true, showFps: true, mode: 'free', discipline: 'ski' });
     expect(JSON.parse(storage.getItem(SETTINGS_KEY) ?? '{}')).toMatchObject({ quality: 'high' });
   });
 
   it('keeps valid fields of a bad stored value and clamps volume', () => {
-    expect(sanitizeSettings({ quality: 'ultra', volume: 7, muted: 'yes', showFps: true })).toEqual({ ...DEFAULT_SETTINGS, volume: 1, showFps: true });
+    expect(sanitizeSettings({ quality: 'ultra', volume: 7, muted: 'yes', showFps: true, discipline: 'sled' })).toEqual({ ...DEFAULT_SETTINGS, volume: 1, showFps: true });
+    expect(DEFAULT_SETTINGS.discipline).toBe('snowboard');
     expect(sanitizeSettings(null)).toEqual(DEFAULT_SETTINGS);
     const storage = new MemoryStorage();
     storage.setItem(SETTINGS_KEY, '{broken');
@@ -133,6 +136,15 @@ describe('settings', () => {
     target.addEventListener('steez:quality', (e) => got.push((e as CustomEvent).detail));
     announceQuality('medium', target);
     expect(got).toEqual(['medium']);
+  });
+
+  it('announces the discipline as a steez:discipline event', () => {
+    const target = new EventTarget();
+    const got: unknown[] = [];
+    target.addEventListener('steez:discipline', (e) => got.push((e as CustomEvent).detail));
+    announceDiscipline('ski', target);
+    announceDiscipline('snowboard', target);
+    expect(got).toEqual(['ski', 'snowboard']);
   });
 });
 
