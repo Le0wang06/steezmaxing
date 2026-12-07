@@ -13,6 +13,7 @@ import { loadTerrain, type LoadProgress } from './terrain/loadTiles.ts';
 import { findStart, findSummit } from './terrain/startPoint.ts';
 import { validateLonLat } from './terrain/terrainSpec.ts';
 import { Hud } from './ui/hud.ts';
+import './globe/entry.ts';
 
 type AppState = 'menu' | 'loading' | 'error' | 'playing' | 'paused';
 
@@ -277,4 +278,15 @@ if (presetParam) {
   const lat = parseCoord(latParam);
   const lon = parseCoord(lonParam);
   if (!validateLonLat(lon, lat)) void startRide({ name: `${lat.toFixed(4)}, ${lon.toFixed(4)}`, lon, lat });
+}
+
+// Dev hook for the world map: ?globe=1 opens it on load (see src/globe/entry.ts)
+// and, only with that flag, rides wherever it drops you. The menu owns this wiring.
+if (params.get('globe') === '1') {
+  window.addEventListener('steez:spawn', (e) => {
+    const d = (e as CustomEvent<{ lat: number; lon: number; name: string }>).detail;
+    void startRide({ name: d.name, lat: d.lat, lon: d.lon }).then(() => {
+      if (state === 'playing') window.dispatchEvent(new CustomEvent('steez:ride-ready'));
+    });
+  });
 }
