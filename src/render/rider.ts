@@ -1,252 +1,235 @@
-// The rider: simple meshes, posed procedurally every frame. Legs use two-bone
-// IK from the bindings to the hips, so crouching bends the knees instead of
-// stretching anything.
+// The rider on screen: the CC0 base body dressed in skinned garments, on a
+// modelled board, posed every frame by the procedural animator.
+//
+// Draw calls: skin (face) 1, soft goods 1, helmet and goggle frame 1, lens 1,
+// board 3, bindings 1.
 
 import {
-  CanvasTexture,
-  CapsuleGeometry,
-  Color,
-  ExtrudeGeometry,
+  BufferAttribute,
+  BufferGeometry,
   Group,
-  Matrix4,
-  Mesh,
-  MeshStandardMaterial,
-  Quaternion,
-  SRGBColorSpace,
-  Shape,
-  SphereGeometry,
+  Uint16BufferAttribute,
   Vector3,
+  type Bone,
+  type Material,
+  type Mesh,
   type Object3D,
+  type Quaternion,
+  type SkinnedMesh as SkinnedMeshType,
+  type Texture,
+  type WebGLRenderer,
 } from 'three';
-import { PHYS, type RiderState } from '../game/physics.ts';
+import { SkinnedMesh } from 'three';
+import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { RiderAnimator, type GroundSampler } from '../character/animator.ts';
+import type { GarmentGeometry } from '../character/outfit.ts';
+import { Rig } from '../character/rig.ts';
+import { LANDMARKS } from '../character/wardrobe.ts';
+import type { RiderState } from '../game/physics.ts';
+import { buildBoard, createBoardMaterials } from './board.ts';
+import type { RiderAsset } from './riderAsset.ts';
+import {
+  createFabricMaterial,
+  createHardGoodsMaterial,
+  createLensMaterial,
+  createRiderEnvironment,
+  createSkinMaterial,
+  KIND,
+  PALETTE,
+} from './riderLook.ts';
+import { Color } from 'three';
 
-const JACKET = new Color('#d9572c');
-const PANTS = new Color('#1d2a3a');
-const HELMET = new Color('#eef0f2');
-const GLOVES = new Color('#262626');
+const SOFT = ['boots', 'pants', 'jacket', 'gloves', 'gaiter'] as const;
 
-const SHIN = 0.47;
-const THIGH = 0.47;
-const TORSO = 0.42;
-const UPPER_ARM = 0.3;
-const FOREARM = 0.29;
-const BOARD_LENGTH = 1.56;
-const BOARD_WIDTH = 0.28;
-
-function boardTexture(): CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 96;
-  const g = c.getContext('2d');
-  if (!g) throw new Error('2D canvas unavailable');
-  const grad = g.createLinearGradient(0, 0, 512, 0);
-  grad.addColorStop(0, '#1b1f24');
-  grad.addColorStop(0.5, '#2a3038');
-  grad.addColorStop(1, '#1b1f24');
-  g.fillStyle = grad;
-  g.fillRect(0, 0, 512, 96);
-  g.fillStyle = '#e8e2d6';
-  g.fillRect(0, 40, 512, 16);
-  g.fillStyle = '#d9572c';
-  g.fillRect(150, 0, 22, 96);
-  g.fillRect(340, 0, 22, 96);
-  const tex = new CanvasTexture(c);
-  tex.colorSpace = SRGBColorSpace;
-  return tex;
+function garment(build: readonly GarmentGeometry[], name: string): GarmentGeometry {
+  const g = build.find((x) => x.name === name);
+  if (!g) throw new Error(`Outfit has no ${name}`);
+  return g;
 }
 
-function boardGeometry(): ExtrudeGeometry {
-  const L = BOARD_LENGTH / 2;
-  const W = BOARD_WIDTH / 2;
-  const r = 0.13;
-  const s = new Shape();
-  s.moveTo(-L + r, -W);
-  s.lineTo(L - r, -W);
-  s.quadraticCurveTo(L, -W, L, -W + r);
-  s.lineTo(L, W - r);
-  s.quadraticCurveTo(L, W, L - r, W);
-  s.lineTo(-L + r, W);
-  s.quadraticCurveTo(-L, W, -L, W - r);
-  s.lineTo(-L, -W + r);
-  s.quadraticCurveTo(-L, -W, -L + r, -W);
-  const geo = new ExtrudeGeometry(s, { depth: 0.022, bevelEnabled: true, bevelSize: 0.006, bevelThickness: 0.006, bevelSegments: 2, curveSegments: 6 });
-  // Shape is in XY; lay it flat in XZ with the top facing +Y.
-  geo.rotateX(-Math.PI / 2);
-  geo.translate(0, 0.012, 0);
-  // Planar UVs over the top for the graphic.
-  const pos = geo.getAttribute('position');
-  const uv = geo.getAttribute('uv');
-  for (let i = 0; i < pos.count; i++) {
-    uv.setXY(i, (pos.getX(i) + L) / BOARD_LENGTH, (pos.getZ(i) + W) / BOARD_WIDTH);
+/** Concatenates garments into one geometry with skinning, AO and the garment kind per vertex. */
+function mergeGarments(parts: readonly GarmentGeometry[], kinds: readonly number[], colors?: (g: GarmentGeometry, i: number, out: Color) => void): BufferGeometry {
+  let vertices = 0;
+  let indices = 0;
+  for (const p of parts) {
+    vertices += p.positions.length / 3;
+    indices += p.index.length;
   }
-  uv.needsUpdate = true;
+  const pos = new Float32Array(vertices * 3);
+  const nor = new Float32Array(vertices * 3);
+  const si = new Uint16Array(vertices * 4);
+  const sw = new Float32Array(vertices * 4);
+  const ao = new Float32Array(vertices);
+  const kind = new Float32Array(vertices);
+  const col = colors ? new Float32Array(vertices * 3) : null;
+  const idx = new Uint32Array(indices);
+  const c = new Color();
+  let v = 0;
+  let k = 0;
+  parts.forEach((p, n) => {
+    const count = p.positions.length / 3;
+    pos.set(p.positions, v * 3);
+    nor.set(p.normals, v * 3);
+    si.set(p.skinIndex, v * 4);
+    sw.set(p.skinWeight, v * 4);
+    ao.set(p.ao, v);
+    kind.fill(kinds[n] ?? 0, v, v + count);
+    if (col && colors) {
+      for (let i = 0; i < count; i++) {
+        colors(p, i, c);
+        col.set([c.r, c.g, c.b], (v + i) * 3);
+      }
+    }
+    for (let i = 0; i < p.index.length; i++) idx[k + i] = (p.index[i] ?? 0) + v;
+    v += count;
+    k += p.index.length;
+  });
+  const geo = new BufferGeometry();
+  geo.setAttribute('position', new BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new BufferAttribute(nor, 3));
+  geo.setAttribute('skinIndex', new Uint16BufferAttribute(si, 4));
+  geo.setAttribute('skinWeight', new BufferAttribute(sw, 4));
+  geo.setAttribute('aAo', new BufferAttribute(ao, 1));
+  geo.setAttribute('aKind', new BufferAttribute(kind, 1));
+  if (col) geo.setAttribute('color', new BufferAttribute(col, 3));
+  geo.setIndex(new BufferAttribute(idx, 1));
   return geo;
 }
 
-function limb(radius: number, length: number, material: MeshStandardMaterial): Mesh {
-  const geo = new CapsuleGeometry(radius, length, 4, 10);
-  const mesh = new Mesh(geo, material);
-  mesh.castShadow = true;
-  return mesh;
+function at(p: GarmentGeometry, i: number): { x: number; y: number; z: number } {
+  return { x: p.positions[i * 3] ?? 0, y: p.positions[i * 3 + 1] ?? 0, z: p.positions[i * 3 + 2] ?? 0 };
 }
 
-const Y_AXIS = new Vector3(0, 1, 0);
-const tmpDir = new Vector3();
-
-/** Positions a Y-aligned capsule so it spans from a to b. */
-function span(mesh: Object3D, a: Vector3, b: Vector3): void {
-  mesh.position.copy(a).add(b).multiplyScalar(0.5);
-  tmpDir.copy(b).sub(a).normalize();
-  mesh.quaternion.setFromUnitVectors(Y_AXIS, tmpDir);
-}
-
-/** Knee (or elbow) position for a two-bone chain from root to end, bending towards `bend`. */
-function solveJoint(root: Vector3, end: Vector3, a: number, b: number, bend: Vector3, out: Vector3): Vector3 {
-  const d = Math.min(root.distanceTo(end), a + b - 1e-3);
-  const along = (a * a - b * b + d * d) / (2 * d);
-  const h = Math.sqrt(Math.max(0, a * a - along * along));
-  const axis = tmpDir.copy(end).sub(root).normalize();
-  const perp = bend.clone().sub(axis.clone().multiplyScalar(bend.dot(axis))).normalize();
-  return out.copy(root).addScaledVector(axis, along).addScaledVector(perp, h);
+/** The goggle lens: the front of the goggle band, inside the frame. */
+function isLens(p: { x: number; y: number; z: number }): boolean {
+  return p.z > 0.06 && Math.abs(p.x) < 0.082 && p.y > LANDMARKS.goggleBottom + 0.008 && p.y < LANDMARKS.goggleTop - 0.009;
 }
 
 export class RiderModel {
   readonly root = new Group();
-  private readonly posed = new Group();
-  private readonly legs: Array<{ shin: Mesh; thigh: Mesh; foot: Vector3; hipSide: number }>;
-  private readonly arms: Array<{ upper: Mesh; fore: Mesh; hand: Mesh; side: number }>;
-  private readonly torso: Mesh;
-  private readonly head: Group;
-  private readonly hips = new Vector3();
-  private readonly tilt = new Quaternion();
-  private readonly fwd = new Vector3();
-  private readonly up = new Vector3();
-  private readonly side = new Vector3();
-  private readonly basis = new Matrix4();
+  readonly animator: RiderAnimator;
+  readonly board: Group;
+  private readonly armature: Object3D;
+  private readonly meshes: Mesh[] = [];
+  private readonly materials: Material[] = [];
+  private readonly textures: Texture[] = [];
 
-  constructor() {
-    const jacket = new MeshStandardMaterial({ color: JACKET, roughness: 0.7 });
-    const pants = new MeshStandardMaterial({ color: PANTS, roughness: 0.8 });
-    const gloves = new MeshStandardMaterial({ color: GLOVES, roughness: 0.6 });
-    const helmet = new MeshStandardMaterial({ color: HELMET, roughness: 0.35 });
-    const goggles = new MeshStandardMaterial({ color: new Color('#1a1208'), roughness: 0.15, metalness: 0.6, emissive: new Color('#c0601c'), emissiveIntensity: 0.25 });
-    const boardTop = new MeshStandardMaterial({ map: boardTexture(), roughness: 0.4 });
-
-    const board = new Mesh(boardGeometry(), boardTop);
-    board.castShadow = true;
-    this.posed.add(board);
-
-    // Bindings and boots.
-    const bootGeo = new CapsuleGeometry(0.065, 0.16, 4, 8);
-    bootGeo.rotateX(Math.PI / 2);
-    for (const x of [-0.27, 0.27]) {
-      const boot = new Mesh(bootGeo, gloves);
-      boot.position.set(x, 0.09, 0);
-      boot.castShadow = true;
-      this.posed.add(boot);
-    }
-
-    this.legs = [-1, 1].map((sideSign) => {
-      const shin = limb(0.07, SHIN - 0.14, pants);
-      const thigh = limb(0.085, THIGH - 0.17, pants);
-      this.posed.add(shin, thigh);
-      return { shin, thigh, foot: new Vector3(0.27 * sideSign, 0.13, 0), hipSide: sideSign };
-    });
-
-    this.torso = limb(0.16, TORSO - 0.2, jacket);
-    this.posed.add(this.torso);
-
-    this.arms = [-1, 1].map((side) => {
-      const upper = limb(0.06, UPPER_ARM - 0.12, jacket);
-      const fore = limb(0.055, FOREARM - 0.11, jacket);
-      const hand = new Mesh(new SphereGeometry(0.055, 10, 8), gloves);
-      hand.castShadow = true;
-      this.posed.add(upper, fore, hand);
-      return { upper, fore, hand, side };
-    });
-
-    this.head = new Group();
-    const helm = new Mesh(new SphereGeometry(0.135, 20, 14), helmet);
-    helm.castShadow = true;
-    const lens = new Mesh(new CapsuleGeometry(0.05, 0.12, 4, 10), goggles);
-    lens.rotation.x = Math.PI / 2;
-    lens.rotation.z = Math.PI / 2;
-    lens.position.set(0, 0.0, 0.11);
-    this.head.add(helm, lens);
-    this.posed.add(this.head);
-
-    this.root.add(this.posed);
+  constructor(asset: RiderAsset, renderer: WebGLRenderer, sunDir: Vector3) {
     this.root.name = 'rider';
+    this.armature = cloneSkinned(asset.scene);
+    let body: SkinnedMeshType | null = null;
+    this.armature.traverse((o) => {
+      if (!body && (o as SkinnedMeshType).isSkinnedMesh) body = o as SkinnedMeshType;
+    });
+    if (!body) throw new Error('Rider clone has no skinned mesh');
+    const bodyMesh: SkinnedMeshType = body;
+    const skeleton = bodyMesh.skeleton;
+    const bones: Bone[] = skeleton.bones;
+
+    const env = createRiderEnvironment(renderer, sunDir);
+    this.textures.push(env);
+
+    // Face: only the body triangles between the gaiter and the goggles.
+    const skinGeo = bodyMesh.geometry.clone();
+    skinGeo.setIndex(new BufferAttribute(asset.build.skinIndex, 1));
+    bodyMesh.geometry = skinGeo;
+    const skin = createSkinMaterial(asset.skinMap);
+    bodyMesh.material = skin;
+    this.track(bodyMesh, skin);
+
+    // Soft goods in one draw call.
+    const soft = mergeGarments(
+      SOFT.map((n) => garment(asset.build.garments, n)),
+      SOFT.map((n) => KIND[n]),
+    );
+    const fabric = createFabricMaterial(env);
+    this.addSkinned(soft, fabric, skeleton, bodyMesh);
+
+    // Helmet and goggles: frame and shell in one draw, the lens in another.
+    const helmet = garment(asset.build.garments, 'helmet');
+    const goggles = garment(asset.build.garments, 'goggles');
+    const shell = new Color(PALETTE.helmet);
+    const frame = new Color(PALETTE.goggleFrame);
+    const strap = new Color(PALETTE.mustard);
+    const hard = mergeGarments([helmet, goggles], [0, 1], (g, i, out) => {
+      if (g === helmet) out.copy(shell);
+      else out.copy(at(g, i).z < 0.03 ? strap : frame);
+    });
+    // Split the goggle triangles into frame and lens groups.
+    const hardIndex = hard.getIndex();
+    if (!hardIndex) throw new Error('No index');
+    const helmetTris = helmet.index.length;
+    const helmetVerts = helmet.positions.length / 3;
+    const frameIdx: number[] = [];
+    const lensIdx: number[] = [];
+    for (let t = 0; t < goggles.index.length; t += 3) {
+      let lens = true;
+      for (let k = 0; k < 3; k++) lens &&= isLens(at(goggles, goggles.index[t + k] ?? 0));
+      const target = lens ? lensIdx : frameIdx;
+      for (let k = 0; k < 3; k++) target.push((goggles.index[t + k] ?? 0) + helmetVerts);
+    }
+    const all = new Uint32Array(helmetTris + frameIdx.length + lensIdx.length);
+    all.set((hardIndex.array as Uint32Array).subarray(0, helmetTris), 0);
+    all.set(frameIdx, helmetTris);
+    all.set(lensIdx, helmetTris + frameIdx.length);
+    hard.setIndex(new BufferAttribute(all, 1));
+    hard.addGroup(0, helmetTris + frameIdx.length, 0);
+    hard.addGroup(helmetTris + frameIdx.length, lensIdx.length, 1);
+    const hardMat = createHardGoodsMaterial(env);
+    const lensMat = createLensMaterial(env);
+    this.addSkinned(hard, [hardMat, lensMat], skeleton, bodyMesh);
+
+    this.root.add(this.armature);
+
+    const boardMats = createBoardMaterials(env);
+    this.board = buildBoard(boardMats);
+    this.board.traverse((o) => {
+      const m = o as Mesh;
+      if (m.isMesh) this.meshes.push(m);
+    });
+    this.materials.push(boardMats.top, boardMats.base, boardMats.side, boardMats.binding);
+    for (const t of [boardMats.top.map, boardMats.base.map]) if (t) this.textures.push(t);
+    this.root.add(this.board);
+
+    this.animator = new RiderAnimator(new Rig(bones), asset.build.soles);
   }
 
-  /**
-   * Poses the model from the physics state. Local frame: board nose along +x,
-   * the rider's chest faces +z (the toe edge), up is +y.
-   */
-  update(s: RiderState, smoothedNormal: Vector3, dt: number): void {
+  private track(mesh: Mesh, material: Material | Material[]): void {
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    // Bones move far from the bind pose (wipeouts, grabs): skip culling on stale bounds.
+    mesh.frustumCulled = false;
+    this.meshes.push(mesh);
+    for (const m of Array.isArray(material) ? material : [material]) this.materials.push(m);
+  }
+
+  private addSkinned(geo: BufferGeometry, material: Material | Material[], skeleton: SkinnedMeshType['skeleton'], body: SkinnedMeshType): void {
+    const mesh = new SkinnedMesh(geo, material);
+    body.parent?.add(mesh);
+    mesh.bind(skeleton, body.bindMatrix);
+    this.track(mesh, material);
+  }
+
+  /** Board pose in world space, for effects (valid after update). */
+  get boardQuaternion(): Quaternion {
+    return this.animator.boardQ;
+  }
+
+  update(s: RiderState, smoothedNormal: Vector3, dt: number, ground: GroundSampler, timeToLand: number): void {
     this.root.position.set(s.pos.x, s.pos.y, s.pos.z);
+    this.animator.update(s, smoothedNormal, dt, ground, timeToLand);
+    this.board.position.copy(this.animator.boardPos);
+    this.board.quaternion.copy(this.animator.boardQ);
+  }
 
-    // Orientation: the nose follows the heading and pitches with the slope along
-    // it, but the body stays upright across the slope (the board edges in,
-    // the rider does not tip over sideways on a traverse). Lean is added below.
-    const ch = Math.cos(s.heading);
-    const sh = Math.sin(s.heading);
-    const n = smoothedNormal;
-    const pitch = s.mode === 'air' ? 0 : -(n.x * ch + n.z * sh) / Math.max(0.2, n.y);
-    this.fwd.set(ch, pitch, sh).normalize();
-    this.up.set(0, 1, 0).addScaledVector(this.fwd, -this.fwd.y).normalize();
-    this.side.crossVectors(this.fwd, this.up);
-    this.basis.makeBasis(this.fwd, this.up, this.side);
-    this.tilt.setFromRotationMatrix(this.basis);
-    this.root.quaternion.slerp(this.tilt, Math.min(1, dt * (s.mode === 'air' ? 8 : 16)));
+  reset(): void {
+    this.animator.reset();
+  }
 
-    const crouch = s.crouch;
-    const hipHeight = 0.95 - 0.33 * crouch;
-    // Show part of the physical bank angle: full bank reads as lying down at speed.
-    const lean = s.mode === 'crashed' ? 0 : Math.max(-0.55, Math.min(0.55, s.lean * 0.5));
-    // Hips shift over the toe or heel edge when leaning; chest pitches forward when crouched.
-    this.hips.set(0, hipHeight, 0.04 + 0.12 * crouch);
-    const knees = new Vector3(0.05, 0, 1);
-
-    for (const leg of this.legs) {
-      const hip = new Vector3(this.hips.x + 0.1 * leg.hipSide, this.hips.y, this.hips.z);
-      const knee = solveJoint(leg.foot, hip, SHIN, THIGH, knees, new Vector3());
-      span(leg.shin, leg.foot, knee);
-      span(leg.thigh, knee, hip);
-    }
-
-    const forward = 0.12 + 0.4 * crouch;
-    const chest = new Vector3(this.hips.x, this.hips.y + TORSO * Math.cos(forward), this.hips.z + TORSO * Math.sin(forward));
-    span(this.torso, this.hips, chest);
-    this.head.position.set(chest.x - 0.02, chest.y + 0.2, chest.z + 0.03);
-    this.head.rotation.set(0, Math.PI / 2 - 0.45, 0);
-
-    for (const arm of this.arms) {
-      const shoulder = new Vector3(chest.x + 0.17 * arm.side, chest.y - 0.04, chest.z - 0.02);
-      // Arms out over the nose and tail for balance, lower when tucked.
-      const reach = 0.5 - 0.15 * crouch;
-      const hand = new Vector3(shoulder.x + arm.side * reach, shoulder.y - 0.3 - 0.05 * crouch, shoulder.z + 0.12 + 0.18 * crouch);
-      const elbow = solveJoint(shoulder, hand, UPPER_ARM, FOREARM, new Vector3(0, -0.3, -1), new Vector3());
-      span(arm.upper, shoulder, elbow);
-      span(arm.fore, elbow, hand);
-      arm.hand.position.copy(hand);
-    }
-
-    // Bank into the turn around the board's long axis; tumble when crashed.
-    this.posed.rotation.set(lean, 0, 0);
-    if (s.mode === 'crashed') {
-      // Slam down onto the heel side, slide, then get back up before the run resumes.
-      const t = s.crashTime;
-      const smooth = (a: number, b: number, x: number): number => {
-        const k = Math.max(0, Math.min(1, (x - a) / (b - a)));
-        return k * k * (3 - 2 * k);
-      };
-      const down = smooth(0, 0.22, t) * (1 - smooth(PHYS.crashDuration - 0.45, PHYS.crashDuration, t));
-      const wobble = Math.sin(t * 9) * 0.06 * (1 - smooth(0.2, 1.0, t)) * down;
-      this.posed.rotation.set(-1.3 * down + wobble, 0, 0.25 * down);
-      this.posed.position.y = -0.12 * down;
-    } else {
-      this.posed.position.y = 0;
-    }
+  dispose(): void {
+    this.root.removeFromParent();
+    for (const m of this.meshes) m.geometry.dispose();
+    for (const m of this.materials) m.dispose();
+    for (const t of this.textures) t.dispose();
   }
 }

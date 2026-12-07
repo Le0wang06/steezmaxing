@@ -1,16 +1,32 @@
 // A run in the browser: the shared simulation plus rendering, camera and HUD.
 
 import { Vector3 } from 'three';
-import type { LoadedSpot, World } from '../render/world.ts';
+import { SUN_DIR, type LoadedSpot, type World } from '../render/world.ts';
 import { RiderModel } from '../render/rider.ts';
+import type { RiderAsset } from '../render/riderAsset.ts';
+import { SnowSpray } from '../render/riderEffects.ts';
+import { noTrails, type SnowTrails, type TrailStamp } from '../render/snowTrailsApi.ts';
+import { RibbonTrails } from '../render/trailRibbon.ts';
 import type { StartSpot } from '../terrain/startPoint.ts';
 import type { Hud } from '../ui/hud.ts';
-import { Autopilot } from './autopilot.ts';
+import { Autopilot, timeToLand } from './autopilot.ts';
 import { ChaseCamera } from './camera.ts';
+import { initialDiscipline, type Discipline } from './discipline.ts';
 import type { RiderInput } from './physics.ts';
 import { GameSim, SIM_DT } from './sim.ts';
+import { trailStamps } from './trailStamps.ts';
 
 const MAX_STEPS_PER_FRAME = 12;
+
+/** Game feel on impacts: camera trauma per m/s of landing impact, and the hit-stop freeze. */
+export const IMPACT_FEEL = {
+  traumaPerImpact: 0.07,
+  crashTrauma: 0.75,
+  /** Landings harder than this (m/s into the slope) freeze the action briefly. */
+  hitStopImpact: 7,
+  hitStopLanding: 0.07,
+  hitStopCrash: 0.11,
+} as const;
 
 export interface InputSource {
   read(): RiderInput;
@@ -22,20 +38,38 @@ export class Game {
   private readonly world: World;
   private readonly hud: Hud;
   private readonly input: InputSource;
-  private readonly model = new RiderModel();
+  private readonly model: RiderModel;
+  private readonly spray = new SnowSpray();
+  private readonly ribbon: RibbonTrails;
+  /** Where tracks are pressed into the snow. */
+  private trails: SnowTrails = noTrails;
+  private readonly stamps: TrailStamp[] = [];
+  private readonly discipline: Discipline = initialDiscipline();
   private readonly chase = new ChaseCamera();
   private readonly normal = new Vector3(0, 1, 0);
   private readonly shadowTarget = new Vector3();
   private accumulator = 0;
+  private hitStop = 0;
 
-  constructor(world: World, spot: LoadedSpot, start: StartSpot, hud: Hud, input: InputSource, autopilot: boolean) {
+  constructor(world: World, spot: LoadedSpot, start: StartSpot, hud: Hud, input: InputSource, autopilot: boolean, rider: RiderAsset) {
     this.world = world;
     this.hud = hud;
     this.input = input;
     this.sim = new GameSim(spot.terrain.near, start, spot.treeIndex);
     this.autopilot = autopilot ? new Autopilot() : null;
-    world.scene.add(this.model.root);
+    this.model = new RiderModel(rider, world.renderer, SUN_DIR);
+    this.ribbon = new RibbonTrails((x, z) => spot.terrain.near.heightAt(x, z));
+    world.scene.add(this.model.root, this.spray.points, this.ribbon.mesh);
+    // Tracks: the ribbon until the terrain provides pressed-in grooves (setTrails).
+    this.trails = this.ribbon;
     this.restart();
+  }
+
+  /** Uses another SnowTrails (the terrain's grooves) instead of the ribbon fallback. */
+  setTrails(trails: SnowTrails): void {
+    this.trails.clear();
+    this.ribbon.mesh.visible = trails === this.ribbon;
+    this.trails = trails;
   }
 
   restart(): void {
@@ -44,41 +78,73 @@ export class Game {
     this.accumulator = 0;
     this.hud.clearCallouts();
     this.chase.reset(this.sim.rider);
+    this.model.reset();
+    this.spray.clear();
+    this.trails.clear();
+    this.hitStop = 0;
     this.syncVisuals(1);
   }
 
   /** Advances by real elapsed seconds (fixed physics steps inside) and updates visuals. */
   frame(elapsed: number): void {
-    this.accumulator += Math.min(elapsed, 0.1);
+    const real = Math.min(elapsed, 0.1);
+    // Hit-stop: on a big landing or a crash the action holds for a few frames.
+    if (this.hitStop > 0) {
+      this.hitStop -= real;
+      this.syncVisuals(0, real);
+      return;
+    }
+    this.accumulator += real;
     let steps = 0;
     while (this.accumulator >= SIM_DT && steps < MAX_STEPS_PER_FRAME) {
       const input = this.autopilot ? this.autopilot.read(this.sim.rider, this.sim.ground) : this.input.read();
-      this.sim.step(input);
+      const events = this.sim.step(input);
       for (const c of this.sim.callouts) this.hud.callout(c, this.sim.rider.time);
+      for (const e of events) {
+        if (e.type === 'land') {
+          this.chase.addTrauma(e.impact * IMPACT_FEEL.traumaPerImpact);
+          if (e.impact > IMPACT_FEEL.hitStopImpact) this.hitStop = Math.max(this.hitStop, IMPACT_FEEL.hitStopLanding);
+        } else if (e.type === 'crash') {
+          this.chase.addTrauma(IMPACT_FEEL.crashTrauma);
+          this.hitStop = Math.max(this.hitStop, IMPACT_FEEL.hitStopCrash);
+        }
+      }
+      trailStamps(this.sim.rider, this.discipline, this.stamps);
+      for (const st of this.stamps) this.trails.stamp(st);
       this.accumulator -= SIM_DT;
       steps++;
+      if (this.hitStop > 0) {
+        this.accumulator = 0;
+        break;
+      }
     }
     if (steps === MAX_STEPS_PER_FRAME) this.accumulator = 0;
-    this.syncVisuals(Math.min(elapsed, 0.1));
+    this.syncVisuals(real, real);
   }
 
-  private syncVisuals(dt: number): void {
+  /** `dt` advances the rider and effects (0 while frozen); `cameraDt` keeps the camera shaking. */
+  private syncVisuals(dt: number, cameraDt: number = dt): void {
     const r = this.sim.rider;
     // Smooth the ground normal for the model so it settles over terrain facets.
     const k = 1 - Math.exp(-dt * 10);
     this.normal.lerp(new Vector3(r.normal.x, r.normal.y, r.normal.z), k).normalize();
-    this.model.update(r, this.normal, dt);
-    this.chase.update(this.world.camera, r, this.sim.near, dt);
+    if (dt > 0) {
+      this.model.update(r, this.normal, dt, this.sim.ground, r.mode === 'air' ? timeToLand(r, this.sim.ground) : 3);
+      this.spray.update(r, this.model.animator.boardQ, this.model.animator.boardPos, dt);
+      this.ribbon.tick(dt);
+    }
+    this.spray.setViewport(this.world.renderer.domElement.height, this.world.camera.fov);
+    this.trails.follow(r.pos.x, r.pos.z);
+    this.chase.update(this.world.camera, r, this.sim.near, cameraDt);
     this.shadowTarget.set(r.pos.x, r.pos.y, r.pos.z);
     this.world.followWithShadow(this.shadowTarget);
     this.hud.update(this.sim.speed, r.pos.y, this.sim.drop, this.sim.scorer.score, r.time);
   }
 
   dispose(): void {
-    this.world.scene.remove(this.model.root);
-    this.model.root.traverse((o) => {
-      const mesh = o as { geometry?: { dispose(): void } };
-      mesh.geometry?.dispose();
-    });
+    this.model.dispose();
+    this.spray.dispose();
+    this.trails.clear();
+    this.ribbon.dispose();
   }
 }

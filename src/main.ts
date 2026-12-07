@@ -9,6 +9,7 @@ import { PEAKS, findPeak } from './config/peaks.ts';
 import { Game } from './game/game.ts';
 import { KeyboardInput } from './game/input.ts';
 import { World } from './render/world.ts';
+import { loadRiderAsset } from './render/riderAsset.ts';
 import { loadTerrain, type LoadProgress } from './terrain/loadTiles.ts';
 import { findStart, findSummit } from './terrain/startPoint.ts';
 import { validateLonLat } from './terrain/terrainSpec.ts';
@@ -49,6 +50,8 @@ const params = new URLSearchParams(window.location.search);
 const autopilot = params.get('autopilot') === '1';
 
 const world = new World(canvas);
+// Fetch the rider while the menu is up; startRide awaits the same promise.
+loadRiderAsset().catch(() => undefined);
 const hud = new Hud();
 let game: Game | null = null;
 let state: AppState = 'menu';
@@ -108,10 +111,12 @@ async function startRide(target: RideTarget): Promise<void> {
     if (abort.signal.aborted) return;
     const summit = findSummit(terrain.near, terrain.layout.spotX, terrain.layout.spotZ, 300);
     const start = findStart(terrain.near, summit);
+    const rider = await loadRiderAsset();
+    if (abort.signal.aborted) return;
     game?.dispose();
     game = null;
     const spot = world.setTerrain(terrain);
-    game = new Game(world, spot, start, hud, keyboard, autopilot);
+    game = new Game(world, spot, start, hud, keyboard, autopilot, rider);
     // Compile shaders and upload buffers now rather than on the first ridden frame.
     world.renderer.compile(world.scene, world.camera);
     setState('playing');
