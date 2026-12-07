@@ -48,8 +48,10 @@ export const ANIM = {
    * fights gravity. Share of the physical bank shown, its cap (rad), smoothing (1/s).
    */
   leanShare: 0.75,
-  leanMax: 0.8,
+  leanMax: 0.62,
   turnRate: 6,
+  /** Share of the bank given up in a full skid: a sliding board is not carved against. */
+  skidUnbank: 0.6,
   /** Largest roll of the board against the body's up axis (rad): ankles and knees allow no more. */
   boardTiltMax: 0.95,
   /** Extra hip shift into the turn per g of turn (m): angulation. */
@@ -309,7 +311,7 @@ export class RiderAnimator {
     const bodyUp = this.v2.copy(Y).addScaledVector(bodyFwd, -bodyFwd.y).normalize();
     const bodySide = this.v3.crossVectors(bodyFwd, bodyUp);
     basisQuat(bodyFwd, bodyUp, bodySide, this.bodyTarget);
-    const leanVis = s.mode === 'ground' ? Math.max(-ANIM.leanMax, Math.min(ANIM.leanMax, Math.atan(this.turnG) * ANIM.leanShare)) : 0;
+    const leanVis = s.mode === 'ground' ? Math.max(-ANIM.leanMax, Math.min(ANIM.leanMax, Math.atan(this.turnG) * ANIM.leanShare)) * (1 - ANIM.skidUnbank * s.skid) : 0;
     this.bodyTarget.multiply(this.q1.setFromAxisAngle(X, leanVis));
 
     // The board may roll only so far against the body: a steep traverse on a hard
