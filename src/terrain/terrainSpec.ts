@@ -2,6 +2,7 @@
 // far (backdrop) heightmaps. Pure: runs in the browser and in Node scripts.
 
 import { Heightmap } from './heightmap.ts';
+import type { TileField } from './tileField.ts';
 import {
   TILE_SIZE,
   lonLatToGlobalPixel,
@@ -58,6 +59,8 @@ export interface Terrain {
   readonly layout: TerrainLayout;
   readonly near: Heightmap;
   readonly far: Heightmap;
+  /** The decoded tiles behind near and far, when loaded in a browser (the streamer starts from them). */
+  readonly field?: TileField;
 }
 
 export function validateLonLat(lon: number, lat: number): string | null {

@@ -89,6 +89,7 @@ export class TreeIndex {
   private readonly cells = new Map<number, number[]>();
   private readonly forest: Forest;
   private readonly cell = 12;
+  private lookup: ((x: number, z: number, radius: number) => boolean) | null = null;
 
   constructor(forest: Forest) {
     this.forest = forest;
@@ -104,8 +105,17 @@ export class TreeIndex {
     return Math.floor(x / this.cell) * 100003 + Math.floor(z / this.cell);
   }
 
+  /**
+   * Answer hits() from another source from now on (the streamed tiles'
+   * per-pixel tree lists), instead of the forest given to the constructor.
+   */
+  useLookup(lookup: (x: number, z: number, radius: number) => boolean): void {
+    this.lookup = lookup;
+  }
+
   /** True when (x, z) is within `radius` of a trunk. */
   hits(x: number, z: number, radius: number): boolean {
+    if (this.lookup) return this.lookup(x, z, radius);
     const cx = Math.floor(x / this.cell);
     const cz = Math.floor(z / this.cell);
     const t = this.forest.trees;
