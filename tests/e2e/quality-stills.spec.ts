@@ -261,7 +261,9 @@ const STUDIO: Array<{ name: string; query: string }> = [
   { name: 'ski-neutral', query: 'discipline=ski&pose=neutral' },
   { name: 'ski-carve', query: 'discipline=ski&pose=carveRight' },
   { name: 'ski-tuck', query: 'discipline=ski&pose=tuck' },
+  { name: 'ski-tuck-front', query: 'discipline=ski&pose=tuck&view=front' },
   { name: 'ski-wipeout', query: 'discipline=ski&pose=wipeout' },
+  { name: 'ski-wipeout-front', query: 'discipline=ski&pose=wipeout&view=front' },
   { name: 'ski-front', query: 'discipline=ski&pose=neutral&view=front' },
 ];
 
@@ -270,7 +272,7 @@ test('studio: rider close-ups on board and skis', async ({ page }) => {
   const out = dir as string;
   mkdirSync(out, { recursive: true });
   const errors = collectErrors(page);
-  for (const s of STUDIO) {
+  for (const s of STUDIO.filter((x) => !viewFilter || viewFilter.includes(x.name))) {
     await page.goto(`/studio.html?${s.query}`);
     await page.waitForFunction(() => (window as unknown as { __studio?: { ready: boolean } }).__studio?.ready === true, null, { timeout: 60_000 });
     await page.waitForTimeout(300);

@@ -198,6 +198,58 @@ describe('skis: animation on the real skeleton', () => {
     expect(planted).toBeGreaterThan(5);
     expect(worst, worstAt).toBeLessThan(0.01);
   });
+
+  /** Holds a skier in one state on a 20 degree plane falling towards +x and lets the pose settle. */
+  async function settle(setup: (s: RiderState) => void): Promise<{ anim: SkiAnimator; rig: Rig; s: RiderState; g: Ground }> {
+    const { body, bones } = await loadRiderFixture();
+    const rig = new Rig(bones);
+    const build = buildRider(slimBody(body, jointPositions(rig.bindP)), 'ski');
+    const anim = new SkiAnimator(rig, { left: build.soles.lead, right: build.soles.rear });
+    const g = plane(20);
+    const s = createRider(0, 0, 0, 0, 'ski');
+    setup(s);
+    const n = new Vector3();
+    for (let k = 0; k < 90; k++) {
+      const nn = g.normalAt(s.pos.x, s.pos.z, { x: 0, y: 1, z: 0 });
+      n.set(nn.x, nn.y, nn.z);
+      anim.update(s, n, SIM_DT, { heightAt: (x, z) => g.heightAt(x, z) }, 3);
+    }
+    return { anim, rig, s, g };
+  }
+
+  it('tucks with the hands ahead of the face and the poles back under the arms, tips trailing near level', async () => {
+    const { anim, rig, s, g } = await settle((r) => {
+      r.vel.x = 24;
+      r.tuck = 1;
+      r.crouch = 1;
+    });
+    const head = rig.modelP[rig.index('Head')] as Vector3;
+    for (let k = 0; k < 2; k++) {
+      const grip = anim.grips[k] as Vector3;
+      const tip = anim.tips[k] as Vector3;
+      // Hands out in front, up near the head (not down at the knees).
+      expect(grip.x, `grip ${k} ahead`).toBeGreaterThan(head.x - 0.15);
+      expect(head.y - grip.y, `grip ${k} near head height`).toBeLessThan(0.35);
+      // The shaft runs back down the skis, within 25 degrees of the snow's slope, tip off the snow.
+      const shaft = tip.clone().sub(grip).normalize();
+      const back = new Vector3(-Math.cos((20 * Math.PI) / 180), Math.sin((20 * Math.PI) / 180), 0);
+      expect(shaft.dot(back), `pole ${k} trails back along the slope`).toBeGreaterThan(Math.cos((25 * Math.PI) / 180));
+      expect(tip.y - g.heightAt(s.pos.x + tip.x, s.pos.z + tip.z), `pole ${k} tip off the snow`).toBeGreaterThan(0.1);
+    }
+  });
+
+  it('a wipeout lies the skier down on the snow with the skis twisted apart', async () => {
+    const { anim, rig, s, g } = await settle((r) => {
+      r.vel.x = 4;
+      crashRider(r, 'tree', []);
+      r.crashTime = 0.6;
+    });
+    const pelvis = rig.modelP[rig.index('pelvis')] as Vector3;
+    expect(pelvis.y - g.heightAt(s.pos.x + pelvis.x, s.pos.z + pelvis.z)).toBeLessThan(0.4);
+    const a = new Vector3(1, 0, 0).applyQuaternion(anim.skiQ[0]);
+    const b = new Vector3(1, 0, 0).applyQuaternion(anim.skiQ[1]);
+    expect(Math.acos(Math.min(1, a.dot(b)))).toBeGreaterThan(0.4);
+  });
 });
 
 describe('discipline switch', () => {

@@ -345,9 +345,11 @@ export class SkiAnimator implements GearAnimator {
         this.fwd.set(ch - n.x * d, -n.y * d, sh - n.z * d).normalize();
         this.up.copy(n).addScaledVector(this.fwd, -this.fwd.dot(n)).normalize();
         this.rgt.crossVectors(this.fwd, this.up);
-        // Snowplough: tips turned in, inside edges down.
-        const yaw = out * SKI.ploughYaw * s.plough;
-        let edge = s.edge * (1 - s.plough) + out * -SKI.ploughEdge * s.plough;
+        // Snowplough: tips turned in, inside edges down. In a wipeout the pose twists the skis
+        // apart instead (its yaw splays a tip out, its roll lifts an edge).
+        const crashRot = s.mode === 'crashed' ? (k === 0 ? pose.skiRotL : pose.skiRotR) : null;
+        const yaw = out * SKI.ploughYaw * s.plough + (crashRot ? -out * (crashRot[1] ?? 0) : 0);
+        let edge = s.edge * (1 - s.plough) + out * -SKI.ploughEdge * s.plough + (crashRot ? -out * (crashRot[2] ?? 0) : 0);
         // Hold the uphill edges on a traverse, so the skis do not lie flat across the hill.
         if (s.mode === 'ground') edge += Math.asin(Math.max(-1, Math.min(1, this.rgt.y))) * 0.7 * (1 - Math.min(1, Math.abs(s.edge) * 3)) * (1 - s.plough);
         const spread = (pose.spread ?? SKI.halfSpacing) + 0.08 * s.plough;

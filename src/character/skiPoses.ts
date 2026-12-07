@@ -176,17 +176,20 @@ export const SKI_POSES: Readonly<Record<SkiPoseName, SkiPose>> = {
   carveLeft: mirrorSkiPose(carveRight),
   carveRight,
   // Egg tuck: chest on the thighs, hands together in front of the chin, poles under the arms.
+  // The chest is folded almost flat, so in its frame "up" points down the skis and "forward"
+  // points at the snow: the hands go up the chest frame to sit ahead of the face, the elbows
+  // drop in front of the knees, and the shafts run back along the ribs, tips trailing level.
   tuck: {
     ...base,
     hip: [0, 0.6, -0.16],
     hipRot: [1.0, 0, 0],
     chest: [0.32, 0, 0],
     head: [-0.85, 0],
-    handL: [0.02, -0.2, 0.4],
-    handR: [0.02, -0.2, 0.4],
-    elbow: [0.25, -0.9, 0.15],
-    poleL: [0.1, 0.05, -1],
-    poleR: [0.1, 0.05, -1],
+    handL: [-0.1, 0.34, 0.16],
+    handR: [-0.1, 0.34, 0.16],
+    elbow: [0.2, 0.25, 0.9],
+    poleL: [0.16, 0, -1],
+    poleR: [0.16, 0, -1],
     knees: 1.3,
     spread: 0.1,
   },
@@ -320,21 +323,27 @@ export const SKI_POSES: Readonly<Record<SkiPoseName, SkiPose>> = {
     handR: [0.22, -0.3, 0.36],
     knees: 1.3,
   },
-  // Wipeout: sat down beside the skis, leaning back, arms thrown out.
+  // Wipeout: slammed down on the left hip and side beside the skis, as a fall on skis goes.
+  // The pelvis is down at the snow and off to the side, the body lies over on its side, the
+  // lower arm is flung out along the snow, the upper one up with its pole in the air, and the
+  // skis have twisted apart (skiRot is used on the snow while crashed: yaw splays, roll edges).
   wipeout: {
     ...base,
-    hip: [0.05, 0.32, -0.5],
-    hipRot: [-0.35, 0.2, 0.3],
-    chest: [-0.3, 0.1, 0.1],
-    head: [0.3, 0.2],
-    handL: [0.5, -0.2, -0.1],
-    handR: [0.45, -0.25, 0.05],
-    elbow: [0.6, 0.2, 0.6],
-    poleL: [0.8, -0.2, -0.5],
-    poleR: [0.8, -0.3, 0.4],
-    fist: 0.6,
-    knees: 1.5,
-    spread: 0.15,
+    hip: [0.4, 0.22, -0.22],
+    hipRot: [0.15, 0.45, -1.05],
+    chest: [-0.1, 0.25, -0.35],
+    head: [0.35, 0.35],
+    handL: [0.5, 0.35, 0.05],
+    handR: [0.15, 0.3, 0.45],
+    elbow: [0.6, 0.3, 0.5],
+    poleL: [0.85, -0.05, 0.5],
+    poleR: [0.35, 0.55, -0.75],
+    fist: 0.35,
+    knees: 1.35,
+    kneesIn: -0.2,
+    spread: 0.22,
+    skiRotL: [0, 0.4, -0.3],
+    skiRotR: [0, 0.3, 0.9],
   },
   // Get-up: weight forward over the skis, pushing up on the poles.
   getup: {
