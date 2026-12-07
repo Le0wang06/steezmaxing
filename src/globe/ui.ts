@@ -106,7 +106,7 @@ export function buildDom(touch: boolean): GlobeDom {
     <p class="gl-hint">${touch ? 'Drag to spin · Pinch to zoom · Tap a mountain or anywhere to drop a pin' : 'Drag to spin · Scroll to zoom · Click a mountain or anywhere to drop a pin'}</p>
     <footer class="gl-credits">
       <button class="gl-credits-toggle" type="button" aria-expanded="false" aria-controls="gl-credits-text">© NASA · EOX · Mapzen · Wikidata · OpenStreetMap</button>
-      <span class="gl-credits-text" id="gl-credits-text">Imagery: NASA <a href="https://earthdata.nasa.gov/eosdis/science-system-description/eosdis-components/gibs" target="_blank" rel="noopener">Blue Marble and Black Marble (GIBS)</a>;
+      <span class="gl-credits-text" id="gl-credits-text">Imagery: NASA <a href="https://nasa-gibs.github.io/gibs-api-docs/" target="_blank" rel="noopener">Blue Marble and Black Marble (GIBS)</a>;
       <a href="https://cloudless.eox.at" target="_blank" rel="noopener">Sentinel-2 cloudless 2016</a> by EOX IT Services GmbH, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>, contains modified Copernicus Sentinel data 2016.
       Elevation: <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Terrain Tiles</a> (Mapzen).
       Mountains: <a href="https://www.wikidata.org" target="_blank" rel="noopener">Wikidata</a> (CC0).

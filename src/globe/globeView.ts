@@ -236,9 +236,10 @@ export class GlobeView {
       this.mode = 'flying';
       this.startFlight(to, { monotonic: true, msPerUnit: 620 }, () => this.setMode('browsing'));
     } else {
-      Object.assign(this.pose, { lat: orbit.lat, lon: orbit.lon, targetHeight: 0, distance: orbit.distance * 1.35, heading: 0, pitchOffset: 0 });
+      // Arrive from deeper space, turning into place.
+      Object.assign(this.pose, { lat: orbit.lat - 8, lon: wrapLon(orbit.lon - 28), targetHeight: 0, distance: orbit.distance * 1.9, heading: 0, pitchOffset: 0 });
       this.mode = 'flying';
-      this.startFlight(orbit, { monotonic: true, minMs: 1800, maxMs: 1800 }, () => this.setMode('browsing'));
+      this.startFlight(orbit, { monotonic: true, minMs: 2200, maxMs: 2200 }, () => this.setMode('browsing'));
     }
     this.lastInteraction = performance.now();
     this.lastFrame = 0;
@@ -368,6 +369,7 @@ export class GlobeView {
     this.shared.uHaze.value = 0.42 * smoothstep(160, 4, alt);
     this.shared.uHazeScale.value = 70 + alt * 3;
     this.shared.uLimb.value = smoothstep(120, 1200, alt);
+    this.shared.uGlint.value = 0.12 + 0.88 * smoothstep(1500, 5000, alt);
     this.atmosphere.strength.value = smoothstep(20, 160, alt);
   }
 
@@ -394,9 +396,9 @@ export class GlobeView {
     } else if (this.mode === 'browsing') {
       this.controls.tick(dt);
       const idle = performance.now() - this.lastInteraction;
-      if (!this.reducedMotion && idle > 4000 && this.pose.distance > 6000 && !this.selection) {
+      if (!this.reducedMotion && idle > 2500 && this.pose.distance > 6000 && !this.selection) {
         // Slow idle spin, eased in.
-        this.pose.lon = wrapLon(this.pose.lon + dt * 2.2 * smoothstep(4000, 7000, idle));
+        this.pose.lon = wrapLon(this.pose.lon + dt * 2.4 * smoothstep(2500, 5500, idle));
       }
     } else if (this.mode === 'holding' || this.mode === 'stalled') {
       // A soft, slow drift toward the summit while the game builds the mountain.
@@ -632,7 +634,9 @@ export class GlobeView {
     d.cardCoords.textContent = m?.region ? `${m.region} · ${formatLatLon(sel.lat, sel.lon)}` : formatLatLon(sel.lat, sel.lon);
     const s = sel.sample;
     const pending = !s && !problem;
-    d.cardElevation.textContent = s ? formatMetres(s.elevation) : m?.elevation != null ? formatMetres(m.elevation) : pending ? 'Measuring' : '–';
+    // A listed mountain shows its surveyed height; 30 m elevation tiles round summits down.
+    const elevation = m?.elevation ?? s?.elevation ?? null;
+    d.cardElevation.textContent = elevation !== null ? formatMetres(elevation) : pending ? 'Measuring' : '–';
     d.cardVertical.textContent = s ? formatMetres(s.vertical) : pending ? 'Measuring' : '–';
     d.cardElevation.classList.toggle('is-pending', !s && pending && m?.elevation == null);
     d.cardVertical.classList.toggle('is-pending', pending);
@@ -658,7 +662,7 @@ export class GlobeView {
     this.prefetchAround(sel.lat, sel.lon);
     // Imagery and relief for the last frame of the flight, so it lands sharp.
     this.tiles.prefetch(poseToCamera(to).position, (FOV_DEG * Math.PI) / 180, this.height * this.dpr, this.width / this.height);
-    this.announce(`Dropping into ${sel.name}.`);
+    this.announce(`${droppingInto(sel.name)}.`);
     this.startFlight(to, { monotonic: true, msPerUnit: 700, minMs: 1600, maxMs: 6000 }, () => this.spawn(sel));
   }
 
@@ -666,7 +670,7 @@ export class GlobeView {
     this.setMode('holding');
     this.holdStart = performance.now();
     this.spawned = { lat: sel.lat, lon: sel.lon, name: sel.name };
-    this.showStatus(`Dropping into ${sel.name}`, 'Building the mountain from elevation data.', false);
+    this.showStatus(droppingInto(sel.name), 'Building the mountain from elevation data.', false);
     window.dispatchEvent(new CustomEvent<SpawnDetail>('steez:spawn', { detail: this.spawned }));
     window.clearTimeout(this.rideTimer);
     this.rideTimer = window.setTimeout(() => this.stalled(), RIDE_READY_TIMEOUT_MS);
@@ -675,14 +679,14 @@ export class GlobeView {
   private stalled(): void {
     if (this.mode !== 'holding' || !this.spawned) return;
     this.setMode('stalled');
-    this.showStatus(`Still building ${this.spawned.name}`, 'The elevation tiles are taking longer than usual. You can try again, or pick another spot.', true);
+    this.showStatus(`Still building ${inSentence(this.spawned.name)}`, 'The elevation tiles are taking longer than usual. You can try again, or pick another spot.', true);
     this.dom.statusRetry.focus();
   }
 
   private retrySpawn(): void {
     if (!this.spawned) return;
     this.setMode('holding');
-    this.showStatus(`Dropping into ${this.spawned.name}`, 'Trying again.', false);
+    this.showStatus(droppingInto(this.spawned.name), 'Trying again.', false);
     window.dispatchEvent(new CustomEvent<SpawnDetail>('steez:spawn', { detail: this.spawned }));
     window.clearTimeout(this.rideTimer);
     this.rideTimer = window.setTimeout(() => this.stalled(), RIDE_READY_TIMEOUT_MS);
@@ -980,6 +984,15 @@ export class GlobeView {
     Object.assign(this.pose, { lat, lon, distance: distanceKm, heading, pitchOffset: 0 });
     this.lastInteraction = performance.now();
   }
+}
+
+/** A spot name inside a sentence: "Near X" becomes "near X". */
+function inSentence(name: string): string {
+  return name.startsWith('Near ') ? `near ${name.slice(5)}` : name;
+}
+
+function droppingInto(name: string): string {
+  return name.startsWith('Near ') ? `Dropping in ${inSentence(name)}` : `Dropping into ${name}`;
 }
 
 function resultIcon(kind: string): string {

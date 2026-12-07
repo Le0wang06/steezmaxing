@@ -90,7 +90,12 @@ const FRAGMENT = /* glsl */ `
     // Sentinel-2 cloudless reads a little dark and flat next to Blue Marble; lift it gently.
     img = pow(img * 1.18, vec3(0.92));
     float land = smoothstep(-0.004, 0.003, vElev);
-    vec3 albedo = mix(base, img, uImageryWeight * land);
+    // Satellite imagery for land and the shallows (its coastlines are sharp);
+    // the bathymetry map only out where the sea is deep.
+    // A long blend over depth reads as the sea darkening offshore, not as a seam.
+    float shelf = smoothstep(-1.2, -0.02, vElev);
+    vec3 imgSea = mix(img, base, (1.0 - land) * 0.4);
+    vec3 albedo = mix(base, imgSea, uImageryWeight * shelf);
     vec3 east = normalize(vec3(up.z, 0.0, -up.x) + vec3(1e-6, 0.0, 0.0));
     vec3 north = cross(up, east);
     vec3 n = normalize(up - uExag * (vGrad.x * east + vGrad.y * north));

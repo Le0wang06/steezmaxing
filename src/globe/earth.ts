@@ -22,6 +22,8 @@ export interface SharedUniforms {
   readonly uHazeColor: { value: THREE.Color };
   /** 0..1: blue limb haze, for views from orbit only. */
   readonly uLimb: { value: number };
+  /** Sun glint strength on water: a flat-sphere highlight reads as snow when seen up close. */
+  readonly uGlint: { value: number };
 }
 
 export function createSharedUniforms(): SharedUniforms {
@@ -33,6 +35,7 @@ export function createSharedUniforms(): SharedUniforms {
     uHaze: { value: 0 },
     uHazeScale: { value: 200 },
     uLimb: { value: 1 },
+    uGlint: { value: 1 },
     uHazeColor: { value: new THREE.Color(0.7, 0.79, 0.9) },
   };
 }
@@ -44,6 +47,7 @@ uniform sampler2D uNight;
 uniform float uHaze;
 uniform float uHazeScale;
 uniform float uLimb;
+uniform float uGlint;
 uniform vec3 uHazeColor;
 
 // Day-side factor for a surface normal: a soft terminator.
@@ -66,7 +70,7 @@ vec3 shadeSurface(vec3 albedo, vec3 up, vec3 normal, vec3 world, float water, ve
   vec3 view = normalize(cameraPosition - world);
   vec3 h = normalize(uSun + view);
   float glint = pow(max(dot(normal, h), 0.0), 90.0) * 0.55 + pow(max(dot(normal, h), 0.0), 12.0) * 0.05;
-  col += vec3(1.0, 0.93, 0.82) * glint * water * day;
+  col += vec3(1.0, 0.93, 0.82) * glint * water * day * uGlint;
   // City lights on the night side.
   float lights = smoothstep(0.32, 0.9, texture2D(uNight, baseUv).r);
   col += vec3(1.0, 0.72, 0.42) * lights * lights * (1.0 - day) * 0.85;
