@@ -211,7 +211,7 @@ export function forestCover(y: number, slopeDeg: number, clump: number, treeLine
   const nearLine = Math.min(1, Math.max(0, (line - y) / 250));
   const gentle = Math.min(1, Math.max(0, (36 - slopeDeg) / 6));
   // Closed canopy with clearings: below the line most ground is forest, as on Cascade and Alpine slopes.
-  const t = Math.min(1, Math.max(0, (clump - 0.18) / 0.3));
+  const t = Math.min(1, Math.max(0, (clump - 0.1) / 0.25));
   return t * t * (3 - 2 * t) * nearLine * gentle;
 }
 
@@ -259,7 +259,9 @@ export function bakeTile(field: TileField, tx: number, ty: number, p: BakeParams
       const v = j * 2 + m;
       const gx = tx * TILE_SIZE + i * 2;
       const gy = ty * TILE_SIZE + j * 2;
-      const cover = forestCover(block.at(u, v), slopeDeg(block, u, v, sp), clumpNoise(gx, gy, p.seed), p.treeLine);
+      // Two scales of clumping: stands of ~190 m broken up at ~70 m, so clearings are small and many.
+      const clump = 0.6 * clumpNoise(gx, gy, p.seed) + 0.4 * clumpNoise(gx, gy, p.seed + 1, 5);
+      const cover = forestCover(block.at(u, v), slopeDeg(block, u, v, sp), clump, p.treeLine);
       canopy[j * CANOPY_SIZE + i] = Math.round(cover * 255);
     }
   }
@@ -600,7 +602,8 @@ export function bakeFar(field: TileField, spec: FarSpec, p: BakeParams): FarBake
       const slope = (Math.atan(Math.hypot(dhdx, dhdz)) * 180) / Math.PI;
       const gx = (spec.x0 + i * spec.stride) * 8;
       const gy = (spec.y0 + j * spec.stride) * 8;
-      const cover = forestCover(y, slope, clumpNoise(gx, gy, p.seed), p.treeLine);
+      // Backdrop vertices are ~16 pixels apart: clump on a coarser lattice so it does not alias into blotches.
+      const cover = forestCover(y, slope, 0.35 + 0.5 * clumpNoise(gx, gy, p.seed, 48), p.treeLine);
       light[k * 4] = Math.round(ao * 255);
       light[k * 4 + 1] = Math.round(sun * 255);
       light[k * 4 + 2] = Math.round(cover * 255);

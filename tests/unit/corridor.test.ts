@@ -24,16 +24,22 @@ function denseForest(count: number, seed: number): Float32Array {
   return t;
 }
 
-/** Brute-force distance to the polyline, independent of the code under test. */
+/** Distance to the polyline, written independently of the code under test (segment by segment, closed form). */
 function distance(c: Corridor, x: number, z: number): number {
   let best = Infinity;
   for (let k = 0; k + 1 < c.points.length; k++) {
     const a = c.points[k]!;
     const b = c.points[k + 1]!;
-    for (let s = 0; s <= 200; s++) {
-      const t = s / 200;
-      best = Math.min(best, Math.hypot(x - (a.x + (b.x - a.x) * t), z - (a.z + (b.z - a.z) * t)));
-    }
+    const abx = b.x - a.x;
+    const abz = b.z - a.z;
+    const apx = x - a.x;
+    const apz = z - a.z;
+    const ab2 = abx * abx + abz * abz;
+    // Beyond either end the nearest point is that end; otherwise the perpendicular foot.
+    const dot = apx * abx + apz * abz;
+    if (dot <= 0) best = Math.min(best, Math.hypot(apx, apz));
+    else if (dot >= ab2) best = Math.min(best, Math.hypot(x - b.x, z - b.z));
+    else best = Math.min(best, Math.abs(apx * abz - apz * abx) / Math.sqrt(ab2));
   }
   return best;
 }
