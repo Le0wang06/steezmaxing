@@ -36,7 +36,8 @@ The start spot already traces the fall line downhill in 10 m steps
 | Gate spacing | every 210 m |
 | Gate stagger | later gates alternate 12 m left and right of the line |
 | Gate opening | 16 m (8 m each side of the centre) |
-| Trees | a gate whose opening holds a tree slides 3, 6, 9 or 12 m (towards the line first) until it is clear |
+| Trees | the forest is cleared 22 m either side of the line (feathered beyond, see docs/RENDERING.md), on tiles already streamed and on every tile streamed later; a gate whose opening still holds a tree slides 3, 6, 9 or 12 m (towards the line first) until it is clear |
+| Markers | flags, timing strips and the finish stand on the streamed terrain (the same triangles the rider rides) and are lit by the baked sun where they stand |
 | Finish | the end of the line, at least 120 m past the last gate, 52 m wide |
 
 Measured on the presets: Whistler's whole line is the course (4,620 m long,
@@ -184,7 +185,7 @@ The globe view (`src/globe/*`) and the game talk only through events:
 |---|---|---|
 | `steez:open-globe` | menu and pause "Explore the globe" | `{ lat, lon }` of the loaded mountain, or `{}` |
 | `steez:spawn` | the globe, when a spot is picked | `{ lat, lon, name }`; invalid coordinates are ignored |
-| `steez:ride-ready` | the game, once the terrain is built and the rider can move | `{ lat, lon, name }` |
+| `steez:ride-ready` | the game, once the streamed world around the start is baked, the course is laid and the rider steps from the next frame | `{ lat, lon, name }` |
 
 A spawn starts a ride exactly like the drop-a-pin form, in the current mode and
 discipline.
@@ -227,4 +228,4 @@ Every link below was opened while writing this.
 ## Not built yet
 
 Ghost playback (the inputs are stored), a "save clip" button, leaderboards
-beyond this browser, a cleared piste corridor through trees (terrain code).
+beyond this browser, groomed corduroy inside the cleared course corridor.
