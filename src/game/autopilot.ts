@@ -4,8 +4,13 @@
 // grab, land it, then keep carving.
 // It reads only the rider state and the ground, so the same run replays
 // identically wherever the simulation runs.
+//
+// With a race course (setCourse) it rides the race instead: gate to gate, aiming
+// at the middle of each opening, then through the finish. Free ride keeps the
+// demo above.
 
 import type { Vec3Like } from '../terrain/heightmap.ts';
+import type { Course, CourseLine } from './course.ts';
 import { PHYS, type Ground, type RiderInput, type RiderState } from './physics.ts';
 
 export interface AutopilotPlan {
@@ -71,8 +76,24 @@ export function timeToLand(s: RiderState, ground: Ground): number {
   return 3;
 }
 
+/** Tuning for gate-to-gate riding. */
+export const COURSE_RIDE = {
+  /** Steering gain on the heading error, per radian. */
+  steerGain: 2.6,
+  /** Tuck while the heading error is under this (radians) and the target is further than tuckMinDistM. */
+  tuckErrorRad: 0.1,
+  tuckMinDistM: 45,
+  /** Within this distance of an opening the aim point slides towards the next one, so the exit is already set up. */
+  blendDistM: 28,
+  /** Share of the way to the following target the aim point slides while blending. */
+  blendShare: 0.35,
+} as const;
+
 export class Autopilot {
   readonly plan: AutopilotPlan;
+  private course: Course | null = null;
+  /** Index of the gate being aimed at; gates.length means the finish. */
+  private target = 0;
   private phase: Phase = 'straight';
   private phaseStart = 0;
   private spinAim = 0;
@@ -83,7 +104,19 @@ export class Autopilot {
     this.plan = plan;
   }
 
+  /** Rides this race course gate to gate from now on (null: the free-ride demo). */
+  setCourse(course: Course | null): void {
+    this.course = course;
+    this.target = 0;
+  }
+
+  /** Index of the gate being aimed at, or the gate count once it is heading for the finish (0 without a course). */
+  get targetGate(): number {
+    return this.target;
+  }
+
   reset(): void {
+    this.target = 0;
     this.phase = 'straight';
     this.phaseStart = 0;
     this.spinAim = 0;
@@ -117,7 +150,34 @@ export class Autopilot {
     if (s.charge >= 1 && (roll > 0.12 || local >= this.plan.popBy)) input.jump = false;
   }
 
+  /** One step of racing: aim at the next opening, tuck when lined up, carve when not. */
+  private readCourse(s: RiderState, course: Course): RiderInput {
+    const input: RiderInput = { steer: 0, tuck: false, brake: false, jump: false, grab: false };
+    if (s.mode === 'crashed' || s.mode === 'air') return input;
+    const gates = course.gates;
+    // A line is behind the rider once they are on its downhill side.
+    const behind = (l: CourseLine): boolean => (s.pos.x - l.x) * l.dirX + (s.pos.z - l.z) * l.dirZ >= 0;
+    while (this.target < gates.length && behind(gates[this.target] ?? course.finish)) this.target++;
+    const here = this.target < gates.length ? (gates[this.target] ?? course.finish) : course.finish;
+    const after = this.target + 1 < gates.length ? (gates[this.target + 1] ?? course.finish) : course.finish;
+    let aimX = here.x;
+    let aimZ = here.z;
+    const dist = Math.hypot(here.x - s.pos.x, here.z - s.pos.z);
+    if (this.target < gates.length && dist < COURSE_RIDE.blendDistM) {
+      // Close to the opening: lean the aim towards the next one so the exit is set up.
+      const k = (1 - dist / COURSE_RIDE.blendDistM) * COURSE_RIDE.blendShare;
+      aimX += (after.x - here.x) * k;
+      aimZ += (after.z - here.z) * k;
+    }
+    const want = Math.atan2(aimZ - s.pos.z, aimX - s.pos.x);
+    const err = wrapAngle(want - s.heading);
+    input.steer = Math.max(-1, Math.min(1, err * COURSE_RIDE.steerGain));
+    input.tuck = Math.abs(err) < COURSE_RIDE.tuckErrorRad && dist > COURSE_RIDE.tuckMinDistM;
+    return input;
+  }
+
   read(s: RiderState, ground: Ground): RiderInput {
+    if (this.course) return this.readCourse(s, this.course);
     const t = s.time;
     const p = this.plan;
     const input: RiderInput = { steer: 0, tuck: false, brake: false, jump: false, grab: false };
