@@ -85,7 +85,7 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
   },
   // Heel edge: sit back over the heels, chest folds forward to balance, hands forward.
   heelside: {
-    hip: [0.0, 0.74, -0.12],
+    hip: [0.0, 0.76, -0.1],
     hipRot: [0.42, 0.3, 0],
     chest: [0.32, 0.22, 0],
     head: [-0.15, 0.05],
@@ -102,7 +102,7 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
   },
   // Toe edge: knees and hips driven over the toes, chest stays taller (angulation), leading hand low.
   toeside: {
-    hip: [0.0, 0.76, 0.1],
+    hip: [0.0, 0.8, 0.02],
     hipRot: [0.12, 0.26, 0],
     chest: [-0.06, 0.2, 0],
     head: [0.1, 0.05],
@@ -115,7 +115,7 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     elbow: ELBOW,
     fist: 0.3,
     board: [0, 0, 0],
-    knees: 0.55,
+    knees: 0.45,
   },
   // Speed tuck: deep knees, chest flat, hands tucked in front of the knees.
   tuck: {

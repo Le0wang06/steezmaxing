@@ -23,6 +23,8 @@ interface Shot {
   readonly timeToLand?: number;
   /** Height of the board above the snow (air shots). */
   readonly lift?: number;
+  /** Turn rate of the travel line (rad/s, + to the right), so the rider banks as in a real carve. */
+  readonly turn?: number;
 }
 
 const heightAt = (x: number): number => -Math.tan(SLOPE) * x;
@@ -46,6 +48,7 @@ const SHOTS: Record<PoseKey, Shot> = {
       s.lean = Math.atan(-1.3);
     },
     cam: [1.6, 0.6, -3.2],
+    turn: -1.1,
   },
   toeside: {
     label: 'Toeside carve',
@@ -56,6 +59,7 @@ const SHOTS: Record<PoseKey, Shot> = {
       s.lean = Math.atan(1.3);
     },
     cam: [1.4, 0.7, 3.4],
+    turn: 1.1,
   },
   tuck: {
     label: 'Tuck',
@@ -169,12 +173,32 @@ async function main(): Promise<void> {
 
   const s = createRider(0, 0, 0, 0);
   shot.state(s);
+  if (shot.turn) {
+    // Start the turn earlier so it arrives at the shot's heading on the last frame.
+    const back = -shot.turn * 1.5;
+    const c = Math.cos(back);
+    const sn = Math.sin(back);
+    const vx = s.vel.x * c - s.vel.z * sn;
+    s.vel.z = s.vel.x * sn + s.vel.z * c;
+    s.vel.x = vx;
+    s.heading += back;
+  }
   s.normal = { x: normal.x, y: normal.y, z: normal.z };
   const lift = shot.lift ?? 0;
   s.pos.y = heightAt(0) + lift;
   const ground = { heightAt: (x: number) => heightAt(x) };
   // Let springs and blends settle: 1.5 s at 60 fps, the last frames with spray running.
   for (let i = 0; i < 90; i++) {
+    if (shot.turn) {
+      // Turn the travel line and the board together, keeping the rider in place.
+      const d = shot.turn / 60;
+      const c = Math.cos(d);
+      const sn = Math.sin(d);
+      const vx = s.vel.x * c - s.vel.z * sn;
+      s.vel.z = s.vel.x * sn + s.vel.z * c;
+      s.vel.x = vx;
+      s.heading += d;
+    }
     model.update(s, normal, 1 / 60, ground, shot.timeToLand ?? 3);
     spray.update(s, model.animator.boardQ, model.animator.boardPos, 1 / 60);
     // Keep the spray in place: the rider stands still in the studio, so move it back.

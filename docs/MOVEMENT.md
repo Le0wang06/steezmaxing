@@ -81,8 +81,8 @@ One data file, `src/character/poses.ts`. Each pose gives: pelvis position in the
 | Pose | Hip (x, y, z) | Hip rot | Chest | Grab lead / rear | Board tweak | Knees |
 | --- | --- | --- | --- | --- | --- | --- |
 | ride | 0, 0.80, 0.03 | 0.22, 0.28, 0 | 0.12, 0.18, 0 | 0 / 0 | 0 | 0.35 |
-| heelside | 0, 0.74, -0.12 | 0.42, 0.30, 0 | 0.32, 0.22, 0 | 0 / 0 | 0 | 0.25 |
-| toeside | 0, 0.76, 0.10 | 0.12, 0.26, 0 | -0.06, 0.20, 0 | 0 / 0 | 0 | 0.55 |
+| heelside | 0, 0.76, -0.10 | 0.42, 0.30, 0 | 0.32, 0.22, 0 | 0 / 0 | 0 | 0.25 |
+| toeside | 0, 0.80, 0.02 | 0.12, 0.26, 0 | -0.06, 0.20, 0 | 0 / 0 | 0 | 0.45 |
 | tuck | 0, 0.62, -0.02 | 0.75, 0.12, 0 | 0.45, 0.10, 0 | 0 / 0 | 0 | 0.40 |
 | brake (heelside hockey stop) | 0, 0.70, -0.16 | 0.40, 0.20, 0 | 0.30, 0.18, 0 | 0 / 0 | 0 | 0.20 |
 | charge (ollie) | 0, 0.60, 0 | 0.55, 0.22, 0 | 0.30, 0.14, 0 | 0 / 0 | 0 | 0.35 |
@@ -115,9 +115,9 @@ On top of the blended pose, every frame (`src/character/animator.ts`):
 
 | Layer | Rule | Constants |
 | --- | --- | --- |
-| Board frame | nose along the heading in the snow's plane, rolled by the edge angle (+ toe edge down) plus the pose's board tweak; on a traverse it holds 70% of the uphill edge. On edge the board rests on its low edge: the centre lifts by `waistHalf x |sin roll|`. In the air the nose follows 35% of the flight path's pitch | `boardRateGround` 18/s, `boardRateAir` 10/s smoothing |
-| Body frame | forward along the board, upright against gravity, rolled by the visible lean | `leanShare` 0.75 of the physical bank, capped at `leanMax` 0.8 rad (46 degrees); `bodyRate` 9/s |
-| Angulation | hips shift towards the turn by `angulation x carveG` | 0.07 m per g |
+| Board frame | nose along the heading in the snow's plane, rolled by the edge angle (+ toe edge down) plus the pose's board tweak; on a traverse it holds 70% of the uphill edge. The board never rolls more than `boardTiltMax` (0.95 rad) against the body's up axis, so a hard edge on a steep traverse tips the board, not the rider onto the snow. On edge the board rests on its low edge: the centre lifts by `waistHalf x |sin roll|`. In the air the nose follows 35% of the flight path's pitch | `boardRateGround` 18/s, `boardRateAir` 10/s smoothing |
+| Body frame | forward along the board, upright against gravity, rolled by the visible bank. The bank comes from the turn actually being made (travel-line curvature x speed, in g), not from the edge's grip, which on a traverse only holds against gravity | `leanShare` 0.75 of `atan(turn g)`, capped at `leanMax` 0.8 rad (46 degrees); `turnRate` 6/s; `bodyRate` 9/s |
+| Angulation | hips shift towards the turn by `angulation x turn g` | 0.03 m per g |
 | Counter-rotation | chest winds against the coming spin while charging; hips follow partly; in the air the chest leads the spin | `windupChest` 0.6 rad, `windupHips` 0.25 rad, `spinLead` 0.05 rad per rad/s (max 0.6) |
 | Knee absorption | spring-damper on hip height; a landing kicks it down by `landImpact x landKick` (max 2.2 m/s); the board's vertical acceleration over rolls pushes it | `kneeStiffness` 140 /s^2, `kneeDamping` 0.75, `landKick` 0.12, `terrainAbsorb` 0.012 s^2; range -0.26 to +0.06 m |
 | Arm secondary motion | a spring per hand, swung by the body's acceleration seen in the body frame | `armStiffness` 55 /s^2, `armDamping` 0.32, `armInertia` 0.02 s^2, max 0.18 m |

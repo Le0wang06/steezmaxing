@@ -42,11 +42,18 @@ export const ANIM = {
   boardRateGround: 18,
   boardRateAir: 10,
   bodyRate: 9,
-  /** Share of the physical bank angle shown, and its cap (rad). */
+  /**
+   * Bank: from the turn the rider is actually making (the travel line's
+   * curvature times speed), not from the edge's grip, which on a traverse only
+   * fights gravity. Share of the physical bank shown, its cap (rad), smoothing (1/s).
+   */
   leanShare: 0.75,
   leanMax: 0.8,
-  /** Extra hip shift into the turn per g of carve (m): angulation. */
-  angulation: 0.07,
+  turnRate: 6,
+  /** Largest roll of the board against the body's up axis (rad): ankles and knees allow no more. */
+  boardTiltMax: 0.95,
+  /** Extra hip shift into the turn per g of turn (m): angulation. */
+  angulation: 0.03,
   /** Knee spring (1/s^2) and damping ratio; landing kick per m/s of impact (m/s). */
   kneeStiffness: 140,
   kneeDamping: 0.75,
@@ -141,6 +148,10 @@ export class RiderAnimator {
   private primed = false;
   private wasAir = false;
   private knee = 0;
+  /** Turning acceleration towards the toe side, in g (smoothed). */
+  private turnG = 0;
+  private lastPsi = 0;
+  private lastVh = 0;
   private kneeVel = 0;
   private lastY = 0;
   private lastVy = 0;
@@ -247,11 +258,12 @@ export class RiderAnimator {
     const pose = blendPoses(this.weights, this.pose);
 
     // 2. Frames.
+    this.updateTurn(s, step);
     this.computeFrames(s, smoothedNormal, step, pose);
 
     // 3. Layers.
     this.updateSprings(s, step);
-    const lean = s.mode === 'ground' ? Math.max(-1, Math.min(1, s.carveG)) : 0;
+    const lean = s.mode === 'ground' ? Math.max(-1, Math.min(1, this.turnG)) : 0;
     pose.hip[2] += ANIM.angulation * lean;
     pose.hip[1] += this.knee;
     pose.chest[1] += ANIM.windupChest * s.windup - Math.max(-0.6, Math.min(0.6, ANIM.spinLead * s.spinRate));
@@ -297,8 +309,21 @@ export class RiderAnimator {
     const bodyUp = this.v2.copy(Y).addScaledVector(bodyFwd, -bodyFwd.y).normalize();
     const bodySide = this.v3.crossVectors(bodyFwd, bodyUp);
     basisQuat(bodyFwd, bodyUp, bodySide, this.bodyTarget);
-    const leanVis = s.mode === 'ground' ? Math.max(-ANIM.leanMax, Math.min(ANIM.leanMax, s.lean * ANIM.leanShare)) : 0;
+    const leanVis = s.mode === 'ground' ? Math.max(-ANIM.leanMax, Math.min(ANIM.leanMax, Math.atan(this.turnG) * ANIM.leanShare)) : 0;
     this.bodyTarget.multiply(this.q1.setFromAxisAngle(X, leanVis));
+
+    // The board may roll only so far against the body: a steep traverse on a hard
+    // edge tips the board, not the rider onto the snow.
+    if (s.mode !== 'crashed') {
+      const bn = this.v1.set(0, 1, 0).applyQuaternion(this.boardTarget);
+      const bu = this.v2.set(0, 1, 0).applyQuaternion(this.bodyTarget);
+      bn.addScaledVector(this.fwd, -bn.dot(this.fwd)).normalize();
+      bu.addScaledVector(this.fwd, -bu.dot(this.fwd)).normalize();
+      const roll = Math.atan2(this.fwd.dot(this.v3.crossVectors(bu, bn)), bu.dot(bn));
+      if (Math.abs(roll) > ANIM.boardTiltMax) {
+        this.boardTarget.premultiply(this.q1.setFromAxisAngle(this.fwd, -(roll - Math.sign(roll) * ANIM.boardTiltMax)));
+      }
+    }
 
     if (!this.primed) {
       this.boardQ.copy(this.boardTarget);
@@ -314,6 +339,24 @@ export class RiderAnimator {
       const across = this.v1.set(0, 0, 1).applyQuaternion(this.boardQ);
       this.boardPos.copy(n).multiplyScalar(STANCE.waistHalf * Math.abs(across.dot(n)));
     }
+  }
+
+  /** Curvature of the travel line times speed: the acceleration the rider banks against. */
+  private updateTurn(s: RiderState, dt: number): void {
+    const vh = Math.hypot(s.vel.x, s.vel.z);
+    const psi = Math.atan2(s.vel.z, s.vel.x);
+    let target = 0;
+    if (this.primed && s.mode === 'ground' && vh > 1 && this.lastVh > 1) {
+      let dpsi = psi - this.lastPsi;
+      if (dpsi > Math.PI) dpsi -= 2 * Math.PI;
+      if (dpsi < -Math.PI) dpsi += 2 * Math.PI;
+      // Turning right of the travel line is towards the toe edge when riding forwards.
+      target = Math.max(-2.5, Math.min(2.5, ((vh * dpsi) / dt / 9.81) * s.stance));
+    }
+    if (!this.primed) this.turnG = 0;
+    this.turnG += (target - this.turnG) * (1 - Math.exp(-ANIM.turnRate * dt));
+    this.lastPsi = psi;
+    this.lastVh = vh;
   }
 
   private updateSprings(s: RiderState, dt: number): void {
