@@ -99,8 +99,10 @@ export function parseMountainFile(json: unknown): Mountain[] {
   file.rows.forEach((row, i) => {
     if (!isRow(row)) return;
     const [name, country, lat, lon, elevation, vertical, kind, links] = row;
-    // Ski areas get a small boost: this is a game about riding them.
-    const priority = links + (kind === 's' ? 8 : 0);
+    // Ski areas get a small boost (this is a game about riding them); low peaks
+    // famous for other reasons (monuments, scripture) give way to real mountains.
+    const heightWeight = kind === 's' || elevation === null ? 1 : Math.max(0.45, Math.min(1.25, elevation / 3000));
+    const priority = links * heightWeight + (kind === 's' ? 8 : 0);
     out.push({ id: `m${i}`, name, country, lat, lon, elevation, vertical, kind: KIND[kind], priority, key: searchKey(name) });
   });
   return out;
