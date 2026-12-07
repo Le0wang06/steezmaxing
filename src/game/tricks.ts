@@ -70,6 +70,7 @@ export class TrickScorer {
         return { text: 'edge of the map', detail: 'press R to ride again', points: 0, tone: 'info' };
       case 'takeoff':
       case 'recovered':
+      case 'polePlant':
         return null;
     }
   }
