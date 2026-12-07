@@ -51,6 +51,14 @@ export interface RunResult {
   readonly gateCount: number;
   readonly bestChain: number;
   readonly tricks: number;
+  /** Fastest speed reached, m/s. */
+  readonly topSpeed: number;
+  /** Seconds spent in the air on jumps that counted. */
+  readonly airTime: number;
+  /** Biggest landed spin, degrees (0 if none). */
+  readonly biggestSpin: number;
+  /** The trick that scored most (after the multiplier), or null. */
+  readonly bestTrick: { readonly name: string; readonly points: number } | null;
 }
 
 /** Combo multiplier for the n-th trick in a chain (n starts at 1). */
@@ -69,6 +77,10 @@ export class RaceRun {
   tricks = 0;
   chain = 0;
   bestChain = 0;
+  topSpeed = 0;
+  airTime = 0;
+  biggestSpin = 0;
+  bestTrick: { name: string; points: number } | null = null;
   /** Seconds left before the chain ends; 0 when there is no chain. */
   comboLeft = 0;
   finished = false;
@@ -92,6 +104,10 @@ export class RaceRun {
     this.tricks = 0;
     this.chain = 0;
     this.bestChain = 0;
+    this.topSpeed = 0;
+    this.airTime = 0;
+    this.biggestSpin = 0;
+    this.bestTrick = null;
     this.comboLeft = 0;
     this.finished = false;
     this.nextGate = 0;
@@ -166,9 +182,19 @@ export class RaceRun {
     return this.events;
   }
 
-  /** Scores a landed trick worth `base` points through the combo. Returns what was awarded. */
-  trick(base: number): TrickAward {
+  /** Notes the rider's speed for the run's stats (m/s). */
+  observeSpeed(speed: number): void {
+    if (!this.finished && speed > this.topSpeed) this.topSpeed = speed;
+  }
+
+  /**
+   * Scores a landed trick worth `base` points through the combo. `name` and
+   * `spinDeg` and `airTime` feed the run's stats. Returns what was awarded.
+   */
+  trick(base: number, name = 'trick', spinDeg = 0, airTime = 0): TrickAward {
     if (this.finished || base <= 0) return { base, multiplier: 1, points: 0, chain: this.chain };
+    this.airTime += Math.max(0, airTime);
+    this.biggestSpin = Math.max(this.biggestSpin, spinDeg);
     this.chain += 1;
     this.tricks += 1;
     this.bestChain = Math.max(this.bestChain, this.chain);
@@ -176,6 +202,7 @@ export class RaceRun {
     const points = Math.round(base * multiplier);
     this.score += points;
     this.comboLeft = RULES.comboWindowS;
+    if (!this.bestTrick || points > this.bestTrick.points) this.bestTrick = { name, points };
     return { base, multiplier, points, chain: this.chain };
   }
 
@@ -204,6 +231,10 @@ export class RaceRun {
       gateCount: this.gates.length,
       bestChain: this.bestChain,
       tricks: this.tricks,
+      topSpeed: this.topSpeed,
+      airTime: this.airTime,
+      biggestSpin: this.biggestSpin,
+      bestTrick: this.bestTrick,
     };
   }
 
