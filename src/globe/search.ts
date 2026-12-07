@@ -61,7 +61,9 @@ export function searchMountains(query: string, list: readonly Mountain[], limit 
   if (!q) return [];
   const hits: SearchHit[] = [];
   for (const m of list) {
-    const s = matchScore(q, m.key);
+    let s = matchScore(q, m.key);
+    // A ski town or range a featured mountain belongs to finds it too, a little behind a name match.
+    if (m.aliases) for (const a of m.aliases) s = Math.max(s, Math.round(matchScore(q, a) * 0.95));
     // Prominence breaks ties within a match tier and never jumps a tier.
     if (s > 0) hits.push({ mountain: m, score: s * 100_000 + Math.min(99_999, m.priority) });
   }

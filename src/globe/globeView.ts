@@ -30,6 +30,8 @@ export interface SpawnDetail {
   readonly lat: number;
   readonly lon: number;
   readonly name: string;
+  /** The curated mountain's id when a featured mountain was picked (the game rides its stored start). */
+  readonly id?: string;
 }
 
 type Mode = 'closed' | 'browsing' | 'flying' | 'dropping' | 'holding' | 'stalled' | 'leaving';
@@ -202,7 +204,7 @@ export class GlobeView {
       const res = await fetch(`${BASE}globe/mountains.json`, { signal: AbortSignal.timeout(15_000) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       this.mountains = mergeMountains(presetMountains(), parseMountainFile(await res.json()));
-      this.markers.setData(this.mountains);
+      this.markers.setData(this.mountains.filter((m) => m.kind !== 'town'));
       if (this.dom.searchInput.value) this.runSearch();
     } catch (err) {
       // The presets still work; say so quietly rather than failing the map.
@@ -559,6 +561,9 @@ export class GlobeView {
     const name = m?.name ?? (near ? `Near ${near.name}` : formatLatLon(lat, lon));
     this.selection = { lat, lon, name, mountain: m, sample: null, ok: false, token };
     this.showCard();
+    // Start fetching the ride's tiles now; the player reads the card while they arrive.
+    const featured = m?.kind === 'preset' ? m.id.replace(/^preset:/, '') : null;
+    window.dispatchEvent(new CustomEvent('steez:prefetch', { detail: featured ? { lat, lon, id: featured } : { lat, lon } }));
     this.announce(m ? `${m.name} selected. Measuring the terrain.` : 'Pin dropped. Measuring the terrain.');
     if (fly) {
       const close = Math.min(this.pose.distance, 160);
@@ -669,7 +674,8 @@ export class GlobeView {
   private spawn(sel: Selection): void {
     this.setMode('holding');
     this.holdStart = performance.now();
-    this.spawned = { lat: sel.lat, lon: sel.lon, name: sel.name };
+    const id = sel.mountain?.kind === 'preset' ? sel.mountain.id.replace(/^preset:/, '') : null;
+    this.spawned = id ? { lat: sel.lat, lon: sel.lon, name: sel.name, id } : { lat: sel.lat, lon: sel.lon, name: sel.name };
     this.showStatus(droppingInto(sel.name), 'Building the mountain from elevation data.', false);
     window.dispatchEvent(new CustomEvent<SpawnDetail>('steez:spawn', { detail: this.spawned }));
     window.clearTimeout(this.rideTimer);
@@ -1000,6 +1006,7 @@ function resultIcon(kind: string): string {
     case 'preset':
       return '<svg viewBox="0 0 22 22"><circle cx="11" cy="11" r="6.5" fill="rgba(255,138,87,.25)" stroke="#ff8a57" stroke-width="2"/><circle cx="11" cy="11" r="2.2" fill="#fff4ee"/></svg>';
     case 'ski':
+    case 'town':
       return '<svg viewBox="0 0 22 22"><path d="M11 5.5 16.5 11 11 16.5 5.5 11Z" fill="#ffc3a6"/></svg>';
     case 'place':
       return '<svg viewBox="0 0 22 22"><path d="M11 3.5c-3 0-5.5 2.4-5.5 5.4 0 3.8 4.6 8.9 5.1 9.5a.5.5 0 0 0 .8 0c.5-.6 5.1-5.7 5.1-9.5 0-3-2.5-5.4-5.5-5.4Z" fill="none" stroke="#e6edf6" stroke-width="1.6"/><circle cx="11" cy="9" r="2" fill="#e6edf6"/></svg>';

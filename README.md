@@ -1,6 +1,6 @@
 # steezmaxing
 
-Snowboard real mountains in your browser. Pick a peak, or drop a pin anywhere on Earth, and ride it within seconds. Nothing to install.
+Snowboard and ski real mountains in your browser. Pick one of about fifty famous peaks and ski areas from every continent with snow, or drop a pin anywhere on Earth, and ride it within seconds. Nothing to install.
 
 The terrain is built live from real elevation data, so every mountain is the shape it is in real life.
 
@@ -13,7 +13,7 @@ npm install
 npm run dev        # http://localhost:5180
 ```
 
-Optional URL parameters: `?peak=mount-hood` (or `whistler`, `breithorn`, `mont-blanc`, `mount-fuji`) starts a preset straight away, `?lat=46.5582&lon=8.5612` starts any spot, `?mode=free` rides without gates or a clock, `?discipline=ski` rides on skis, `?autopilot=1` lets the built-in autopilot ride, `?quality=low|medium|high|auto` fixes the graphics level (the default, `auto`, starts high, or low on a software renderer, and steps down if frames run long), and `?globe=1` opens the world map on load (the same as the menu's "Explore the globe"). `STEEZ_PORT=5182 npm run test:e2e` runs the browser tests against another port.
+Optional URL parameters: `?peak=mount-hood` (the id of any curated mountain, such as `whistler`, `matterhorn` or `aoraki`; the full list is in [docs/MOUNTAINS.md](docs/MOUNTAINS.md)) starts that mountain straight away, `?lat=46.5582&lon=8.5612` starts any spot, `?mode=free` rides without gates or a clock, `?discipline=ski` rides on skis, `?autopilot=1` lets the built-in autopilot ride, `?quality=low|medium|high|auto` fixes the graphics level (the default, `auto`, starts high, or low on a software renderer, and steps down if frames run long), and `?globe=1` opens the world map on load (the same as the menu's "Explore the globe"). `STEEZ_PORT=5182 npm run test:e2e` runs the browser tests against another port.
 
 ## How a run works
 
@@ -31,6 +31,7 @@ Race mode (the default) lays gates down the fall line to a finish about 2,000 m 
 | R | Y | back to the top |
 | Esc or P | Start | pause |
 | Enter |  | ride again from the results |
+| 1 to 5 (on the menu) |  | ride Whistler, the Breithorn, Mont Blanc, Mount Hood or Mount Fuji; the picker's search box takes the rest |
 
 On a phone held sideways, touch controls appear: a steering pad on the left, Ollie, Tuck, Brake and Grab on the right.
 
@@ -49,7 +50,8 @@ Land with the board lined up with where you are going (either way round) or you 
 npm run typecheck
 npm test                 # unit tests (Vitest)
 npm run build
-npm run check:peaks      # fetches each preset's tiles, compares the decoded summit to the known height
+npm run check:peaks      # fetches each original preset's tiles, compares the decoded summit to the known height
+npm run check:mountains  # every curated mountain: summit, start, race course, and the autopilot riding it to the finish
 npm run test:e2e         # Playwright smoke test against the dev server (needs Playwright's Chromium)
 ```
 
@@ -82,5 +84,5 @@ World map (see [docs/GLOBE.md](docs/GLOBE.md)):
 
 - Globe imagery: NASA Blue Marble and VIIRS Black Marble. We acknowledge the use of imagery provided by services from NASA's Global Imagery Browse Services ([GIBS](https://nasa-gibs.github.io/gibs-api-docs/)), part of NASA's Earth Science Data and Information System (ESDIS).
 - Close-up imagery: [Sentinel-2 cloudless 2016](https://cloudless.eox.at) by EOX IT Services GmbH, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Contains modified Copernicus Sentinel data 2016. EOX licenses its 2017 and later cloudless imagery for non-commercial use only; the 2016 layer used here is CC BY 4.0 per EOX's WMTS capabilities file. Check this again before any paid release.
-- Mountain and ski area list: [Wikidata](https://www.wikidata.org), CC0.
+- Mountain, ski area and ski town list, and the heights and coordinates of the curated mountains: [Wikidata](https://www.wikidata.org), CC0.
 - Place search: [Nominatim](https://nominatim.openstreetmap.org), data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, ODbL.

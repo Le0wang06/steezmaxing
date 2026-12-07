@@ -1,9 +1,10 @@
 // The mountain list the globe shows and searches: the game's presets plus a
 // static file built offline from Wikidata (scripts/build-mountains.ts).
 
-import { PEAKS } from '../config/peaks.ts';
+import { MOUNTAINS } from '../config/mountains.ts';
+import { searchKey } from '../util/text.ts';
 
-export type MountainKind = 'preset' | 'ski' | 'peak' | 'volcano';
+export type MountainKind = 'preset' | 'ski' | 'peak' | 'volcano' | 'town';
 
 export interface Mountain {
   readonly id: string;
@@ -23,10 +24,12 @@ export interface Mountain {
   readonly key: string;
   /** Free text under the name for presets. */
   readonly region?: string;
+  /** Extra search keys (the ski town a featured mountain belongs to). */
+  readonly aliases?: readonly string[];
 }
 
 /** One row of public/globe/mountains.json. */
-export type MountainRow = [name: string, country: string, lat: number, lon: number, elevation: number | null, vertical: number | null, kind: 's' | 'p' | 'v', sitelinks: number];
+export type MountainRow = [name: string, country: string, lat: number, lon: number, elevation: number | null, vertical: number | null, kind: 's' | 'p' | 'v' | 't', sitelinks: number];
 
 export interface MountainFile {
   readonly version: 1;
@@ -37,36 +40,24 @@ export interface MountainFile {
   readonly rows: readonly MountainRow[];
 }
 
-export function searchKey(text: string): string {
-  return text
-    .normalize('NFD')
-    .replace(/\p{Diacritic}/gu, '')
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim();
-}
+export { searchKey };
 
-const PRESET_COUNTRY: Record<string, string> = {
-  whistler: 'CA',
-  breithorn: 'CH',
-  'mont-blanc': 'FR',
-  'mount-hood': 'US',
-  'mount-fuji': 'JP',
-};
-
+/** The curated mountains, shown as featured markers above everything else. */
 export function presetMountains(): Mountain[] {
-  return PEAKS.map((p) => ({
-    id: `preset:${p.id}`,
-    name: p.name,
-    country: PRESET_COUNTRY[p.id] ?? '',
-    lat: p.lat,
-    lon: p.lon,
-    elevation: p.summitM,
+  return MOUNTAINS.map((m) => ({
+    id: `preset:${m.id}`,
+    name: m.name,
+    country: m.country,
+    lat: m.summit.lat,
+    lon: m.summit.lon,
+    elevation: m.summit.elevM,
     vertical: null,
     kind: 'preset' as const,
-    priority: 10_000,
-    key: searchKey(p.name),
-    region: p.region,
+    priority: 10_000 + m.summit.elevM / 1000,
+    // The ski town and range names count too, so "zermatt" finds the Matterhorn and Breithorn.
+    key: searchKey(m.name),
+    region: m.region,
+    aliases: m.aliases.map(searchKey),
   }));
 }
 
@@ -83,12 +74,12 @@ function isRow(r: unknown): r is MountainRow {
     Math.abs(lon) <= 180 &&
     (elev === null || typeof elev === 'number') &&
     (vert === null || typeof vert === 'number') &&
-    (kind === 's' || kind === 'p' || kind === 'v') &&
+    (kind === 's' || kind === 'p' || kind === 'v' || kind === 't') &&
     typeof links === 'number'
   );
 }
 
-const KIND: Record<MountainRow[6], MountainKind> = { s: 'ski', p: 'peak', v: 'volcano' };
+const KIND: Record<MountainRow[6], MountainKind> = { s: 'ski', p: 'peak', v: 'volcano', t: 'town' };
 
 /** Validates the JSON shape and turns rows into mountains. Rows that fail validation are dropped. */
 export function parseMountainFile(json: unknown): Mountain[] {
@@ -101,8 +92,8 @@ export function parseMountainFile(json: unknown): Mountain[] {
     const [name, country, lat, lon, elevation, vertical, kind, links] = row;
     // Ski areas get a small boost (this is a game about riding them); low peaks
     // famous for other reasons (monuments, scripture) give way to real mountains.
-    const heightWeight = kind === 's' || elevation === null ? 1 : Math.max(0.45, Math.min(1.25, elevation / 3000));
-    const priority = links * heightWeight + (kind === 's' ? 8 : 0);
+    const heightWeight = kind === 's' || kind === 't' || elevation === null ? 1 : Math.max(0.45, Math.min(1.25, elevation / 3000));
+    const priority = links * heightWeight + (kind === 's' ? 8 : kind === 't' ? 4 : 0);
     out.push({ id: `m${i}`, name, country, lat, lon, elevation, vertical, kind: KIND[kind], priority, key: searchKey(name) });
   });
   return out;
@@ -151,6 +142,8 @@ export function kindLabel(kind: MountainKind): string {
       return 'Peak';
     case 'volcano':
       return 'Volcano';
+    case 'town':
+      return 'Ski town';
   }
 }
 
