@@ -25,6 +25,10 @@ export function createSky(radius: number, segments: number): Mesh {
         vec3 col = texture2D(uSky, stzSkyUv(dir)).rgb * uSkyScale;
         // Below the horizon (only seen past the edge of the world): the horizon haze, darkening a little.
         if (dir.y < 0.0) col = texture2D(uSky, stzSkyUv(normalize(vec3(dir.x, 0.0, dir.z)))).rgb * uSkyScale * (1.0 + dir.y * 0.6);
+        // AgX greys a mid-bright blue; the high sky of a clear mountain day reads deeper than
+        // that, so its saturation is lifted (luminance kept), most at the zenith, none at the horizon.
+        float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+        col = max(mix(vec3(lum), col, 1.0 + 0.35 * smoothstep(0.02, 0.5, dir.y)), 0.0);
         // Sun disc (0.27 degree radius) with limb darkening, bright enough to bloom.
         float c = dot(dir, uSunDir);
         float disc = smoothstep(0.99998, 0.999992, c);

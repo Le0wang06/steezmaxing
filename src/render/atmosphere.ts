@@ -14,7 +14,8 @@ export type Dir = readonly [number, number, number];
 export const PLANET_RADIUS = 6_371e3;
 export const ATMOSPHERE_RADIUS = 6_471e3;
 const RAYLEIGH: RGB = [5.5e-6, 13.0e-6, 22.4e-6];
-const MIE = 9e-6;
+/** Haze: clear alpine air on a fine winter day (sea-level haze runs 2 to 3 times this). */
+const MIE = 4.5e-6;
 const RAYLEIGH_H = 8e3;
 const MIE_H = 1.2e3;
 const MIE_G = 0.758;

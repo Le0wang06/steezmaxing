@@ -407,7 +407,7 @@ normal = normalize((viewMatrix * vec4(stzN, 0.0)).xyz);
     float fa = fwidth(a);
     float cord = stzGroom * (1.0 - smoothstep(0.012, 0.03, fa));
     float pass = stz_hash(vec2(floor(a / 4.2), 7.0));
-    g += across * cos(a * 104.72) * (0.08 + 0.06 * pass) * cord;
+    g += across * cos(a * 104.72) * (0.065 + 0.05 * pass) * cord;
   }
 #endif
   normal = normalize(normal - mat3(viewMatrix) * vec3(g.x, 0.0, g.y));
