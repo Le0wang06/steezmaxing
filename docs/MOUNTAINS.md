@@ -38,8 +38,22 @@ It prints one table and exits 1 if any mountain fails.
 
 ## The autopilot on a course
 
-With a course set (`Autopilot.setCourse`) the autopilot rides gate to gate: it aims at the middle of the next opening, slides the aim towards the following opening when it is within 28 m, carves proportionally to the heading error, tucks when lined up and more than 45 m from the opening, and aims at the finish after the last gate. A gate counts as behind once the rider is on its downhill side, so a missed gate does not hold it up. Without a course (free ride) it runs the old demo of carves, an indy ollie and a 360. `Game.restart` resets its target gate. Wipeouts recover on their own (the physics stands the rider up facing the fall line).
+With a course set (`Autopilot.setCourse`) the autopilot races instead of running its demo. It builds a ride path (`ridePath`): the course's centre line shifted sideways by the offset each opening asks for, so it passes through every opening and stays inside the cleared forest corridor (straight chords between openings cut across forest on a bend, and ended in trunks). Then it pure-pursues that path: it aims a look-ahead (10 m plus 0.45 s of travel) past the nearest path point, steers in proportion to the heading error, tucks when lined up and more than 45 m from the opening, and brakes above 18 m/s when the aim is more than 0.45 rad off the heading within 90 m of an opening. A gate counts as behind once the rider is on its downhill side, so a missed gate does not hold it up. Without a course (free ride) it runs the old demo of carves, an indy ollie and a 360. `Game.restart` resets its target and path position, and `main.ts` hands it the laid course. Wipeouts recover on their own (the physics stands the rider up facing the fall line).
+
+Before this change the autopilot ignored the gates and ended "Off course"; on the 55 curated mountains it now finishes every course on both disciplines, passing every gate on all but two (Grand Teton and Mount Hood miss one each).
 
 ## Prefetch
 
 Hovering a card in the picker (or a tap, or keyboard focus), or selecting a mountain on the globe, starts fetching that mountain's tiles in the terrain worker (`src/terrain/prefetch.ts`), six at a time. The worker keeps what it fetches, so choosing the mountain finds its tiles already decoded. Only the last three prefetched spots stay warm; older ones are evicted unless a ride claimed their tiles. Hovering another card drops the waiting tiles of the last. Nothing is prefetched when the browser asks to save data.
+
+## Left out, and why
+
+| Mountain | Why it is not in the list |
+|---|---|
+| Vinson Massif (Antarctica) | The terrain tiles hold no usable relief there: the decoded window around the 4,892 m summit spans 340 m and tops out at 2,987 m. |
+| K2, Nanga Parbat | No start near the summit gives a line with under 40 m of cliff (steeper than 48 degrees), 600 m or more of vertical and every gate on ground gentler than 46 degrees. |
+| Mount Kazbek | Its stable start in the recentred window leaves only 254 m of vertical. |
+| Mount Kosciuszko | Only about 265 m of vertical in the whole 8.5 km window. |
+| Hakuba Shirouma | No start whose line survives a few metres of nudging. |
+| Snowbird Hidden Peak, Valle Nevado Cerro Plomo | Wikidata has no entity of that name with both coordinates and a height. |
+| Cerro Catedral (Bariloche) | The Wikidata coordinate is the base area; 524 m of vertical. Cerro Tronador (Bariloche) took its place. |

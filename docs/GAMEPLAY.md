@@ -6,7 +6,7 @@ The numbers live in code; this page names the file for each so it can be checked
 ## The loop
 
 1. **Menu.** Pick Snowboard or Ski, pick Race or Free ride, then one click (or a
-   number key 1 to 5) on a mountain. "Explore the globe" hands off to the globe
+   number key 1 to 5) on a mountain from the picker (about fifty curated mountains by region, with a search box; see [MOUNTAINS.md](MOUNTAINS.md)). "Explore the globe" hands off to the globe
    view; "Drop a pin" rides any latitude and longitude.
 2. **Load.** Elevation tiles stream in and the terrain builds (usually a few
    seconds). The course is laid down the fall line from the start spot.

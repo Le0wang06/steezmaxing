@@ -9,7 +9,8 @@ The globe and the game share only these window events:
 | Event | Direction | Detail | Meaning |
 |---|---|---|---|
 | `steez:open-globe` | game → globe | `{ lat?, lon? }` | Show the globe. With a spot given, start low over it and pull back to orbit. |
-| `steez:spawn` | globe → game | `{ lat, lon, name }` | The player committed to a spot. Build it. |
+| `steez:spawn` | globe → game | `{ lat, lon, name, id? }` | The player committed to a spot. Build it. `id` is a curated mountain's id when a featured marker was picked; the game then rides that mountain's stored start (see [MOUNTAINS.md](MOUNTAINS.md)). |
+| `steez:prefetch` | globe → game | `{ lat, lon, id? }` | A spot was selected. Start fetching its tiles while the card is read. |
 | `steez:ride-ready` | game → globe | none | The rider can move. The globe crossfades out. |
 | `steez:globe-closed` | globe → game | `{ error? }` | The player pressed Back without riding, or the globe failed to load. |
 
@@ -48,8 +49,8 @@ Not opened during this build: CesiumJS, deck.gl, Google Earth web and NASA Eyes.
 - **Heights (`heights.ts`):** an LRU of decoded terrarium tiles with 6 parallel requests, a 15 s timeout and a 20 s retry back-off. The same cache serves meshes, picking, the camera's ground clamp and the drop check.
 - **Picking:** the ray is marched against the cached terrain (with exaggeration), then refined by bisection. Without heights it falls back to the sea-level sphere.
 - **Drop check (`relief.ts`):** fetch the z11 terrarium tiles within 3 km of the pin. Refuse it when the pin is at or below sea level or more than 60 % of the circle is water ("open water"), when there is less than 150 m of vertical ("too flat"), or when it lies beyond 84° latitude.
-- **Markers (`markers.ts`):** symbols drawn on a 2D canvas: an accent ring for the game's presets, a peach diamond for ski areas, a white triangle for peaks. They are thinned on a screen grid and capped by altitude. Labels are pooled buttons placed greedily by priority and never overlap.
-- **Search (`search.ts`):** local and accent-free. Tiers from best: exact name, name starting with the whole query as a word, whole word anywhere, name prefix, word prefix, all words of a multi-word query, substring, one typo (optimal string alignment). Ties go to prominence, so the presets win.
+- **Markers (`markers.ts`):** symbols drawn on a 2D canvas: an accent ring for the curated mountains (the featured markers, `presetMountains()` in `data.ts`, always drawn above everything else), a peach diamond for ski areas, a white triangle for peaks. They are thinned on a screen grid and capped by altitude. Labels are pooled buttons placed greedily by priority and never overlap.
+- **Search (`search.ts`):** local and accent-free. Tiers from best: exact name, name starting with the whole query as a word, whole word anywhere, name prefix, word prefix, all words of a multi-word query, substring, one typo (optimal string alignment). Ties go to prominence, so the curated mountains win. A featured mountain also matches the ski town and range words stored with it ("zermatt" finds the Matterhorn, the Breithorn and Monte Rosa), a little behind a name match. Ski towns from Wikidata (kind `t`) are searchable only; they have no marker.
 
 ## Data and licences
 
