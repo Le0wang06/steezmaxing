@@ -1,0 +1,162 @@
+# Movement
+
+How the rider moves: the physics that decides where the board goes (`src/game/physics.ts`), and the procedural animation that makes a body ride it (`src/character/`). The physics never reads the animation; the animation only reads the physics state. Every tuning constant is listed here with its value; the code is the source of truth if they ever differ.
+
+Conventions: x east, z south, y up. Heading is measured from +x towards +z. Regular stance: left foot towards the nose, the rider faces the toe edge, which is the nose's right (`f x n`). Edge angle and lean are positive towards the toe edge. Steer +1 is right as seen from the chase camera.
+
+## State machine
+
+```
+            pop / leave the snow                  touchdown, board within cleanLandingDeg
+ ground  ------------------------------>  air  ------------------------------------------>  ground
+   ^                                       |                                                  (land event:
+   |                                       | touchdown misaligned, or impact > maxImpact        clean, spin, grab, impact)
+   |   crashDuration (1.8 s) elapsed       v
+   +-----------------------------------  crashed  <---- tree hit (sim), from ground or low air
+```
+
+| Mode | What runs |
+| --- | --- |
+| `ground` | edge angle, sidecut carving, grip limit and skid, hockey stop, friction and drag, ollie charge and wind-up, lean |
+| `air` | ballistic flight, spin (steer, wind-up momentum, decay), grabs, landing check |
+| `crashed` | slide to a stop, then `recovered` back to `ground` |
+
+`RiderInput` stays a plain serialisable struct (`steer`, `tuck`, `brake`, `jump`, optional `grab`), so a run can be replayed from recorded inputs.
+
+## Physics formulas
+
+**Edge angle** is a real state. It moves towards `steer x stance x maxEdge x scale` at `edgeRate` while building and `edgeRelease` while relaxing or switching edges. `scale` is 0.6 in a tuck and 0.25 while charging an ollie (steering then winds up a spin instead). Braking holds `-brakeEdge` (heel edge).
+
+**Carve radius** `R = sidecutRadius x cos(edge)` once `|edge| > edgeEngage`, else the board runs flat and only pivots. The board yaws at `vf / R` (`vf` = speed along the board).
+
+**Grip limit** `aGrip = gripG x g x n_y x (flatGrip + (1 - flatGrip) x smoothstep(0, 0.25, |edge|))`. A carve needs `aReq = vf^2 / R`. Under the limit the turn is clean: the edge removes sideways speed at `edgeGrip` per second and keeps `carveEfficiency` of it as forward speed. Over the limit the travel line bends only at `aGrip / vf`; the board keeps rotating faster by `skidPivot` of the excess until the slip angle reaches `maxSkidSlip`, sideways speed comes off at most `aGrip` per second and only `skidEfficiency` of it is kept, and `skidDrag` slows the rider. So clean carves exist up to about `sqrt(aGrip x R)` (on a 30 degree slope, about 12 m/s at a 30 degree edge and 9 m/s at 55 degrees); faster, a hard turn skids and scrubs speed, as on real snow.
+
+**Skid** (0..1) = `max(smoothstep(0.08, 0.3, slip angle), smoothstep(1, 1.5, aReq / aGrip))`, eased at 14/s. It drives spray, track width and the skid drag.
+
+**Carve load** `carveG` = lateral acceleration / g (+ towards the toe side). **Lean** = `atan(carveG)`, clamped to +-1.1 rad, eased at 8/s: the bank at which gravity balances the edge's push.
+
+**Hockey stop** (S): the board swings `brakeYaw` across the travel line at `brakePivot`, holds the heel edge, decelerates at up to `brakeG`.
+
+**Spins**: holding A / D while charging an ollie builds `windup` towards the steer at `windupRate`. At the pop the spin starts at `windup x spinRate x windupShare`. In the air, steering drives the spin rate towards `steer x spinRate` at `spinResponse`; with no steer it decays at `spinDecay`, so a wound-up spin carries on by momentum.
+
+**Grabs** (E or Shift in the air; with W a method, with S a melon, else an indy): while held, the spin rate is locked (the rider steadies). A grab held at least `minGrabTime` scores `100 + 180 x min(1, (t - 0.2) / 0.8)` points (callout "indy", "melon 360"). Still grabbing at touchdown halves the clean-landing tolerance.
+
+| Constant | Value | Unit |
+| --- | --- | --- |
+| gravity | 9.81 | m/s^2 |
+| maxSpeed | 27.8 (about 100 km/h) | m/s |
+| overspeedDrag | 9 | 1/s per m/s over |
+| snowFriction / brakeFriction | 0.045 / 0.42 | x g |
+| dragUpright / dragTuck | 0.006 / 0.0035 | 1/m |
+| sidecutRadius | 7.6 | m |
+| maxEdge | 1.13 (65 degrees) | rad |
+| edgeEngage | 0.087 (5 degrees) | rad |
+| edgeRate / edgeRelease | 2.6 / 4.5 | rad/s |
+| gripG | 2.4 | g |
+| flatGrip | 0.55 | share |
+| edgeGrip | 30 | 1/s |
+| carveEfficiency / skidEfficiency | 0.95 / 0.55 | share of energy |
+| skidDrag | 0.18 | g at full skid |
+| skidPivot | 0.6 | share |
+| maxSkidSlip | 0.3 (17 degrees) | rad |
+| pivotRate | 2.7, fading out 2 to 8 m/s | rad/s |
+| alignRate | 4 | 1/s |
+| brakeYaw / brakeEdge / brakePivot / brakeG | 1.25 rad / 0.45 rad / 7 1/s / 1.1 g | |
+| ollieBase / ollieCharge / ollieChargeTime | 3.2 m/s / 2.8 m/s / 0.5 s | |
+| spinRate | 9.5 (about 545 degrees/s) | rad/s |
+| spinResponse / spinDecay | 12 / 2.6 | 1/s |
+| windupShare / windupRate | 0.55 / 4 | share, 1/s |
+| minGrabTime | 0.2 | s |
+| cleanLandingDeg | 32 (16 if still grabbing) | degrees |
+| maxImpact | 15 | m/s into the slope |
+| crashDuration | 1.8 | s |
+| minTrickAir | 0.35 | s |
+
+Tests (`tests/unit/physics.test.ts`): the edge ramps at its rate; the carve radius matches `7.6 x cos(edge)` within 2% at 15, 30, 45 and 60 degrees; under the grip limit skid stays near 0 and past it skid starts and speed drops; a wound-up spin keeps going after the steer is released; grabs score and steady the spin.
+
+## Pose library
+
+One data file, `src/character/poses.ts`. Each pose gives: pelvis position in the body frame (m) and rotation (pitch, yaw, roll), spine rotation spread over three vertebrae (35%, 70%, 100%), head pitch and yaw on top of the look-at, hand targets from each shoulder in the chest frame, how much each hand goes to a grab point on the board instead, elbow pole, fist, a board tweak (roll, pitch, yaw) and a knee pole. The lead hand is the left one.
+
+| Pose | Hip (x, y, z) | Hip rot | Chest | Grab lead / rear | Board tweak | Knees |
+| --- | --- | --- | --- | --- | --- | --- |
+| ride | 0, 0.80, 0.03 | 0.22, 0.28, 0 | 0.12, 0.18, 0 | 0 / 0 | 0 | 0.35 |
+| heelside | 0, 0.74, -0.12 | 0.42, 0.30, 0 | 0.32, 0.22, 0 | 0 / 0 | 0 | 0.25 |
+| toeside | 0, 0.76, 0.10 | 0.12, 0.26, 0 | -0.06, 0.20, 0 | 0 / 0 | 0 | 0.55 |
+| tuck | 0, 0.62, -0.02 | 0.75, 0.12, 0 | 0.45, 0.10, 0 | 0 / 0 | 0 | 0.40 |
+| brake (heelside hockey stop) | 0, 0.70, -0.16 | 0.40, 0.20, 0 | 0.30, 0.18, 0 | 0 / 0 | 0 | 0.20 |
+| charge (ollie) | 0, 0.60, 0 | 0.55, 0.22, 0 | 0.30, 0.14, 0 | 0 / 0 | 0 | 0.35 |
+| pop | 0, 0.96, 0.03 | 0.06, 0.26, 0 | -0.08, 0.15, 0 | 0 / 0 | 0 | 0.30 |
+| air | 0, 0.70, 0.02 | 0.35, 0.24, 0 | 0.15, 0.12, 0 | 0 / 0 | 0 | 0.35 |
+| indy | 0, 0.40, 0.06 | 0.75, 0.20, 0 | 0.55, 0.05, -0.05 | 0 / 1 (toe edge between the feet) | -0.12, 0, 0 | 0.50 |
+| melon | 0, 0.42, -0.02 | 0.70, 0.36, 0 | 0.45, 0.20, 0.08 | 1 (heel edge behind the lead leg) / 0 | 0.15, 0, 0 | 0.30 |
+| method | 0, 0.50, 0.12 | -0.05, 0.40, 0 | -0.30, 0.30, 0.10 | 1 (heel edge) / 0 | 1.0, 0.12, 0 | 0.35 |
+| landing | 0, 0.60, 0.02 | 0.50, 0.22, 0 | 0.25, 0.15, 0 | 0 / 0 | 0 | 0.35 |
+| wipeout | 0, 0.22, -0.52 | -0.55, 0.15, 0.10 | -0.45, 0.10, 0.10 | 0 / 0 | -0.9, 0, 0.1 | 0.80 |
+| getup | 0, 0.55, -0.12 | 0.85, 0.30, 0 | 0.45, 0.25, 0 | 0 / 0 | 0 | 0.40 |
+
+Hand targets and elbow poles are in the file.
+
+## Blend rules
+
+`src/character/poseWeights.ts` reads the state as a stack of layers, from the one that must win down to the default. Each layer takes its share of whatever weight the layers above left; `ride` gets the rest. So the target weights always sum to exactly 1 and none is negative.
+
+| Mode | Layers, top first |
+| --- | --- |
+| crashed | getup = `smoothstep(crashDuration - 1.0, crashDuration - 0.12, crashTime)`, then wipeout takes the rest |
+| air | landing = `1 - smoothstep(0.08, 0.32, timeToLand)`; pop = `1 - smoothstep(0.05, 0.3, airTime)`; the held grab = `smoothstep(0, 0.14, grabTime)`; air takes the rest |
+| ground | landing = `min(1, impact / 5) x exp(-sinceLand / 0.3)`; charge = `smoothstep(0, 0.6, charge)`; brake; tuck x (1 - half the edge share); toeside / heelside = `smoothstep(0.04, 0.5, +-edge / maxEdge)`; ride takes the rest |
+
+The animator eases every weight towards its target at `blendRate` (11/s). Easing two sets that each sum to 1 by the same factor keeps the sum at 1 (tested over a whole run, a wipeout and the get-up). Poses blend linearly; grab points are averaged by grab weight, so a half-blended indy reaches for the indy's own point, not halfway to nothing.
+
+## Animation layers
+
+On top of the blended pose, every frame (`src/character/animator.ts`):
+
+| Layer | Rule | Constants |
+| --- | --- | --- |
+| Board frame | nose along the heading in the snow's plane, rolled by the edge angle (+ toe edge down) plus the pose's board tweak; on a traverse it holds 70% of the uphill edge. On edge the board rests on its low edge: the centre lifts by `waistHalf x |sin roll|`. In the air the nose follows 35% of the flight path's pitch | `boardRateGround` 18/s, `boardRateAir` 10/s smoothing |
+| Body frame | forward along the board, upright against gravity, rolled by the visible lean | `leanShare` 0.75 of the physical bank, capped at `leanMax` 0.8 rad (46 degrees); `bodyRate` 9/s |
+| Angulation | hips shift towards the turn by `angulation x carveG` | 0.07 m per g |
+| Counter-rotation | chest winds against the coming spin while charging; hips follow partly; in the air the chest leads the spin | `windupChest` 0.6 rad, `windupHips` 0.25 rad, `spinLead` 0.05 rad per rad/s (max 0.6) |
+| Knee absorption | spring-damper on hip height; a landing kicks it down by `landImpact x landKick` (max 2.2 m/s); the board's vertical acceleration over rolls pushes it | `kneeStiffness` 140 /s^2, `kneeDamping` 0.75, `landKick` 0.12, `terrainAbsorb` 0.012 s^2; range -0.26 to +0.06 m |
+| Arm secondary motion | a spring per hand, swung by the body's acceleration seen in the body frame | `armStiffness` 55 /s^2, `armDamping` 0.32, `armInertia` 0.02 s^2, max 0.18 m |
+| Head | looks along the travel line (in a spin this spots the landing), up to `lookMax` from the chest; the neck takes `neckShare`; pitch compensates the chest and hip pitch | `lookMax` 1.35 rad, `neckShare` 0.4 |
+| Ground clamps | the pelvis stays `pelvisClearance` and the hands `handClearance` above the snow (a wipeout sits on the snow instead of sinking) | 0.12 m, 0.035 m |
+| Fingers | curl by the pose's fist value, three joints per finger plus the thumb | 0.95 / 1.2 / 0.85 rad per joint at a full fist |
+
+Then the skeleton: pelvis and spine from the pose; both legs by two-bone IK so each boot sole lands on its binding (pole: over the toes, towards the toe edge by the pose's knee value; if a leg cannot reach, the hips come down until both can); the foot turned to the binding's angle and the board's normal; arms by two-bone IK from the shoulder to their targets, pulled to the grab point by the grab weight. IK places the joint on the pole side of the root-target line, so knees and elbows never bend backwards.
+
+Stance: bindings at +-0.26 m, +15 / -6 degrees, boot sole 25 mm above the base.
+
+Tests (`tests/unit/rider.test.ts`, on the real glb loaded in Node): over a 24 s autopilot run with carves both ways, an indy, a 360 with a melon, landings, a forced wipeout and the get-up, both boot soles stay within 1 cm of the bindings every frame and both knees stay on the toe side of the hip-ankle line; weights stay normalised; the outfit builds valid skinned shells.
+
+## Effects
+
+| Effect | Rule | Constants (`src/render/riderEffects.ts`, `trailRibbon.ts`, `src/game/trailStamps.ts`) |
+| --- | --- | --- |
+| Edge spray | thrown off the edge in contact, outwards and up, carried along with the rider; rate `carveRate x (carveG / fullCarveG)^2 + skidRate x skid`, scaled down below 8 m/s | pool 520 particles (one draw), `carveRate` 120/s, `skidRate` 240/s, `fullCarveG` 1.6, life 0.7 s, size 0.13 m, launch 0.35 x speed, drag 2.6/s, gravity 6 m/s^2 |
+| Landing puff | a ring of powder on touchdown with impact > 2 m/s | 10 particles per m/s (max 110), size 0.3 m |
+| Track stamps | every grounded physics step, one stamp along the board: width 0.28 m flat narrowing to 0.06 m by a 0.9 rad edge, plus 1.2 m x skid; offset to the edge in the snow; depth 0.035 m per g of load (max 0.08 m), halved by a full skid. Ski: two stamps 0.08 m wide, 0.22 m apart. None in the air | `TRACKS` |
+| Track ribbon (fallback) | implements the same `SnowTrails` interface as the terrain's pressed-in grooves; multiplies the lit snow by a soft blue groove, fades over 40 s | 4 lines x 420 points, a point every 0.35 m |
+
+The game wires the ribbon as its `SnowTrails` until the terrain provides real grooves; `Game.setTrails()` swaps it.
+
+## Camera and impact feel
+
+| | Rule | Constants (`src/game/camera.ts`, `src/game/game.ts`) |
+| --- | --- | --- |
+| Field of view | widens with speed | 60 degrees + 12 at 100 km/h, eased at 2/s |
+| Roll | with the rider's lean on the ground | 0.08 x lean, max 0.07 rad, eased at 3/s |
+| Shake | trauma (0..1) added on landings (0.07 per m/s of impact) and crashes (0.75); offset and roll are noise x trauma^2; trauma decays | decay 4/s, 0.22 m and 0.035 rad at full trauma, 19 Hz |
+| Hit-stop | the action holds on landings harder than 7 m/s and on crashes; the camera keeps shaking | 70 ms, 110 ms |
+
+## Ski plan
+
+Not built yet. The seams are in place: `type Discipline = 'snowboard' | 'ski'` (`src/game/discipline.ts`), the `steez:discipline` window event and `?discipline=ski` are read, ski track stamps exist and are tested, and `playable()` maps ski to snowboard until `BUILT.ski` is true. What a follow-up needs to do:
+
+1. **Physics.** Move the board-specific constants of `PHYS` into a per-discipline table (`PHYS_BY_DISCIPLINE[d]`) and pass the discipline into `stepRider`. Ski values: `sidecutRadius` 15 m, `maxEdge` about 1.0 rad, stance always forward (no switch), no heel/toe asymmetry (edge sign = steer sign), brake = snowplough (both skis edged inward: friction up, edge grip low, no yaw swing), tuck drag about 0.003. Spins and grabs stay; landing requires the skis along the travel line (forward only, or switch scoring as a bonus).
+2. **Character.** Same base body and outfit; swap boots for ski boots (taller, stiffer shell: a `SKI_BOOTS` garment spec with a 0.33 m top and a flat toe/heel welt) and drop the board for two skis (1.7 m, 7 cm waist, 15 m sidecut, tip rise; build in `src/render/skis.ts` like `board.ts`) and two poles (1.25 m tubes with baskets and grips, held by the hand bones).
+3. **Animation.** A ski pose library beside the board one (same `Pose` shape plus per-foot offsets): parallel stance facing downhill, feet hip-width; carving puts both skis on edge with the inside leg folded more than the outside one (two leg IK targets on two ski frames); a pole plant as each turn starts (the inside hand reaches forward and down to a stamp point, then swings back); tuck with the poles under the arms; snowplough with knees in and tails out; air with skis together (a mute grab or a tail cross as a bonus).
+4. **Effects.** Two spray sources (one per ski edge), two track stamps plus `polePlantStamp` dots (already written), smaller landing puff.
+5. **Switch.** Build the model for the discipline in `Game` and rebuild it on `steez:discipline` at the next restart (the listener is already there).
