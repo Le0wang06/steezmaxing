@@ -1,0 +1,32 @@
+{
+  "name": "steezmaxing",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Snowboard real mountains in your browser, built live from real elevation data.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5180 --strictPort",
+    "build": "tsc -p tsconfig.json && vite build",
+    "preview": "vite preview --port 5181 --strictPort",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "check:peaks": "node scripts/check-peaks.ts"
+  },
+  "engines": {
+    "node": ">=23.6.0"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.61.0",
+    "@types/node": "24.10.1",
+    "@types/pngjs": "6.0.5",
+    "@types/three": "0.187.0",
+    "pngjs": "7.0.0",
+    "typescript": "7.0.2",
+    "vite": "8.3.8",
+    "vitest": "5.1.1"
+  }
+}
