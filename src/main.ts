@@ -29,6 +29,7 @@ import { Hud } from './ui/hud.ts';
 import { Onboarding } from './ui/onboarding.ts';
 import { fillCardBest, ResultsScreen, SettingsPanel } from './ui/screens.ts';
 import { isTouchDevice, TouchControls } from './ui/touch.ts';
+import './globe/entry.ts';
 
 type AppState = 'menu' | 'loading' | 'error' | 'playing' | 'paused' | 'results';
 
@@ -81,7 +82,8 @@ const world = new World(canvas);
 loadRiderAsset().catch(() => undefined);
 bindQuality({
   applyQuality: (q) => world.applyQuality(q),
-  isRiding: () => state === 'playing' && !frozenView,
+  // Frames under the world map time the globe, not the ride.
+  isRiding: () => state === 'playing' && !frozenView && globePhase === 'closed',
   rendererName: () => {
     const gl = world.renderer.getContext();
     const ext = gl.getExtension('WEBGL_debug_renderer_info');
@@ -106,6 +108,8 @@ let frozenView: { pos: [number, number, number]; target: [number, number, number
 const disciplineInputs = [...menu.querySelectorAll<HTMLInputElement>('input[name="discipline"]')];
 
 const keyboard = new KeyboardInput(window, (action) => {
+  // The world map owns the keys while it is up (its own Escape closes its card or search).
+  if (globeActive()) return;
   if (action === 'restart' && state === 'playing') restartRun();
   if (action === 'menu') back();
 });
@@ -154,9 +158,7 @@ function setState(next: AppState, focus = true): void {
   results.hidden = next !== 'results';
   status.hidden = !(next === 'loading' || next === 'error');
   hud.show(next === 'playing' || next === 'paused');
-  keyboard.setEnabled(next === 'playing');
-  touch?.show(next === 'playing');
-  audio.setActive(next === 'playing');
+  applyLiveInput();
   if (next !== 'playing' && next !== 'paused') settingsPanel.close();
   updateRotate();
   if (next === 'menu') refreshCards();
@@ -164,6 +166,14 @@ function setState(next: AppState, focus = true): void {
   if (next === 'menu') peakList.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
   if (next === 'paused') el<HTMLButtonElement>('pause-resume').focus({ preventScroll: true });
   if (next === 'results') el<HTMLButtonElement>('results-again').focus({ preventScroll: true });
+}
+
+/** Keys, touch controls and game audio are live only while riding with nothing (the world map) on top. */
+function applyLiveInput(): void {
+  const live = state === 'playing' && !globeActive();
+  keyboard.setEnabled(live);
+  touch?.show(live);
+  audio.setActive(live);
 }
 
 function updateRotate(): void {
@@ -375,12 +385,66 @@ for (const input of disciplineInputs) {
   });
 }
 
-// The globe (src/globe/*, built separately) talks to the game through window events:
-// steez:open-globe opens it (with the loaded mountain's position, if any), steez:spawn
-// asks for a ride at a spot it picked, steez:ride-ready tells it the ride has started.
+// The globe (src/globe/*, a lazy chunk) talks to the game through window events:
+// steez:open-globe opens it (over the loaded mountain, if any), steez:spawn asks for a
+// ride at a spot it picked (in the selected mode and discipline, named as the globe
+// names it), steez:ride-ready tells it the ride has started so it fades out, and
+// steez:globe-closed says the player left it with Back.
+//
+// While it is up the globe owns the screen and the keys: 'opening' from the moment
+// steez:open-globe fires (its chunk may still be loading; a backdrop in its colour
+// covers the page), 'open' once its root is on screen, 'leaving' during its fade
+// after ride-ready, 'closed' after Back or once that fade has finished. Until it is
+// closed the menus stay hidden and the game neither reads input nor advances; the
+// HUD comes back for the fade, and the world is drawn again from the fade on.
+type GlobePhase = 'closed' | 'opening' | 'open' | 'leaving';
+let globePhase: GlobePhase = 'closed';
+
+function globeActive(): boolean {
+  return globePhase !== 'closed';
+}
+
+/** The globe's root element while it is on screen (it is built on first open). */
+function shownGlobe(): HTMLElement | null {
+  const root = document.getElementById('globe');
+  return root && !root.hidden ? root : null;
+}
+
+function setGlobePhase(next: GlobePhase): void {
+  globePhase = next;
+  if (next === 'closed') delete document.body.dataset['globe'];
+  else document.body.dataset['globe'] = next;
+  applyLiveInput();
+}
+
+/** Opens the world map, over the current mountain when a ride is loaded. */
 function openGlobe(): void {
   const detail = game && lastTarget ? { lat: lastTarget.lat, lon: lastTarget.lon } : {};
   window.dispatchEvent(new CustomEvent('steez:open-globe', { detail }));
+}
+
+window.addEventListener('steez:open-globe', () => setGlobePhase('opening'));
+window.addEventListener('steez:globe-closed', () => {
+  setGlobePhase('closed');
+  // Back out of the globe: to where it was opened from. A ride still building under
+  // it (the player went back to the globe after a stall) is cancelled; one that
+  // finished building there waits paused.
+  if (state === 'loading' || state === 'error') cancelLoad();
+  else setState(state === 'playing' ? 'paused' : state);
+});
+// src/globe/entry.ts opens the globe for ?globe=1 as it loads, before this listener exists.
+if (params.get('globe') === '1') setGlobePhase('opening');
+
+/** Per frame: notice the globe arriving on screen, starting its fade, and gone after it. */
+function trackGlobe(): void {
+  if (globePhase === 'closed') return;
+  const root = shownGlobe();
+  if (!root) {
+    if (globePhase !== 'opening') setGlobePhase('closed');
+    return;
+  }
+  const next: GlobePhase = root.classList.contains('is-leaving') ? 'leaving' : 'open';
+  if (next !== globePhase) setGlobePhase(next);
 }
 
 window.addEventListener('steez:spawn', (e) => {
@@ -434,6 +498,12 @@ document.addEventListener('click', (e) => {
 
 // Keys the rider input does not own: P pause, Enter to ride again, R outside a run, 1-5 on the menu, Tab inside dialogs.
 window.addEventListener('keydown', (e) => {
+  if (globeActive()) {
+    // Keys inside the globe stop there; anything else (focus left on the page) only keeps Tab inside it.
+    const globe = shownGlobe();
+    if (globe) trapTab(globe, e);
+    return;
+  }
   const overlay = topOverlay();
   if (overlay && overlay !== status) trapTab(overlay, e);
   if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -457,6 +527,15 @@ window.addEventListener('keydown', (e) => {
 });
 
 controls.onPadAction((a: PadAction) => {
+  if (globeActive()) {
+    // The pad only moves and clicks focus inside the globe.
+    const globe = shownGlobe();
+    const active = document.activeElement;
+    if (!globe) return;
+    if (a === 'confirm' && active instanceof HTMLElement && globe.contains(active)) active.click();
+    else if (a === 'up' || a === 'down' || a === 'left' || a === 'right') moveFocus(globe, a);
+    return;
+  }
   if (a === 'pause') {
     if (state === 'results') restartRun();
     else togglePause();
@@ -496,8 +575,10 @@ function loop(time: number): void {
   frameTimes.push(elapsed * 1000);
   if (frameTimes.length > 600) frameTimes.shift();
   qualityController.frame(time);
-  controls.poll(Math.min(elapsed, 0.1), state === 'playing' && !frozenView);
-  if (game && session && state === 'playing' && !portraitBlocked() && !frozenView) {
+  trackGlobe();
+  const riding = state === 'playing' && !frozenView && !globeActive();
+  controls.poll(Math.min(elapsed, 0.1), riding);
+  if (game && session && riding && !portraitBlocked()) {
     game.frame(elapsed);
     session.frame(Math.min(elapsed, 0.1));
   }
@@ -505,7 +586,8 @@ function loop(time: number): void {
     world.camera.position.set(...frozenView.pos);
     world.camera.lookAt(...frozenView.target);
   }
-  world.render();
+  // Under the opaque globe (or its backdrop) the world keeps streaming but is not drawn.
+  world.render(globePhase === 'closed' || globePhase === 'leaving');
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
@@ -633,3 +715,4 @@ if (presetParam) {
   const lon = parseCoord(lonParam);
   if (!validateLonLat(lon, lat)) void startRide({ name: `${lat.toFixed(4)}, ${lon.toFixed(4)}`, lon, lat }, modeParam);
 }
+

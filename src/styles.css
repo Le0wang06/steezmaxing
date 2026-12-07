@@ -1602,3 +1602,24 @@ body[data-touch='true'] .hud-callouts {
     top: 66px;
   }
 }
+
+/* World map: from the moment it is asked for (its chunk may still be loading) it owns
+   the screen. The menus and touch controls hide and a backdrop in the globe's own
+   colour covers the page, so nothing shows through its fade-in. During its fade-out
+   after a drop-in only the HUD comes back, over the ride. */
+body[data-globe] .overlay,
+body[data-globe] .touch {
+  visibility: hidden;
+}
+body[data-globe='opening'] .hud,
+body[data-globe='open'] .hud {
+  visibility: hidden;
+}
+body[data-globe='opening']::after,
+body[data-globe='open']::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 49;
+  background: #03050a;
+}

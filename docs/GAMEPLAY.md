@@ -18,7 +18,8 @@ The numbers live in code; this page names the file for each so it can be checked
    Esc goes back to the mountains.
 
 R restarts at any time. Esc or P pauses (Resume, Restart run, Settings,
-Explore the globe, Quit to mountains). Switching tabs pauses too.
+World map, Quit to mountains). World map reopens the globe low over the current
+mountain; Back on the globe returns to the paused run. Switching tabs pauses too.
 
 Free ride keeps the old open-mountain mode: no gates, no clock, no bests, a
 running free-ride timer, altitude and drop on the HUD.
@@ -183,12 +184,25 @@ The globe view (`src/globe/*`) and the game talk only through events:
 
 | Event | Sent by | Detail |
 |---|---|---|
-| `steez:open-globe` | menu and pause "Explore the globe" | `{ lat, lon }` of the loaded mountain, or `{}` |
+| `steez:open-globe` | menu "Explore the globe" and pause "World map" | `{ lat, lon }` of the loaded mountain, or `{}` |
 | `steez:spawn` | the globe, when a spot is picked | `{ lat, lon, name }`; invalid coordinates are ignored |
 | `steez:ride-ready` | the game, once the streamed world around the start is baked, the course is laid and the rider steps from the next frame | `{ lat, lon, name }` |
+| `steez:globe-closed` | the globe, when the player leaves it with Back (or it failed to load) | `{ error? }` |
 
 A spawn starts a ride exactly like the drop-a-pin form, in the current mode and
-discipline.
+discipline, under the spawn's name (the loading title and the results screen use
+it the way they use a preset's name).
+
+From the moment `steez:open-globe` fires until the globe has faded out, the globe
+owns the screen and the keys (`src/main.ts`, `globePhase`): the menus, pause and
+touch controls hide, a backdrop in the globe's colour covers the page until the
+globe is on screen, the game reads no input and does not step, and the world is
+not drawn under the opaque globe. The HUD comes back for the fade after
+ride-ready, and the rider's keys come back when the fade ends. Back on the globe
+returns to where it was opened from: the menu, or the paused run. A ride that was
+still building (Back after a stall) is cancelled.
+
+`?globe=1` opens the globe on load; it is the same path as the menu button.
 
 ## What came from where
 

@@ -321,7 +321,8 @@ export class World {
     this.post.setSize(this.width, this.height);
   }
 
-  render(): void {
+  /** Advances streaming, sun and trails; draws the frame only when `draw` (false while something opaque covers the view). */
+  render(draw = true): void {
     this.renderer.info.reset();
     const cam = this.camera.position;
     this.streamer?.update(cam.x, cam.z);
@@ -336,7 +337,7 @@ export class World {
     sceneUniforms.uSunScale.value = 1 / vis;
     this.sky.position.copy(cam);
     this.trails.update();
-    this.post.render(this.scene, this.camera);
+    if (draw) this.post.render(this.scene, this.camera);
   }
 
   /** The sky table in use (for tests and tuning). */

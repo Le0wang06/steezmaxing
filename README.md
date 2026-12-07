@@ -13,7 +13,7 @@ npm install
 npm run dev        # http://localhost:5180
 ```
 
-Optional URL parameters: `?peak=mount-hood` (or `whistler`, `breithorn`, `mont-blanc`, `mount-fuji`) starts a preset straight away, `?lat=46.5582&lon=8.5612` starts any spot, `?mode=free` rides without gates or a clock, `?discipline=ski` asks for skis (a snowboard until skiing is built), `?autopilot=1` lets the built-in autopilot ride, and `?quality=low|medium|high|auto` fixes the graphics level (the default, `auto`, starts high, or low on a software renderer, and steps down if frames run long). `STEEZ_PORT=5182 npm run test:e2e` runs the browser tests against another port.
+Optional URL parameters: `?peak=mount-hood` (or `whistler`, `breithorn`, `mont-blanc`, `mount-fuji`) starts a preset straight away, `?lat=46.5582&lon=8.5612` starts any spot, `?mode=free` rides without gates or a clock, `?discipline=ski` asks for skis (a snowboard until skiing is built), `?autopilot=1` lets the built-in autopilot ride, `?quality=low|medium|high|auto` fixes the graphics level (the default, `auto`, starts high, or low on a software renderer, and steps down if frames run long), and `?globe=1` opens the world map on load (the same as the menu's "Explore the globe"). `STEEZ_PORT=5182 npm run test:e2e` runs the browser tests against another port.
 
 ## How a run works
 
@@ -77,3 +77,10 @@ Rider base body: [Universal Base Characters](https://quaternius.itch.io/universa
 The world uses no textures or downloaded art: snow, rock, forest, sky and trees are all drawn from code.
 
 Elevation data: [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) on AWS, made by Mapzen from SRTM, GMTED2010, ETOPO1, NED, CDEM, ArcticDEM and other sources listed in [tilezen/joerd attribution](https://github.com/tilezen/joerd/blob/master/docs/attribution.md).
+
+World map (see [docs/GLOBE.md](docs/GLOBE.md)):
+
+- Globe imagery: NASA Blue Marble and VIIRS Black Marble. We acknowledge the use of imagery provided by services from NASA's Global Imagery Browse Services ([GIBS](https://nasa-gibs.github.io/gibs-api-docs/)), part of NASA's Earth Science Data and Information System (ESDIS).
+- Close-up imagery: [Sentinel-2 cloudless 2016](https://cloudless.eox.at) by EOX IT Services GmbH, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Contains modified Copernicus Sentinel data 2016. EOX licenses its 2017 and later cloudless imagery for non-commercial use only; the 2016 layer used here is CC BY 4.0 per EOX's WMTS capabilities file. Check this again before any paid release.
+- Mountain and ski area list: [Wikidata](https://www.wikidata.org), CC0.
+- Place search: [Nominatim](https://nominatim.openstreetmap.org), data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, ODbL.

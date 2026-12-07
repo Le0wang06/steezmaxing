@@ -94,3 +94,102 @@ test('tracks: pressed grooves on high, the ribbon on low, switching mid-run', as
   expect(high.grooves).toBe(true);
   expect(errors).toEqual([]);
 });
+
+interface GlobeDebug {
+  mode: string;
+  lat: number;
+  lon: number;
+  mountains: number;
+  selection: { name: string; ok: boolean } | null;
+}
+
+type GlobeWindow = Window & { __steezGlobe?: { debug(): GlobeDebug }; __globeEvents?: { type: string; detail: unknown }[] };
+
+test('menu to the globe, drop in on Whistler, race there, then pause and World map back over it', async ({ page }) => {
+  test.setTimeout(300_000);
+  const errors = collectErrors(page);
+  await page.addInitScript(() => {
+    const log: { type: string; detail: unknown }[] = [];
+    (window as unknown as GlobeWindow).__globeEvents = log;
+    for (const type of ['steez:open-globe', 'steez:spawn', 'steez:ride-ready']) {
+      window.addEventListener(type, (e) => log.push({ type, detail: (e as CustomEvent<unknown>).detail }));
+    }
+  });
+  const globeEvents = (type: string): Promise<unknown[]> =>
+    page.evaluate((t) => (window as unknown as GlobeWindow).__globeEvents!.filter((e) => e.type === t).map((e) => e.detail), type);
+  const globeMode = (): Promise<string | undefined> => page.evaluate(() => (window as unknown as GlobeWindow).__steezGlobe?.debug().mode);
+  const appState = (): Promise<string | undefined> => page.evaluate(() => document.body.dataset['state']);
+
+  await page.goto('/');
+  await page.locator('input[name="mode"][value="race"]').check({ force: true });
+  await page.locator('#menu-globe').click();
+  // The menu is gone the moment the globe is asked for, before its chunk arrives.
+  await expect(page.locator('#menu')).toBeHidden();
+  expect(await page.evaluate(() => document.body.dataset['globe'])).toBeTruthy();
+  await page.waitForFunction(() => {
+    const d = (window as unknown as GlobeWindow).__steezGlobe?.debug();
+    return !!d && d.mode === 'browsing' && d.mountains > 1000;
+  }, null, { timeout: 60_000 });
+
+  const search = page.getByRole('combobox', { name: /search/i });
+  await search.fill('Whistler');
+  await expect(page.getByRole('option').first()).toContainText('Whistler');
+  await search.press('Enter');
+  await page.waitForFunction(() => (window as unknown as GlobeWindow).__steezGlobe!.debug().selection?.ok === true, null, { timeout: 30_000 });
+  await page.waitForFunction(() => (window as unknown as GlobeWindow).__steezGlobe!.debug().mode === 'browsing', null, { timeout: 15_000 });
+  await page.getByRole('button', { name: 'Drop in' }).click();
+
+  // The ride builds under the globe; ride-ready fades it out into a playing race.
+  await page.waitForFunction(() => (window as unknown as GlobeWindow).__steezGlobe!.debug().mode === 'closed', null, { timeout: 180_000 });
+  await expect(page.locator('#globe')).toBeHidden();
+  expect(await appState()).toBe('playing');
+  expect(await page.evaluate(() => document.body.dataset['globe'])).toBeUndefined();
+  const spawns = (await globeEvents('steez:spawn')) as { lat: number; lon: number; name: string }[];
+  expect(spawns).toHaveLength(1);
+  const spawn = spawns[0]!;
+  expect(spawn.name).toContain('Whistler');
+  expect(await globeEvents('steez:ride-ready')).toEqual([{ lat: spawn.lat, lon: spawn.lon, name: spawn.name }]);
+  const course = await hook<{ gates: unknown[] } | null>(page, 'course');
+  expect(course?.gates.length ?? 0).toBeGreaterThan(0);
+  await expect(page.locator('#hud')).toBeVisible();
+  await expect(page.locator('#hud')).toHaveAttribute('data-mode', 'race');
+
+  // The game's keys are back: Escape pauses.
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#pause')).toBeVisible();
+  expect(await appState()).toBe('paused');
+
+  // World map: a separate pause item; Quit is still there.
+  await expect(page.locator('#pause-quit')).toBeVisible();
+  await page.locator('#pause-globe').click();
+  await expect(page.locator('#pause')).toBeHidden();
+  const opens = (await globeEvents('steez:open-globe')) as { lat?: number; lon?: number }[];
+  expect(opens).toHaveLength(2);
+  expect(opens[1]).toEqual({ lat: spawn.lat, lon: spawn.lon });
+  // It starts low over the spot, then pulls back to orbit above it.
+  await page.waitForFunction(() => (window as unknown as GlobeWindow).__steezGlobe?.debug().mode === 'browsing', null, { timeout: 30_000 });
+  const over = await page.evaluate(() => (window as unknown as GlobeWindow).__steezGlobe!.debug());
+  expect(Math.abs(over.lon - spawn.lon)).toBeLessThan(1);
+  await expect(page.locator('#globe')).toBeVisible();
+
+  // The globe's keys never reach the game: R would restart and P would resume a paused run.
+  await page.locator('#globe .gl-canvas').focus();
+  await page.keyboard.press('KeyR');
+  await page.keyboard.press('KeyP');
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => {
+    for (const code of ['KeyR', 'KeyP', 'Escape', 'Space']) window.dispatchEvent(new KeyboardEvent('keydown', { code, key: code === 'Space' ? ' ' : code }));
+  });
+  await page.waitForTimeout(300);
+  expect(await appState()).toBe('paused');
+  expect(await globeMode()).toBe('browsing');
+  await expect(page.locator('#pause')).toBeHidden();
+
+  // Back returns to the paused run, and the keys work again.
+  await page.locator('#globe .gl-back').click();
+  await expect(page.locator('#globe')).toBeHidden();
+  await expect(page.locator('#pause')).toBeVisible();
+  await page.keyboard.press('KeyP');
+  await page.waitForFunction(() => document.body.dataset['state'] === 'playing', null, { timeout: 5_000 });
+  expect(errors, errors.join('\n')).toEqual([]);
+});

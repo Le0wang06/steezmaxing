@@ -1,0 +1,822 @@
+/* World map. Reuses the game's tokens (styles.css) with fallbacks, scoped under .globe. */
+
+.globe {
+  --gl-ink: var(--ink, #f4f6f9);
+  --gl-ink-soft: var(--ink-soft, rgba(244, 246, 249, 0.72));
+  --gl-ink-faint: var(--ink-faint, rgba(244, 246, 249, 0.5));
+  --gl-glass: rgba(12, 18, 28, 0.66);
+  --gl-glass-strong: rgba(10, 15, 24, 0.84);
+  --gl-line: var(--line, rgba(255, 255, 255, 0.12));
+  --gl-line-strong: var(--line-strong, rgba(255, 255, 255, 0.26));
+  --gl-accent: var(--accent, #ff8a57);
+  --gl-accent-ink: var(--accent-ink, #1a0d06);
+  --gl-bad: var(--bad, #ff9b8a);
+  --gl-radius: var(--radius, 14px);
+  --gl-font: var(--font, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif);
+  --gl-gutter: max(16px, env(safe-area-inset-left));
+
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  overflow: hidden;
+  background: #03050a;
+  color: var(--gl-ink);
+  font-family: var(--gl-font);
+  -webkit-font-smoothing: antialiased;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  opacity: 1;
+  transition: opacity 0.6s ease;
+}
+
+.globe.is-entering {
+  opacity: 0;
+}
+
+.globe.is-leaving {
+  opacity: 0;
+  transition: opacity 0.9s cubic-bezier(0.4, 0, 0.2, 1);
+  pointer-events: none;
+}
+
+.globe[hidden] {
+  display: none !important;
+}
+
+.gl-canvas,
+.gl-dots {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.gl-canvas {
+  cursor: grab;
+  outline: none;
+}
+
+.gl-canvas:active {
+  cursor: grabbing;
+}
+
+.gl-canvas:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--gl-accent);
+}
+
+.gl-dots {
+  pointer-events: none;
+  transition: opacity 0.4s ease;
+}
+
+.gl-visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Labels */
+.gl-labels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transition: opacity 0.4s ease;
+}
+
+.gl-label {
+  position: absolute;
+  left: 0;
+  top: 0;
+  max-width: 220px;
+  padding: 2px 7px;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(6, 10, 18, 0.38);
+  color: var(--gl-ink);
+  font: 600 12px/16px var(--gl-font);
+  letter-spacing: 0.005em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+  pointer-events: auto;
+  cursor: pointer;
+  will-change: transform;
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+}
+
+.gl-label:hover,
+.gl-label.is-active {
+  background: rgba(6, 10, 18, 0.72);
+}
+
+.gl-label.is-featured {
+  padding: 3px 8px;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 700;
+  background: rgba(32, 16, 8, 0.5);
+  box-shadow: inset 0 0 0 1px rgba(255, 138, 87, 0.45);
+}
+
+/* Pin */
+.gl-pin {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 28px;
+  height: 40px;
+  margin: -40px 0 0 -14px;
+  pointer-events: none;
+  will-change: transform;
+  filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.45));
+}
+
+.gl-pin svg {
+  position: relative;
+  z-index: 1;
+  width: 28px;
+  height: 40px;
+  animation: gl-pin-drop 0.45s cubic-bezier(0.2, 1.4, 0.4, 1) both;
+}
+
+.gl-pin-ring {
+  position: absolute;
+  left: 50%;
+  bottom: -6px;
+  width: 26px;
+  height: 12px;
+  margin-left: -13px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 138, 87, 0.85);
+  animation: gl-pin-ring 1.8s ease-out infinite;
+}
+
+@keyframes gl-pin-drop {
+  from {
+    transform: translateY(-18px);
+    opacity: 0;
+  }
+}
+
+@keyframes gl-pin-ring {
+  from {
+    transform: scale(0.4);
+    opacity: 1;
+  }
+  to {
+    transform: scale(2.2);
+    opacity: 0;
+  }
+}
+
+/* Top bar */
+.gl-top {
+  position: absolute;
+  top: max(16px, env(safe-area-inset-top));
+  left: var(--gl-gutter);
+  right: max(16px, env(safe-area-inset-right));
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.gl-search {
+  position: relative;
+  width: min(400px, 100%);
+  pointer-events: auto;
+}
+
+.gl-search-icon {
+  position: absolute;
+  left: 14px;
+  top: 13px;
+  width: 18px;
+  height: 18px;
+  color: var(--gl-ink-faint);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.gl-search-icon svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
+
+.gl-search input {
+  width: 100%;
+  height: 44px;
+  padding: 0 14px 0 42px;
+  border-radius: 12px;
+  border: 1px solid var(--gl-line);
+  background: var(--gl-glass);
+  color: var(--gl-ink);
+  font: 500 15px var(--gl-font);
+  backdrop-filter: blur(16px) saturate(1.2);
+  -webkit-backdrop-filter: blur(16px) saturate(1.2);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.gl-search input::placeholder {
+  color: var(--gl-ink-faint);
+}
+
+.gl-search input:focus {
+  outline: none;
+  border-color: var(--gl-line-strong);
+  background: var(--gl-glass-strong);
+}
+
+.gl-search input:focus-visible {
+  box-shadow: 0 0 0 2px var(--gl-accent), 0 10px 30px rgba(0, 0, 0, 0.28);
+}
+
+.gl-search input::-webkit-search-cancel-button {
+  filter: invert(1) opacity(0.6);
+}
+
+.gl-results-wrap {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50px;
+}
+
+.gl-results {
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  max-height: min(420px, calc(100dvh - 160px));
+  overflow-y: auto;
+  border-radius: 12px;
+  border: 1px solid var(--gl-line);
+  background: var(--gl-glass-strong);
+  backdrop-filter: blur(18px) saturate(1.2);
+  -webkit-backdrop-filter: blur(18px) saturate(1.2);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+}
+
+.gl-result {
+  display: grid;
+  grid-template-columns: 22px 1fr auto;
+  align-items: center;
+  column-gap: 10px;
+  min-height: 48px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.gl-result[aria-selected='true'],
+.gl-result:hover {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.gl-result-icon {
+  width: 22px;
+  height: 22px;
+}
+
+.gl-result-name {
+  display: block;
+  font-weight: 650;
+  font-size: 14.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gl-result-meta {
+  display: block;
+  margin-top: 1px;
+  font-size: 12.5px;
+  color: var(--gl-ink-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gl-result-elev {
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--gl-ink-soft);
+}
+
+.gl-results-note {
+  margin: 6px 4px 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--gl-glass);
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--gl-ink-soft);
+}
+
+.gl-results-note a {
+  color: var(--gl-ink);
+}
+
+.gl-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 44px;
+  margin-left: auto;
+  padding: 0 14px 0 10px;
+  border-radius: 12px;
+  border: 1px solid var(--gl-line);
+  background: var(--gl-glass);
+  color: var(--gl-ink);
+  font: 600 14.5px var(--gl-font);
+  cursor: pointer;
+  pointer-events: auto;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+.gl-back svg {
+  width: 18px;
+  height: 18px;
+}
+
+.gl-back:hover {
+  background: var(--gl-glass-strong);
+}
+
+/* Hover tip */
+.gl-tip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: grid;
+  gap: 1px;
+  max-width: 260px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--gl-line);
+  background: var(--gl-glass-strong);
+  font-size: 12.5px;
+  line-height: 1.35;
+  pointer-events: none;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.gl-tip-name {
+  font-size: 14px;
+}
+
+.gl-tip-meta {
+  color: var(--gl-ink-soft);
+}
+
+.gl-tip-stats {
+  color: var(--gl-ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.gl-tip-stats:empty {
+  display: none;
+}
+
+/* Card */
+.gl-card {
+  position: absolute;
+  left: var(--gl-gutter);
+  bottom: 44px;
+  width: min(360px, calc(100% - 32px));
+  padding: 18px 18px 16px;
+  border-radius: var(--gl-radius);
+  border: 1px solid var(--gl-line);
+  background: var(--gl-glass-strong);
+  backdrop-filter: blur(20px) saturate(1.2);
+  -webkit-backdrop-filter: blur(20px) saturate(1.2);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5);
+  animation: gl-rise 0.32s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes gl-rise {
+  from {
+    transform: translateY(12px);
+    opacity: 0;
+  }
+}
+
+.gl-card-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--gl-ink-soft);
+  cursor: pointer;
+}
+
+.gl-card-close:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--gl-ink);
+}
+
+.gl-card-close svg {
+  width: 18px;
+  height: 18px;
+}
+
+.gl-card-kicker {
+  margin: 0 40px 2px 0;
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--gl-ink-faint);
+}
+
+.gl-card-title {
+  margin: 0 36px 12px 0;
+  color: var(--gl-ink);
+  text-transform: none;
+  font-size: 22px;
+  line-height: 1.2;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+
+.gl-card-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin: 0;
+}
+
+.gl-card-stats > div {
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--gl-line);
+}
+
+.gl-card-stats dt {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--gl-ink-faint);
+}
+
+.gl-card-stats dd {
+  margin: 2px 0 0;
+  font-size: 19px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.gl-card-stats dd.is-pending {
+  color: var(--gl-ink-faint);
+  animation: gl-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes gl-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.gl-card-coords {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--gl-ink-faint);
+}
+
+.gl-card-msg {
+  margin: 10px 0 0;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--gl-ink-soft);
+}
+
+.gl-card-msg:empty {
+  display: none;
+}
+
+.gl-card-msg.is-bad {
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(255, 155, 138, 0.1);
+  border: 1px solid rgba(255, 155, 138, 0.35);
+  color: #ffd9d1;
+}
+
+.gl-card-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.gl-btn {
+  min-height: 44px;
+  padding: 10px 18px;
+  border-radius: 10px;
+  border: 1px solid var(--gl-line-strong);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--gl-ink);
+  font: 650 15px var(--gl-font);
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.1s ease;
+}
+
+.gl-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.gl-btn:active {
+  transform: translateY(1px);
+}
+
+.gl-btn:focus-visible,
+.gl-back:focus-visible,
+.gl-card-close:focus-visible,
+.gl-label:focus-visible {
+  outline: 2px solid var(--gl-accent);
+  outline-offset: 2px;
+}
+
+.gl-btn-primary {
+  border-color: transparent;
+  background: var(--gl-accent);
+  color: var(--gl-accent-ink);
+}
+
+.gl-btn-primary:hover {
+  background: #ff9d72;
+}
+
+.gl-btn[disabled] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.gl-drop {
+  flex: 1;
+}
+
+/* Drop-in status */
+.gl-status {
+  position: absolute;
+  left: 50%;
+  bottom: max(48px, calc(env(safe-area-inset-bottom) + 40px));
+  transform: translateX(-50%);
+  width: min(420px, calc(100% - 32px));
+}
+
+.gl-status-panel {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 14px 16px;
+  border-radius: var(--gl-radius);
+  border: 1px solid var(--gl-line);
+  background: var(--gl-glass);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.4);
+  animation: gl-rise 0.32s ease both;
+}
+
+.gl-spinner {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.2);
+  border-top-color: var(--gl-ink);
+  animation: gl-spin 0.9s linear infinite;
+}
+
+.gl-status.is-stalled .gl-spinner {
+  display: none;
+}
+
+@keyframes gl-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.gl-status-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.gl-status-text {
+  margin: 3px 0 0;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--gl-ink-soft);
+}
+
+.gl-status-text:empty {
+  display: none;
+}
+
+.gl-status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+/* Hint and credits */
+.gl-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 40px;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 7px 13px;
+  border-radius: 99px;
+  background: rgba(6, 10, 18, 0.45);
+  font-size: 13px;
+  color: var(--gl-ink-soft);
+  white-space: nowrap;
+  pointer-events: none;
+  transition: opacity 0.6s ease;
+}
+
+.gl-hint.is-gone {
+  opacity: 0;
+}
+
+.gl-credits {
+  position: absolute;
+  left: var(--gl-gutter);
+  right: max(16px, env(safe-area-inset-right));
+  bottom: max(8px, env(safe-area-inset-bottom));
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: rgba(244, 246, 249, 0.55);
+  text-align: right;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
+}
+
+.gl-credits a {
+  color: rgba(244, 246, 249, 0.75);
+  text-decoration: none;
+}
+
+.gl-credits a:hover {
+  text-decoration: underline;
+}
+
+.gl-credits-toggle {
+  display: none;
+}
+
+.globe.is-flying .gl-top,
+.globe.is-flying .gl-card,
+.globe.is-flying .gl-hint,
+.globe.is-flying .gl-tip {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.35s ease;
+}
+
+.globe.is-flying .gl-top * {
+  pointer-events: none;
+}
+
+/* Phones */
+@media (max-width: 640px) {
+  .gl-top {
+    flex-wrap: nowrap;
+  }
+
+  .gl-search {
+    flex: 1;
+    width: auto;
+  }
+
+  .gl-back span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+
+  .gl-back {
+    width: 44px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .gl-back svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .gl-card {
+    left: 8px;
+    right: 8px;
+    width: auto;
+    bottom: max(8px, env(safe-area-inset-bottom));
+    padding: 16px 16px 14px;
+    border-radius: 18px;
+  }
+
+  .gl-card-title {
+    font-size: 20px;
+  }
+
+  .gl-hint {
+    bottom: 44px;
+    font-size: 12px;
+    white-space: normal;
+    width: max-content;
+    max-width: calc(100% - 32px);
+    text-align: center;
+  }
+
+  .gl-credits {
+    display: flex;
+    flex-direction: column-reverse;
+    font-size: 10px;
+    text-align: left;
+  }
+
+  /* One tappable line on phones; the full credits open above it. */
+  .gl-credits-toggle {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    padding: 4px 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    color: rgba(244, 246, 249, 0.7);
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-shadow: inherit;
+    cursor: pointer;
+  }
+
+  .gl-credits-text {
+    display: none;
+  }
+
+  .gl-credits.is-open .gl-credits-text {
+    display: block;
+    margin-bottom: 4px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: rgba(6, 10, 18, 0.82);
+    font-size: 11px;
+  }
+
+  .gl-credits.is-open {
+    z-index: 3;
+  }
+
+  .globe.has-card .gl-credits {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .globe,
+  .globe.is-leaving,
+  .gl-card,
+  .gl-status-panel,
+  .gl-pin svg {
+    transition-duration: 0.01s;
+    animation-duration: 0.01s;
+  }
+
+  .gl-pin-ring,
+  .gl-spinner {
+    animation: none;
+  }
+}

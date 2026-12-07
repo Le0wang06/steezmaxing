@@ -135,8 +135,14 @@ test('the globe hand-off: open-globe from the menu and pause, steez:spawn starts
   await page.goto('/');
   await page.locator('#menu-globe').click();
   expect(await events(page, 'steez:open-globe')).toEqual([{}]);
+  // The real globe opens over the menu; Back returns to the menu.
+  await expect(page.locator('#globe')).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('#menu')).toBeHidden();
+  await page.locator('#globe .gl-back').click();
+  await expect(page.locator('#menu')).toBeVisible();
+  await expect(page.locator('#globe')).toBeHidden();
 
-  // Mount Hood, picked on the globe.
+  // Mount Hood, as the globe would pick it.
   await page.evaluate(() =>
     window.dispatchEvent(new CustomEvent('steez:spawn', { detail: { lat: 45.3736, lon: -121.696, name: 'Mount Hood from the globe' } })),
   );
