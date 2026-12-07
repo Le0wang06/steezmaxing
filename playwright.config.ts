@@ -9,6 +9,7 @@ const gpuArgs = process.env['SOFTWARE_GL']
     ? ['--use-angle=metal', '--ignore-gpu-blocklist']
     : ['--ignore-gpu-blocklist'];
 
+// Dev server port: 5180 by default; parallel worktrees pick another with STEEZ_PORT.
 const PORT = Number(process.env['STEEZ_PORT'] ?? 5180);
 
 export default defineConfig({

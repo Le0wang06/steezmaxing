@@ -11,7 +11,7 @@ import { TrickScorer, type Callout } from './tricks.ts';
 export const SIM_DT = 1 / 120;
 
 export class GameSim {
-  readonly near: Heightmap;
+  private nearMap: Heightmap;
   readonly ground: Ground;
   readonly start: StartSpot;
   readonly scorer = new TrickScorer();
@@ -23,15 +23,29 @@ export class GameSim {
   private lastBoundaryCallout = -Infinity;
 
   constructor(near: Heightmap, start: StartSpot, trees: TreeIndex | null) {
-    this.near = near;
+    this.nearMap = near;
     this.start = start;
     this.trees = trees;
     this.ground = {
-      heightAt: (x, z) => near.heightAt(x, z),
-      normalAt: (x, z, out) => near.normalAt(x, z, out),
-      inBounds: (x, z) => near.contains(x, z, EDGE_MARGIN_M),
+      heightAt: (x, z) => this.nearMap.heightAt(x, z),
+      normalAt: (x, z, out) => this.nearMap.normalAt(x, z, out),
+      inBounds: (x, z) => this.nearMap.contains(x, z, EDGE_MARGIN_M),
     };
     this.rider = this.freshRider();
+  }
+
+  /** The heightmap the rider is on. */
+  get near(): Heightmap {
+    return this.nearMap;
+  }
+
+  /**
+   * Moves the ride onto another heightmap of the same terrain (the streamed
+   * window around the rider). Where the two overlap they hold the same heights
+   * on the same triangles, so the rider does not notice the swap.
+   */
+  setNear(hm: Heightmap): void {
+    this.nearMap = hm;
   }
 
   private freshRider(): RiderState {

@@ -1,5 +1,5 @@
 // Close-up stills of the rider in each pose, from the dev-only studio page.
-// Run with STILLS_DIR=/some/dir npx playwright test stills (skipped otherwise).
+// Run with STILLS_DIR=/some/dir npx playwright test rider-stills (skipped otherwise).
 
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';

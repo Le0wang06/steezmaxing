@@ -8,15 +8,18 @@
 import './styles.css';
 import { AudioEngine } from './audio/audio.ts';
 import { PEAKS, findPeak } from './config/peaks.ts';
-import { buildCourse } from './game/course.ts';
+import { buildCourse, type Course, type LinePoint } from './game/course.ts';
 import { Controls, type PadAction } from './game/devices.ts';
+import { parseDiscipline, type Discipline } from './game/discipline.ts';
 import { Game } from './game/game.ts';
 import { KeyboardInput } from './game/input.ts';
 import { BestsStore, bestsKey, browserStorage, mountainKey } from './game/records.ts';
 import type { RunMode } from './game/run.ts';
 import { Session, type Finished } from './game/session.ts';
 import { announceDiscipline, announceQuality, SettingsStore, type Settings } from './game/settings.ts';
-import { World } from './render/world.ts';
+import { bindQuality, isQualityLevel, qualityController } from './render/quality.ts';
+import { clearTreesAlong } from './render/trees.ts';
+import { World, type LoadedSpot } from './render/world.ts';
 import { loadRiderAsset } from './render/riderAsset.ts';
 import { loadTerrain, type LoadProgress } from './terrain/loadTiles.ts';
 import { findStart, findSummit } from './terrain/startPoint.ts';
@@ -63,6 +66,12 @@ const statusBack = el<HTMLButtonElement>('status-back');
 
 const params = new URLSearchParams(window.location.search);
 const autopilot = params.get('autopilot') === '1';
+/** `?quality=` fixes the graphics level for this visit (quality.ts reads it); the saved setting does not override it. */
+const qualityFromUrl = isQualityLevel(params.get('quality'));
+/** `?discipline=` picks snowboard or ski for this visit, until the player picks one in the menu. */
+let disciplineFromUrl: Discipline | null = parseDiscipline(params.get('discipline'));
+/** Trees are cleared this far either side of a race course's centre line, metres. */
+const COURSE_CLEAR_HALF_WIDTH_M = 22;
 
 const storage = browserStorage();
 const settings = new SettingsStore(storage);
@@ -70,6 +79,15 @@ const bests = new BestsStore(storage);
 const world = new World(canvas);
 // Fetch the rider while the menu is up; startRide awaits the same promise.
 loadRiderAsset().catch(() => undefined);
+bindQuality({
+  applyQuality: (q) => world.applyQuality(q),
+  isRiding: () => state === 'playing' && !frozenView,
+  rendererName: () => {
+    const gl = world.renderer.getContext();
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    return ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : String(gl.getParameter(gl.RENDERER));
+  },
+});
 const hud = new Hud();
 const audio = new AudioEngine();
 const onboarding = new Onboarding(storage, el<HTMLElement>('hud-hints'));
@@ -82,6 +100,8 @@ let state: AppState = 'menu';
 let lastTarget: RideTarget | null = null;
 let loadAbort: AbortController | null = null;
 const frameTimes: number[] = [];
+/** Debug/stills: a fixed camera that the game loop leaves alone while set. */
+let frozenView: { pos: [number, number, number]; target: [number, number, number] } | null = null;
 
 const disciplineInputs = [...menu.querySelectorAll<HTMLInputElement>('input[name="discipline"]')];
 
@@ -102,9 +122,11 @@ function applySettings(s: Settings, previous: Settings | null): void {
   audio.setVolume(s.volume, s.muted);
   controls.invertSteer = s.invertSteer;
   session?.setShowFps(s.showFps);
-  if (!previous || previous.quality !== s.quality) announceQuality(s.quality);
-  if (!previous || previous.discipline !== s.discipline) announceDiscipline(s.discipline);
-  for (const input of disciplineInputs) input.checked = input.value === s.discipline;
+  if (previous ? previous.quality !== s.quality : !qualityFromUrl) announceQuality(s.quality);
+  // A choice made in the menu replaces the URL's discipline from then on.
+  if (previous && previous.discipline !== s.discipline) disciplineFromUrl = null;
+  if (!previous || previous.discipline !== s.discipline) announceDiscipline(rideDiscipline());
+  for (const input of disciplineInputs) input.checked = input.value === rideDiscipline();
   if (previous && previous.discipline !== s.discipline) refreshCards();
 }
 settings.subscribe(applySettings);
@@ -195,6 +217,24 @@ function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
+/** The discipline the next ride uses: the URL's until the player picks one, then the saved setting. */
+function rideDiscipline(): Discipline {
+  return disciplineFromUrl ?? settings.current.discipline;
+}
+
+/**
+ * Lays the race course down the fall line on the streamed world: the forest is
+ * cleared along the centre line first (tiles streamed in later are baked
+ * without those trees), then the gates are placed, sliding clear of any tree
+ * still standing beside the cut. Null when the slope is too short or flat.
+ */
+function layCourse(fallLine: readonly LinePoint[], spot: LoadedSpot): Course | null {
+  const line = buildCourse(fallLine)?.line;
+  if (!line) return null;
+  clearTreesAlong([...line], COURSE_CLEAR_HALF_WIDTH_M);
+  return buildCourse(fallLine, { blocked: (x, z, r) => spot.treeIndex.hits(x, z, r) });
+}
+
 function chosenMode(): RunMode {
   return settings.current.mode;
 }
@@ -223,10 +263,18 @@ async function startRide(target: RideTarget, mode: RunMode = chosenMode()): Prom
     session = null;
     game?.dispose();
     game = null;
-    const spot = world.setTerrain(terrain);
+    const spot = await world.setTerrain(
+      terrain,
+      start,
+      (done, total) => {
+        statusText.textContent = `Shaping the mountain ${done} of ${total}`;
+      },
+      abort.signal,
+    );
+    if (abort.signal.aborted) return;
     game = new Game(world, spot, start, hud, controls, autopilot, rider);
-    const course = mode === 'race' ? buildCourse(start.fallLine.points, { blocked: (x, z, r) => spot.treeIndex.hits(x, z, r) }) : null;
-    const discipline = settings.current.discipline;
+    const course = mode === 'race' ? layCourse(start.fallLine.points, spot) : null;
+    const discipline = rideDiscipline();
     // The rider picks the discipline up from this event; send it before the first step.
     announceDiscipline(discipline);
     session = new Session(
@@ -236,9 +284,12 @@ async function startRide(target: RideTarget, mode: RunMode = chosenMode()): Prom
       course,
     );
     session.setShowFps(settings.current.showFps);
+    // Rebuild the forests the course corridor just cleared, before the first frame.
+    world.settleStreaming();
     // Compile shaders and upload buffers now rather than on the first ridden frame.
     world.renderer.compile(world.scene, world.camera);
     setState('playing');
+    // Fired only now: the streamed world around the start is baked, the course is laid and the rider steps from the next frame.
     window.dispatchEvent(new CustomEvent('steez:ride-ready', { detail: { lat: target.lat, lon: target.lon, name: target.name } }));
     if (mode === 'race' && !course) hud.showBanner('no-course', 'Too flat here for a race course. Free ride instead.', 'info', 6);
   } catch (err) {
@@ -305,13 +356,22 @@ PEAKS.forEach((peak, i) => {
 });
 
 function refreshCards(): void {
-  for (const [id, node] of cardBests) fillCardBest(node, bests.get(bestsKey(id, settings.current.discipline)), settings.current.mode);
+  for (const [id, node] of cardBests) fillCardBest(node, bests.get(bestsKey(id, rideDiscipline())), settings.current.mode);
 }
 
 // Menu: snowboard or ski.
 for (const input of disciplineInputs) {
   input.addEventListener('change', () => {
-    if (input.checked) settings.update({ discipline: input.value === 'ski' ? 'ski' : 'snowboard' });
+    if (!input.checked) return;
+    const picked: Discipline = input.value === 'ski' ? 'ski' : 'snowboard';
+    const hadUrlChoice = disciplineFromUrl !== null;
+    disciplineFromUrl = null;
+    if (settings.current.discipline !== picked) settings.update({ discipline: picked });
+    else if (hadUrlChoice) {
+      // The saved setting already matches: only the URL's choice is dropped.
+      announceDiscipline(picked);
+      refreshCards();
+    }
   });
 }
 
@@ -435,10 +495,15 @@ function loop(time: number): void {
   lastTime = time;
   frameTimes.push(elapsed * 1000);
   if (frameTimes.length > 600) frameTimes.shift();
-  controls.poll(Math.min(elapsed, 0.1), state === 'playing');
-  if (game && session && state === 'playing' && !portraitBlocked()) {
+  qualityController.frame(time);
+  controls.poll(Math.min(elapsed, 0.1), state === 'playing' && !frozenView);
+  if (game && session && state === 'playing' && !portraitBlocked() && !frozenView) {
     game.frame(elapsed);
     session.frame(Math.min(elapsed, 0.1));
+  }
+  if (frozenView) {
+    world.camera.position.set(...frozenView.pos);
+    world.camera.lookAt(...frozenView.target);
   }
   world.render();
   requestAnimationFrame(loop);
@@ -494,11 +559,24 @@ window.__steez = {
   },
   /** Test hook: ends the race where the rider is (remaining gates count as missed) and shows the results. */
   finishRace: () => session?.forceFinish(),
+  /** The laid course: gate centres and the finish, with the ground under each from the streamed world and the start heightmap. */
+  course: () => {
+    const course = session?.run.course;
+    if (!course) return null;
+    const at = (x: number, z: number) => ({ x, z, streamed: world.groundHeight(x, z), start: world.loaded?.terrain.near.heightAt(x, z) ?? null });
+    return { gates: course.gates.map((g) => at(g.x, g.z)), finish: at(course.finish.x, course.finish.z), line: course.line.map((p) => [p.x, p.z]) };
+  },
+  /** True when a tree stands within `radius` metres of (x, z) (the collision index, after any course clearing). */
+  treeAt: (x: number, z: number, radius: number) => world.loaded?.treeIndex.hits(x, z, radius) ?? false,
+  /** Baked sun visibility at (x, z): 0 in a mountain's shadow, 1 in sun. */
+  sunAt: (x: number, z: number) => world.sunAt(x, z),
+  /** Which tracks are drawn: the terrain's pressed grooves or the ribbon fallback, and grooves stamped so far. */
+  tracks: () => ({ grooves: world.trails.enabled, stamps: world.trails.stampCount }),
   terrain: () => {
     const spot = world.loaded;
     if (!spot) return null;
     const { min, max } = spot.terrain.near.minMax();
-    return { min, max, trees: spot.forest.count, spacing: spot.terrain.near.spacing };
+    return { min, max, spacing: spot.terrain.near.spacing, ...world.stats() };
   },
   /** Renders `frames` frames back to back, forcing the GPU to finish each one; average ms per frame. */
   benchRender: (frames = 60) => {
@@ -510,6 +588,24 @@ window.__steez = {
       gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
     }
     return (performance.now() - t0) / frames;
+  },
+  /** Stills and debugging: the start spot with its fall line, ground height, and a fixed camera. */
+  start: () => {
+    if (!game) return null;
+    const s = game.sim.start;
+    return { x: s.x, y: s.y, z: s.z, heading: s.heading, fallLine: s.fallLine.points.map((p) => [p.x, p.y, p.z]) };
+  },
+  nearestTree: (x: number, z: number) => world.nearestTree(x, z),
+  quality: () => qualityController.describe(),
+  stream: () => world.stats(),
+  /** Press scripted tracks into the snow (tests and stills). */
+  stampTrail: (s: { x: number; z: number; dirX: number; dirZ: number; width: number; depth: number }) => world.trails.stamp(s),
+  followTrail: (x: number, z: number) => world.trails.follow(x, z),
+  clearTrails: () => world.trails.clear(),
+  // The streamed window follows the camera even while a fixed view freezes the ride.
+  heightAt: (x: number, z: number) => (world.physicsHeightmap() ?? game?.sim.near)?.heightAt(x, z) ?? null,
+  view: (pos: [number, number, number] | null, target?: [number, number, number]) => {
+    frozenView = pos && target ? { pos, target } : null;
   },
   gl: () => {
     const gl = world.renderer.getContext();

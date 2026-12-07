@@ -7,6 +7,7 @@ import type { RiderAsset } from '../render/riderAsset.ts';
 import { SnowSpray } from '../render/riderEffects.ts';
 import { noTrails, type SnowTrails, type TrailStamp } from '../render/snowTrailsApi.ts';
 import { RibbonTrails } from '../render/trailRibbon.ts';
+import type { Heightmap } from '../terrain/heightmap.ts';
 import type { StartSpot } from '../terrain/startPoint.ts';
 import type { Hud } from '../ui/hud.ts';
 import { Autopilot, timeToLand } from './autopilot.ts';
@@ -17,6 +18,8 @@ import { GameSim, SIM_DT } from './sim.ts';
 import { trailStamps } from './trailStamps.ts';
 
 const MAX_STEPS_PER_FRAME = 12;
+/** The streamed physics heightmap is taken only when the rider is at least this far inside it, metres. */
+const STREAM_SWAP_MARGIN_M = 200;
 
 /** Game feel on impacts: camera trauma per m/s of landing impact, and the hit-stop freeze. */
 export const IMPACT_FEEL = {
@@ -41,6 +44,8 @@ export class Game {
   private readonly model: RiderModel;
   private readonly spray = new SnowSpray();
   private readonly ribbon: RibbonTrails;
+  /** The heightmap loaded with the spot: it always holds the start (the streamed window may not, after a long run). */
+  private readonly homeNear: Heightmap;
   /** Where tracks are pressed into the snow. */
   private trails: SnowTrails = noTrails;
   private readonly stamps: TrailStamp[] = [];
@@ -59,13 +64,18 @@ export class Game {
     this.world = world;
     this.hud = hud;
     this.input = input;
+    this.homeNear = spot.terrain.near;
     this.sim = new GameSim(spot.terrain.near, start, spot.treeIndex);
     this.autopilot = autopilot ? new Autopilot() : null;
     this.model = new RiderModel(rider, world.renderer, SUN_DIR);
-    this.ribbon = new RibbonTrails((x, z) => spot.terrain.near.heightAt(x, z));
+    // The ribbon follows whichever heightmap the rider is on (the streamed window moves with them).
+    this.ribbon = new RibbonTrails((x, z) => this.sim.near.heightAt(x, z));
     world.scene.add(this.model.root, this.spray.points, this.ribbon.mesh);
-    // Tracks: the ribbon until the terrain provides pressed-in grooves (setTrails).
+    // Tracks: grooves pressed into the streamed terrain, or the ribbon where the
+    // quality level turns the grooves off (low). Re-chosen every frame, so a
+    // quality change mid-run switches between them.
     this.trails = this.ribbon;
+    this.pickTrails();
     // The menu picks a discipline; it takes effect on the next restart.
     this.stopDiscipline = onDisciplineChange((d) => {
       this.discipline = playable(d);
@@ -80,7 +90,15 @@ export class Game {
     this.trails = trails;
   }
 
+  /** The world's grooves while its quality level draws them, else the ribbon. */
+  private pickTrails(): void {
+    const want: SnowTrails = this.world.trails.enabled ? this.world.trails : this.ribbon;
+    if (want !== this.trails) this.setTrails(want);
+  }
+
   restart(): void {
+    // Back at the start, which the streamed window may have left behind on a long run.
+    this.sim.setNear(this.homeNear);
     this.sim.restart();
     this.autopilot?.reset();
     this.accumulator = 0;
@@ -88,7 +106,9 @@ export class Game {
     this.chase.reset(this.sim.rider);
     this.model.reset();
     this.spray.clear();
-    this.trails.clear();
+    // Both kinds of track, so none of the last run shows after a quality change.
+    this.world.trails.clear();
+    this.ribbon.clear();
     this.hitStop = 0;
     this.syncVisuals(1);
   }
@@ -96,6 +116,12 @@ export class Game {
   /** Advances by real elapsed seconds (fixed physics steps inside) and updates visuals. */
   frame(elapsed: number): void {
     const real = Math.min(elapsed, 0.1);
+    // The world streams around the rider: ride on the physics heightmap rebuilt
+    // around them, once it holds the rider (after a restart it can still be the
+    // window around where the last run ended).
+    const hm = this.world.physicsHeightmap();
+    const r = this.sim.rider;
+    if (hm && hm !== this.sim.near && hm.contains(r.pos.x, r.pos.z, STREAM_SWAP_MARGIN_M)) this.sim.setNear(hm);
     // Hit-stop: on a big landing or a crash the action holds for a few frames.
     if (this.hitStop > 0) {
       this.hitStop -= real;
@@ -142,6 +168,7 @@ export class Game {
       this.spray.update(r, this.model.animator.boardQ, this.model.animator.boardPos, dt);
       this.ribbon.tick(dt);
     }
+    this.pickTrails();
     this.spray.setViewport(this.world.renderer.domElement.height, this.world.camera.fov);
     this.trails.follow(r.pos.x, r.pos.z);
     this.chase.update(this.world.camera, r, this.sim.near, cameraDt);

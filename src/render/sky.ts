@@ -1,46 +1,35 @@
-// Gradient sky dome with a soft sun. Its horizon colour is the fog colour, so
-// distant peaks fade into the sky without a seam.
+// Sky dome: the physically based sky table (atmosphere.ts) in every
+// direction, plus the sun disc. The terrain's aerial perspective reads the
+// same table, so distant peaks fade into exactly the sky behind them.
 
-import { BackSide, Color, Mesh, ShaderMaterial, SphereGeometry, Vector3 } from 'three';
+import { BackSide, Mesh, ShaderMaterial, SphereGeometry } from 'three';
+import { AERIAL_GLSL, sceneUniforms } from './sceneUniforms.ts';
 
-export interface SkyPalette {
-  readonly zenith: Color;
-  readonly horizon: Color;
-  readonly sunColor: Color;
-}
-
-export function createSky(radius: number, sunDir: Vector3, palette: SkyPalette): Mesh {
+export function createSky(radius: number, segments: number): Mesh {
   const material = new ShaderMaterial({
-    uniforms: {
-      uZenith: { value: palette.zenith },
-      uHorizon: { value: palette.horizon },
-      uSunColor: { value: palette.sunColor },
-      uSunDir: { value: sunDir.clone().normalize() },
-    },
+    uniforms: { ...sceneUniforms },
     vertexShader: /* glsl */ `
       varying vec3 vDir;
       void main() {
-        vDir = normalize((modelMatrix * vec4(position, 1.0)).xyz - cameraPosition);
+        vDir = (modelMatrix * vec4(position, 1.0)).xyz - cameraPosition;
         vec4 p = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0);
         gl_Position = p.xyww;
       }
     `,
     fragmentShader: /* glsl */ `
-      uniform vec3 uZenith;
-      uniform vec3 uHorizon;
-      uniform vec3 uSunColor;
       uniform vec3 uSunDir;
+      ${AERIAL_GLSL}
       varying vec3 vDir;
       void main() {
         vec3 dir = normalize(vDir);
-        float h = dir.y;
-        float t = pow(clamp(h, 0.0, 1.0), 0.45);
-        vec3 col = mix(uHorizon, uZenith, t);
-        // Slightly denser haze just above the horizon, a touch darker below it.
-        col = mix(col, uHorizon * 1.04, exp(-max(h, 0.0) * 18.0) * 0.5);
-        col = mix(col, uHorizon * 0.92, clamp(-h * 4.0, 0.0, 1.0));
-        float s = max(dot(dir, normalize(uSunDir)), 0.0);
-        col += uSunColor * (pow(s, 900.0) * 18.0 + pow(s, 24.0) * 0.22 + pow(s, 4.0) * 0.06);
+        vec3 col = texture2D(uSky, stzSkyUv(dir)).rgb * uSkyScale;
+        // Below the horizon (only seen past the edge of the world): the horizon haze, darkening a little.
+        if (dir.y < 0.0) col = texture2D(uSky, stzSkyUv(normalize(vec3(dir.x, 0.0, dir.z)))).rgb * uSkyScale * (1.0 + dir.y * 0.6);
+        // Sun disc (0.27 degree radius) with limb darkening, bright enough to bloom.
+        float c = dot(dir, uSunDir);
+        float disc = smoothstep(0.99998, 0.999992, c);
+        float r = clamp((1.0 - c) / (1.0 - 0.99998), 0.0, 1.0);
+        col += vec3(1.0, 0.86, 0.66) * disc * (1.0 - 0.45 * r) * 60.0;
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -51,8 +40,9 @@ export function createSky(radius: number, sunDir: Vector3, palette: SkyPalette):
     depthTest: true,
     fog: false,
   });
-  const mesh = new Mesh(new SphereGeometry(radius, 48, 24), material);
+  const mesh = new Mesh(new SphereGeometry(radius, segments, Math.max(8, segments / 2)), material);
   mesh.renderOrder = -1;
   mesh.frustumCulled = false;
+  mesh.name = 'sky';
   return mesh;
 }

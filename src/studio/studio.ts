@@ -1,5 +1,5 @@
 // Dev-only studio: the rider posed from a synthetic physics state on a snowy
-// slope, for close-up stills (tests/e2e/stills.spec.ts). Not part of the
+// slope, for close-up stills (tests/e2e/rider-stills.spec.ts). Not part of the
 // production build; open /studio.html?pose=heelside&view=front in `npm run dev`.
 
 import { Mesh, MeshStandardMaterial, PlaneGeometry, Vector3 } from 'three';
