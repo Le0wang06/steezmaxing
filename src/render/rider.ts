@@ -18,7 +18,7 @@ import {
   Vector3,
   type Object3D,
 } from 'three';
-import type { RiderState } from '../game/physics.ts';
+import { PHYS, type RiderState } from '../game/physics.ts';
 
 const JACKET = new Color('#d9572c');
 const PANTS = new Color('#1d2a3a');
@@ -235,10 +235,16 @@ export class RiderModel {
     // Bank into the turn around the board's long axis; tumble when crashed.
     this.posed.rotation.set(lean, 0, 0);
     if (s.mode === 'crashed') {
-      const t = Math.min(1, s.crashTime / 1.2);
-      const ease = 1 - (1 - t) * (1 - t);
-      this.posed.rotation.set(ease * Math.PI * 4, 0, Math.sin(t * Math.PI) * 0.6);
-      this.posed.position.y = Math.sin(t * Math.PI) * 0.6;
+      // Slam down onto the heel side, slide, then get back up before the run resumes.
+      const t = s.crashTime;
+      const smooth = (a: number, b: number, x: number): number => {
+        const k = Math.max(0, Math.min(1, (x - a) / (b - a)));
+        return k * k * (3 - 2 * k);
+      };
+      const down = smooth(0, 0.22, t) * (1 - smooth(PHYS.crashDuration - 0.45, PHYS.crashDuration, t));
+      const wobble = Math.sin(t * 9) * 0.06 * (1 - smooth(0.2, 1.0, t)) * down;
+      this.posed.rotation.set(-1.3 * down + wobble, 0, 0.25 * down);
+      this.posed.position.y = -0.12 * down;
     } else {
       this.posed.position.y = 0;
     }
