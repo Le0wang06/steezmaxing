@@ -21,7 +21,10 @@ export const KICKER_SNOW = new Color('#f1f5fb');
 function rows(k: Kicker): number[] {
   const out: number[] = [];
   for (let u = 0; u < k.rampLen - 1e-6; u += RAMP_STEP_M) out.push(u);
-  for (let u = k.rampLen; u < k.rampLen + k.tailLen - 1e-6; u += TAIL_STEP_M) out.push(u);
+  // The lip is two rows a hair apart: the top of the ramp and the top of the step down behind it (the wall between
+  // them is the backside), then the long tail.
+  out.push(k.rampLen - 1e-3, k.rampLen);
+  for (let u = k.rampLen + TAIL_STEP_M; u < k.rampLen + k.tailLen - 1e-6; u += TAIL_STEP_M) out.push(u);
   out.push(k.rampLen + k.tailLen);
   return out;
 }

@@ -129,6 +129,10 @@ export const KICKER_RIDE = {
   aimAheadM: 14,
   /** Tuck below this speed on the way in (m/s); a jump needs speed. */
   tuckBelowMps: 17,
+  /** The back-up pop: hold the ollie from this far before the lip, let go this far past it (metres), and not later than popToM. */
+  popFromM: 1.2,
+  releaseAtM: 0.35,
+  popToM: 6,
   /** Air time a spin needs before it is tried, by degrees, seconds (estimated at take-off). */
   airNeeded: { 360: 1.5 } as Record<number, number>,
 } as const;
@@ -286,6 +290,9 @@ export class Autopilot {
     input.steer = Math.max(-1, Math.min(1, err * COURSE_RIDE.steerGain));
     input.brake = false;
     input.tuck = speed < KICKER_RIDE.tuckBelowMps;
+    // Back-up pop: a rider still on the snow just past the lip (the ramp's curve did not launch them) pops an ollie.
+    // Hold Space for the last metre of the ramp and let go a moment past the lip; it does nothing in the air.
+    if (lipU > -KICKER_RIDE.popFromM && lipU < KICKER_RIDE.popToM && speed > 8) input.jump = lipU < KICKER_RIDE.releaseAtM;
   }
 
   /** The moment the rider leaves the snow: off a kicker, pick its trick and aim the spin so the board ends on the travel line. */

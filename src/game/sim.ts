@@ -35,7 +35,19 @@ export class GameSim {
     this.ground = {
       heightAt: (x, z) => this.nearMap.heightAt(x, z) + this.kickerSet.deltaAt(x, z),
       normalAt: (x, z, out) => {
-        this.nearMap.normalAt(x, z, out);
+        if (this.kickerSet.inZone(x, z)) {
+          // Around a kicker the normal is that of the real surface (a metre either side), so the rider's line and
+          // the ground agree to the millimetre and the lip launches them every time.
+          const d = 0.5;
+          const hx = (this.nearMap.heightAt(x + d, z) - this.nearMap.heightAt(x - d, z)) / (2 * d);
+          const hz = (this.nearMap.heightAt(x, z + d) - this.nearMap.heightAt(x, z - d)) / (2 * d);
+          const len = Math.hypot(hx, 1, hz);
+          out.x = -hx / len;
+          out.y = 1 / len;
+          out.z = -hz / len;
+        } else {
+          this.nearMap.normalAt(x, z, out);
+        }
         this.kickerSet.tiltNormal(x, z, out);
         return out;
       },

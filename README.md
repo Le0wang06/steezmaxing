@@ -17,7 +17,7 @@ Optional URL parameters: `?peak=mount-hood` (the id of any curated mountain, suc
 
 ## How a run works
 
-Race mode (the default) lays gates down the fall line to a finish about 2,000 m below the start. A missed gate adds 5 s; landed tricks score through a combo that grows to x4 and ends on a wipeout. The results show your time, score, personal bests, stats and three goals per mountain. Every rule and number is in [docs/GAMEPLAY.md](docs/GAMEPLAY.md).
+Race mode (the default) lays gates down the fall line to a finish about 2,000 m below the start. A missed gate adds 5 s; two to four snow kickers per course give air to land tricks off, and a clean landing off one takes 0.5 s off the time; landed tricks score through a combo that grows to x4 and ends on a wipeout. The results show your time, score, personal bests, stats and three goals per mountain. Every rule and number is in [docs/GAMEPLAY.md](docs/GAMEPLAY.md).
 
 ## Controls
 

@@ -32,13 +32,15 @@ For each mountain it loads real tiles in Node (cached under `.cache/tiles`, git-
 - **summit**: the highest decoded point within 300 m of the listed summit against its Wikidata height. Within -200 m to +100 m passes. More than 40 m under is flagged `CLIP` and noted: the tiles are about 13 to 19 m per pixel, which rounds sharp spires down (the Matterhorn is about 120 m short).
 - **start**: the stored start rebuilt exactly as the game builds it. It must be above sea level, 8 to 38 degrees, not within 180 m of the loaded area's edge, with at least 600 m of vertical (a run under 800 m is noted as terrain-limited), no more than 60 m of line steeper than 48 degrees, an opening that is a downhill, and the stored vertical and heading still true.
 - **course**: the race laid by the game's own `buildCourse` after clearing the forest along the line as `main.ts` does; every gate and the finish must stand on dry ground (above 0.5 m, slope under 55 degrees) inside the loaded terrain.
-- **ride**: the autopilot on the real fixed-step physics, with the real trees and the real `RaceRun` rules, on a snowboard and on skis, until it crosses the finish or fails (420 s without finishing, or 25 s standing still). It must finish having passed at least 70 % of the gates.
+- **ride**: the autopilot on the real fixed-step physics, with the real trees, the course's kickers (`placeKickers`, see GAMEPLAY.md) and the real `RaceRun` rules, on a snowboard and on skis, until it crosses the finish or fails (420 s without finishing, or 25 s standing still). It must finish having passed at least 70 % of the gates, find at least two kickers, take every kicker and land a scored trick off each one. The table shows the kickers placed (and the loosest placement tier used), and for each discipline the airs taken (`a`), tricks scored (`t`) and the longest kicker air.
 
 It prints one table and exits 1 if any mountain fails.
 
 ## The autopilot on a course
 
 With a course set (`Autopilot.setCourse`) the autopilot races instead of running its demo. It builds a ride path (`ridePath`): the course's centre line shifted sideways by the offset each opening asks for, so it passes through every opening and stays inside the cleared forest corridor (straight chords between openings cut across forest on a bend, and ended in trunks). Then it pure-pursues that path: it aims a look-ahead (10 m plus 0.45 s of travel) past the nearest path point, steers in proportion to the heading error, tucks when lined up and more than 45 m from the opening, and brakes above 18 m/s when the aim is more than 0.45 rad off the heading within 90 m of an opening. A gate counts as behind once the rider is on its downhill side, so a missed gate does not hold it up. Without a course (free ride) it runs the old demo of carves, an indy ollie and a 360. `Game.restart` resets its target and path position, and `main.ts` hands it the laid course. Wipeouts recover on their own (the physics stands the rider up facing the fall line).
+
+With kickers it also lines up on each one, does a grab or a 360 in the air and lands (GAMEPLAY.md, Kickers).
 
 Before this change the autopilot ignored the gates and ended "Off course"; on the 55 curated mountains it now finishes every course on both disciplines, passing every gate on all but two (Grand Teton and Mount Hood miss one each).
 

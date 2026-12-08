@@ -131,13 +131,19 @@ describe('the kicker surface', () => {
         if (u < -9 - 1e-9 || u > 38 + 1e-9 || Math.abs(v) >= 5) expect(d).toBe(0);
       }
     }
-    expect(top).toBeGreaterThan(k.height - 0.06);
-    expect(top).toBeLessThanOrEqual(k.height + 0.05);
-    expect(kickerDelta(k, 0, 0)).toBeCloseTo(k.height, 1);
+    expect(top).toBeLessThanOrEqual(k.height + 1e-9);
+    expect(kickerDelta(k, -1e-4, 0)).toBeCloseTo(k.height, 2);
   });
 
-  it('is continuous (no holes): neighbouring points differ by a few centimetres at most', () => {
-    for (let u = -10; u <= 40; u += 0.05) expect(Math.abs(kickerDelta(k, u + 0.05, 0) - kickerDelta(k, u, 0))).toBeLessThan(0.12);
+  it('is continuous except for the step down behind the lip, which is the share of the lip height the backside drops', () => {
+    for (let u = -10; u <= 40; u += 0.05) {
+      const jump = Math.abs(kickerDelta(k, u + 0.05, 0) - kickerDelta(k, u, 0));
+      const acrossLip = u < 0 && u + 0.05 >= 0;
+      if (acrossLip) expect(jump).toBeGreaterThan(k.height * KICKER.dropShare * 0.9);
+      else expect(jump).toBeLessThan(0.12);
+    }
+    // A step, not a ramp: the lip's two sides differ by dropShare of its height.
+    expect(kickerDelta(k, -1e-6, 0) - kickerDelta(k, 1e-6, 0)).toBeCloseTo(k.height * KICKER.dropShare, 2);
   });
 
   it('tilts the normal by the true slope of the bump', () => {
