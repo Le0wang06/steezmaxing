@@ -314,7 +314,9 @@ async function startRide(target: RideTarget, mode: RunMode = chosenMode()): Prom
     world.renderer.compile(world.scene, world.camera);
     setState('playing');
     // Fired only now: the streamed world around the start is baked, the course is laid and the rider steps from the next frame.
-    window.dispatchEvent(new CustomEvent('steez:ride-ready', { detail: { lat: target.lat, lon: target.lon, name: target.name } }));
+    // A curated mountain reports its summit (the spot the globe showed), not the terrain centre it loaded around.
+    const where = target.mountain ? target.mountain.summit : target;
+    window.dispatchEvent(new CustomEvent('steez:ride-ready', { detail: { lat: where.lat, lon: where.lon, name: target.name } }));
     if (mode === 'race' && !course) hud.showBanner('no-course', 'Too flat here for a race course. Free ride instead.', 'info', 6);
   } catch (err) {
     if (abort.signal.aborted) return;
@@ -409,7 +411,9 @@ function setGlobePhase(next: GlobePhase): void {
 
 /** Opens the world map, over the current mountain when a ride is loaded. */
 function openGlobe(): void {
-  const detail = game && lastTarget ? { lat: lastTarget.lat, lon: lastTarget.lon } : {};
+  // A curated mountain shows on the globe at its summit, not at the terrain centre it loaded around.
+  const at = lastTarget?.mountain?.summit ?? lastTarget;
+  const detail = game && at ? { lat: at.lat, lon: at.lon } : {};
   window.dispatchEvent(new CustomEvent('steez:open-globe', { detail }));
 }
 

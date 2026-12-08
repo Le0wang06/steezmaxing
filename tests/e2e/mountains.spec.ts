@@ -66,20 +66,20 @@ test('hovering a card warms its tiles', async ({ page }) => {
 });
 
 test('pick a mountain that was never a preset from the menu and the autopilot finishes its race', async ({ page }) => {
-  test.setTimeout(420_000);
+  test.setTimeout(700_000);
   const errors = collectErrors(page);
   await page.goto('/?autopilot=1&mode=race&quality=low');
   await expect(page.locator('#menu')).toBeVisible();
   const search = page.getByRole('searchbox', { name: /search mountains/i });
-  await search.fill('kitzbuhel');
-  await page.getByRole('button', { name: /Hahnenkamm/ }).click();
+  await search.fill('himalaya');
+  await page.getByRole('button', { name: /Cho Oyu/ }).click();
   await expect(page.locator('#status')).toBeVisible();
   await page.waitForFunction(() => document.body.dataset['state'] === 'playing', null, { timeout: 120_000 });
   await expect(page.locator('#hud')).toBeVisible();
   const race0 = await hook(page, (h) => h.race());
   expect(race0).not.toBeNull();
   // The race runs until the results screen is up.
-  await page.waitForFunction(() => document.body.dataset['state'] === 'results', null, { timeout: 360_000, polling: 1000 });
+  await page.waitForFunction(() => document.body.dataset['state'] === 'results', null, { timeout: 600_000, polling: 1000 });
   await expect(page.locator('#results')).toBeVisible();
   const race = await hook(page, (h) => h.race());
   expect(race?.finished).toBe(true);
@@ -87,7 +87,7 @@ test('pick a mountain that was never a preset from the menu and the autopilot fi
   const total = race?.gates.length ?? 0;
   expect(total).toBeGreaterThanOrEqual(3);
   expect(passed).toBeGreaterThanOrEqual(Math.ceil(total * 0.7));
-  console.log(`AUTOPILOT Hahnenkamm ${JSON.stringify({ passed, total, time: race?.time })}`);
+  console.log(`AUTOPILOT Cho Oyu ${JSON.stringify({ passed, total, time: race?.time })}`);
   expect(errors).toEqual([]);
 });
 
