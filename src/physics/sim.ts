@@ -5,16 +5,36 @@
 import { TRUNK_RADIUS, type TreeIndex } from '../environment/forest.ts';
 import type { Heightmap } from '../terrain/heightmap.ts';
 import { EDGE_MARGIN_M, type StartSpot } from '../geospatial/startPoint.ts';
-import { createRider, crashRider, speedOf, stepRider, type Ground, type RiderEvent, type RiderInput, type RiderState } from './physics.ts';
+import {
+  createRider,
+  crashRider,
+  DEFAULT_REALISM,
+  speedOf,
+  stepRider,
+  tuningFor,
+  type Ground,
+  type RiderEvent,
+  type RiderInput,
+  type RiderState,
+  type Tuning,
+} from './physics.ts';
 import type { Discipline } from '../core/discipline.ts';
+import { terrainProviderFrom, type SurfaceType, type TerrainProvider } from '../core/interfaces.ts';
 import { NO_KICKERS, type KickerSet } from '../environment/kickers.ts';
 import { TrickScorer, type Callout } from '../gameplay/tricks.ts';
 
 export const SIM_DT = 1 / 120;
 
+/** What the snow is like at a point: 'packed' everywhere until the terrain paints surfaces. */
+export type SurfaceMap = (x: number, z: number) => SurfaceType;
+
+const PACKED_EVERYWHERE: SurfaceMap = () => 'packed';
+
 export class GameSim {
   private nearMap: Heightmap;
   readonly ground: Ground;
+  /** The same ground through the TerrainProvider contract (heights, normals, slope, snow type). */
+  readonly terrain: TerrainProvider;
   readonly start: StartSpot;
   readonly scorer = new TrickScorer();
   rider: RiderState;
@@ -23,6 +43,8 @@ export class GameSim {
   private readonly trees: TreeIndex | null;
   /** The jumps of the race course: part of the ground the rider rides (heights and normals), laid after the terrain loads. */
   private kickerSet: KickerSet = NO_KICKERS;
+  private surfaceMap: SurfaceMap = PACKED_EVERYWHERE;
+  private tuningNow: Tuning = tuningFor(DEFAULT_REALISM);
   private readonly events: RiderEvent[] = [];
   /** Callouts produced by the last step (reused array). */
   readonly callouts: Callout[] = [];
@@ -32,27 +54,20 @@ export class GameSim {
     this.nearMap = near;
     this.start = start;
     this.trees = trees;
-    this.ground = {
-      heightAt: (x, z) => this.nearMap.heightAt(x, z) + this.kickerSet.deltaAt(x, z),
-      normalAt: (x, z, out) => {
-        if (this.kickerSet.inZone(x, z)) {
-          // Around a kicker the normal is that of the real surface (a metre either side), so the rider's line and
-          // the ground agree to the millimetre and the lip launches them every time.
-          const d = 0.5;
-          const hx = (this.nearMap.heightAt(x + d, z) - this.nearMap.heightAt(x - d, z)) / (2 * d);
-          const hz = (this.nearMap.heightAt(x, z + d) - this.nearMap.heightAt(x, z - d)) / (2 * d);
-          const len = Math.hypot(hx, 1, hz);
-          out.x = -hx / len;
-          out.y = 1 / len;
-          out.z = -hz / len;
-        } else {
-          this.nearMap.normalAt(x, z, out);
-        }
+    const legacy = {
+      heightAt: (x: number, z: number): number => this.nearMap.heightAt(x, z) + this.kickerSet.deltaAt(x, z),
+      // The terrain's smoothed normal (no facet creases), tipped by the kickers' exact slope where there is one,
+      // so a ramp curls the rider up and its lip is the one sharp break the take-off test sees.
+      normalAt: (x: number, z: number, out: { x: number; y: number; z: number }) => {
+        this.nearMap.normalAt(x, z, out);
         this.kickerSet.tiltNormal(x, z, out);
         return out;
       },
-      inBounds: (x, z) => this.nearMap.contains(x, z, EDGE_MARGIN_M),
+      inBounds: (x: number, z: number): boolean => this.nearMap.contains(x, z, EDGE_MARGIN_M),
     };
+    this.terrain = terrainProviderFrom(legacy, (x, z) => this.surfaceMap(x, z));
+    const terrain = this.terrain;
+    this.ground = { ...legacy, getSurfaceType: (x, z) => terrain.getSurfaceType(x, z) };
     this.rider = this.freshRider();
   }
 
@@ -63,6 +78,25 @@ export class GameSim {
 
   setKickers(set: KickerSet | null): void {
     this.kickerSet = set ?? NO_KICKERS;
+  }
+
+  /** Where the snow is groomed, packed, powder, ice or rock (null: packed everywhere). Must not allocate. */
+  setSurfaces(map: SurfaceMap | null): void {
+    this.surfaceMap = map ?? PACKED_EVERYWHERE;
+  }
+
+  /** How realistic the riding is, 0 (arcade) to 1 (realistic); takes effect on the next step. */
+  get realism(): number {
+    return this.tuningNow.realism;
+  }
+
+  set realism(r: number) {
+    this.tuningNow = tuningFor(r);
+  }
+
+  /** The numbers the realism setting gives the physics. */
+  get tuning(): Tuning {
+    return this.tuningNow;
   }
 
   /** The heightmap the rider is on. */
@@ -106,7 +140,7 @@ export class GameSim {
   step(input: RiderInput): readonly RiderEvent[] {
     this.events.length = 0;
     const r = this.rider;
-    stepRider(r, input, this.ground, SIM_DT, this.events);
+    stepRider(r, input, this.ground, SIM_DT, this.events, this.tuningNow);
     if (this.trees && r.mode !== 'crashed' && speedOf(r) > 2) {
       const clearance = r.pos.y - this.near.heightAt(r.pos.x, r.pos.z);
       if (clearance < 8 && this.trees.hits(r.pos.x, r.pos.z, TRUNK_RADIUS)) crashRider(r, 'tree', this.events);

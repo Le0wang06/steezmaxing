@@ -9,12 +9,29 @@
 // at the middle of each opening, then through the finish. Free ride keeps the
 // demo above. Given the course's kickers it lines up on each one, takes it straight,
 // does the air its number calls for (a grab, or a spin and a grab) and lands it.
+//
+// It rides at a race pace and checks its speed the way a rider does, with short
+// skidded turns: before a sharp turn, when faster than the pace, and when the
+// ground ahead (a roll, or the next kicker) would throw it into an air that lands
+// harder than its legs absorb. It reads the same Tuning as the physics for that.
 
 import type { Vec3Like } from '../terrain/heightmap.ts';
 import type { Course, CourseLine } from '../gameplay/course.ts';
 import { NO_KICKERS, type Kicker, type KickerSet } from '../environment/kickers.ts';
 import { ridePath } from './ridePath.ts';
-import { PHYS, type Ground, type RiderInput, type RiderState } from './physics.ts';
+import {
+  DEFAULT_TUNING,
+  PHYS,
+  PHYS_BY_DISCIPLINE,
+  airDensity,
+  snowFriction,
+  speedOf,
+  type Ground,
+  type Phys,
+  type RiderInput,
+  type RiderState,
+  type Tuning,
+} from './physics.ts';
 
 export interface AutopilotPlan {
   /** Seconds of straight riding before the turns. */
@@ -47,6 +64,7 @@ type Phase = 'straight' | 'carve' | 'lineup' | 'charge' | 'air' | 'link' | 'line
 
 const n0: Vec3Like = { x: 0, y: 1, z: 0 };
 const n1: Vec3Like = { x: 0, y: 1, z: 0 };
+const n2: Vec3Like = { x: 0, y: 1, z: 0 };
 
 function wrapAngle(a: number): number {
   return Math.atan2(Math.sin(a), Math.cos(a));
@@ -79,17 +97,191 @@ export function timeToLand(s: RiderState, ground: Ground): number {
   return 3;
 }
 
+/** Yaw (radians) a released spin still turns through before touchdown in `toLand` seconds, as it decays. */
+function spinCoast(spinRate: number, toLand: number): number {
+  return (Math.max(0, spinRate) / PHYS.spinDecay) * (1 - Math.exp(-PHYS.spinDecay * Math.max(0, toLand)));
+}
+
+/** Pitch of the surface with normal n along a horizontal direction (radians, negative = downhill). */
+function pitchAlong(n: Vec3Like, dx: number, dz: number): number {
+  return Math.atan(-(n.x * dx + n.z * dz) / Math.max(1e-6, n.y));
+}
+
+/**
+ * Speed into the slope (m/s) at the end of a ballistic flight from (x, y, z) at `speed` along the horizontal
+ * direction (dx, dz) and `pitch` (drag ignored, so a little harder than the real one), and its air time.
+ * Returns impact 0 for a flight that never comes down within 4 s.
+ */
+export function flightLanding(ground: Ground, x: number, y: number, z: number, dx: number, dz: number, pitch: number, speed: number): { impact: number; air: number } {
+  const vh = speed * Math.cos(pitch);
+  const vy = speed * Math.sin(pitch);
+  const g = PHYS.gravity;
+  for (let k = 1; k <= 240; k++) {
+    const t = k / 60;
+    const px = x + dx * vh * t;
+    const pz = z + dz * vh * t;
+    if (y + vy * t - 0.5 * g * t * t > ground.heightAt(px, pz)) continue;
+    const n = ground.normalAt(px, pz, n2);
+    return { impact: Math.max(0, -(dx * vh * n.x + (vy - g * t) * n.y + dz * vh * n.z)), air: t };
+  }
+  return { impact: 0, air: 4 };
+}
+
+/** Speed (m/s) a rider at `speed` has after falling `drop` metres along the snow, less what friction and drag take on the way. */
+function speedAfterDrop(speed: number, drop: number): number {
+  return Math.sqrt(Math.max(0, speed * speed + 2 * PHYS.gravity * drop * (drop > 0 ? SPEED_RIDE.dropKept : 1)));
+}
+
+/**
+ * The first natural air the ground ahead would throw a rider into, riding straight along (dx, dz)
+ * from (x, z) at `speed`: the take-off rule of the physics (the surface curving away faster than
+ * gravity holds the rider to it), then the flight. Returns its landing impact (m/s), or 0 for none.
+ */
+export function terrainAirAhead(ground: Ground, x: number, z: number, dx: number, dz: number, speed: number, lookM: number): number {
+  const g = PHYS.gravity;
+  const y0 = ground.heightAt(x, z);
+  let pitchA = pitchAlong(ground.normalAt(x, z, n0), dx, dz);
+  for (let d = 1; d <= lookM; d++) {
+    const px = x + dx * d;
+    const pz = z + dz * d;
+    const pitchB = pitchAlong(ground.normalAt(px, pz, n1), dx, dz);
+    const kappa = pitchA - pitchB;
+    const pitch = pitchA;
+    pitchA = pitchB;
+    if (kappa <= 0) continue;
+    const y = ground.heightAt(px - dx, pz - dz);
+    const v = speedAfterDrop(speed, y0 - y);
+    if (v * v * kappa <= g * Math.cos(pitch)) continue;
+    const flight = flightLanding(ground, px - dx, y, pz - dz, dx, dz, pitch, v);
+    // A dip the legs soak up is no air.
+    if (flight.air < PHYS.minAir) continue;
+    return flight.impact;
+  }
+  return 0;
+}
+
+/**
+ * The speed (m/s) a rider moving at `speed` at (x, z) has on reaching (toX, toZ), riding straight there
+ * standing up and without braking: gravity along the drawn ground, snow friction, air drag and the speed
+ * governor, a metre at a time. Carving and skidding on the way cost a little more, so it reads a little high.
+ * Returns 0 if the rider would stop on the way.
+ */
+export function coastSpeed(ground: Ground, p: Phys, t: Tuning, x: number, z: number, toX: number, toZ: number, speed: number): number {
+  const dist = Math.hypot(toX - x, toZ - z);
+  if (dist < 1e-3) return speed;
+  const steps = Math.ceil(dist);
+  const ds = dist / steps;
+  const ux = ((toX - x) / dist) * ds;
+  const uz = ((toZ - z) / dist) * ds;
+  const g = PHYS.gravity;
+  let v2 = speed * speed;
+  let h = ground.heightAt(x, z);
+  for (let i = 1; i <= steps; i++) {
+    const px = x + ux * i;
+    const pz = z + uz * i;
+    const hn = ground.heightAt(px, pz);
+    const len = Math.hypot(ds, hn - h);
+    const v = Math.sqrt(v2);
+    const surface = ground.getSurfaceType ? ground.getSurfaceType(px, pz) : 'packed';
+    let decel = snowFriction(surface, v, p) * g * (ds / len) + (airDensity(hn) * p.cdaUpright * v2) / (2 * PHYS.mass);
+    if (t.capDrag > 0 && v > t.capSpeed) decel += t.capDrag * (v - t.capSpeed);
+    v2 += -2 * g * (hn - h) - 2 * decel * len;
+    if (v2 <= 0) return 0;
+    h = hn;
+  }
+  return Math.sqrt(v2);
+}
+
+/** Landing impact (m/s) and air time off a kicker's lip at `lipSpeed`. */
+export function kickerLanding(ground: Ground, k: Kicker, lipSpeed: number): { impact: number; air: number } {
+  const lx = k.x - k.dirX * 0.05;
+  const lz = k.z - k.dirZ * 0.05;
+  const pitch = pitchAlong(ground.normalAt(k.x - k.dirX * 0.3, k.z - k.dirZ * 0.3, n0), k.dirX, k.dirZ);
+  return flightLanding(ground, lx, ground.heightAt(lx, lz), lz, k.dirX, k.dirZ, pitch, lipSpeed);
+}
+
+/**
+ * The speed (m/s) to leave a kicker's lip at, from the flights off it at 6 to 40 m/s: the fastest that lands
+ * within `softImpact`, but enough for `airNeeded` seconds of air; no faster than `paceMps` unless the air needs
+ * it; and never faster than lands within `maxImpact`.
+ */
+export function kickerTargetSpeed(ground: Ground, k: Kicker, softImpact: number, maxImpact: number, airNeeded: number, paceMps: number): number {
+  // Each limit is the top of the run of speeds from the slowest up that stays within it (a flight far past
+  // the landing can come down soft again on the terrain beyond, or not come down at all in the lookup).
+  let soft = 0;
+  let safe = 0;
+  let softRun = true;
+  let safeRun = true;
+  let enough = KICKER_SPEED_MAX;
+  for (let v = KICKER_SPEED_MIN; v <= KICKER_SPEED_MAX; v += 0.5) {
+    const f = kickerLanding(ground, k, v);
+    softRun &&= f.impact <= softImpact;
+    safeRun &&= f.impact <= maxImpact;
+    if (softRun) soft = v;
+    if (safeRun) safe = v;
+    if (f.air >= airNeeded && v < enough) enough = v;
+  }
+  const wanted = Math.min(Math.max(soft, enough), Math.max(paceMps, enough));
+  return safe > 0 ? Math.min(wanted, safe) : wanted;
+}
+
+/** The lip speeds kickerTargetSpeed tries (m/s). */
+const KICKER_SPEED_MIN = 6;
+const KICKER_SPEED_MAX = 40;
+
+/** Tuning for speed: the race pace, and how hard the autopilot lets itself land. */
+export const SPEED_RIDE = {
+  /** Race pace: faster than this the autopilot checks its speed (m/s, about 94 km/h). */
+  cruiseMps: 26,
+  /** It checks its speed while the next air ahead would land harder than this share of Tuning.softImpact. */
+  landShare: 0.85,
+  /** How far ahead it looks for a natural air: at least lookM, or lookS seconds of travel (metres). */
+  lookM: 30,
+  lookS: 2.2,
+  /** Kickers are planned from this far before the align zone (metres), and not braked for in the last noBrakeM before the ramp. */
+  kickerPlanM: 90,
+  noBrakeM: 25,
+  /** What speed checks take off a rider's speed on top of coasting, on average over a run of them (m/s^2): the autopilot brakes for a kicker only once braking that hard all the way to the last brake point would be needed. */
+  checkDecel: 2,
+  /** A kicker's lip speed is chosen to give at least this much air (s), and to land within this share of Tuning.crashImpact at most. */
+  kickerAirS: 1.1,
+  kickerMaxShare: 0.8,
+  /** The autopilot does not brake for an air ahead below this speed (m/s, about 32 km/h). */
+  slowestMps: 9,
+  /** Share of the speed a drop would add that friction and drag leave the rider. */
+  dropKept: 0.8,
+  /** A speed check: a hockey stop for checkOnS of every checkPeriodS seconds, or urgentOnS when far too fast. */
+  checkOnS: 0.3,
+  urgentOnS: 0.45,
+  checkPeriodS: 0.55,
+  /** Far too fast: the speed over the pace, or the impact over the limit, by this share of it. */
+  urgentShare: 0.2,
+  /** The steer that picks a check's side as the brake goes down. */
+  checkSteer: 0.35,
+  /** A check swings towards the line while the travel is further off it than this (radians); nearer, they alternate. */
+  checkLineRad: 0.08,
+  /** The predictions are refreshed this often (s). */
+  refreshS: 0.05,
+} as const;
+
+/** How far before a kicker's ramp the autopilot starts lining up on its axis, at `speed` (metres). */
+function alignReach(speed: number): number {
+  return KICKER_RIDE.alignFromM + speed * KICKER_RIDE.alignS;
+}
+
 /** Tuning for gate-to-gate riding. */
 export const COURSE_RIDE = {
-  /** Steering gain on the heading error, per radian. */
+  /** Steering gain on the heading error, per radian (the free-ride demo and the kicker line-up). */
   steerGain: 2.6,
+  /** On a course, edge (radians) added per radian of heading error on top of the arc's own, times steerGain. */
+  errEdge: 0.15,
   /** Tuck while the heading error is under this (radians) and the opening is further than tuckMinDistM. */
   tuckErrorRad: 0.1,
   tuckMinDistM: 45,
   /** Pure pursuit: the aim point sits this far ahead along the path through the openings (metres + seconds of travel). */
   lookAheadM: 10,
   lookAheadS: 0.45,
-  /** Brake above brakingMps while the aim is this far (radians) off the heading, and the opening is nearer than previewDistM. */
+  /** Brake above brakingMps while the aim is this far (radians) off the travel line, and the opening is nearer than previewDistM. */
   sharpTurnRad: 0.45,
   brakingMps: 18,
   previewDistM: 90,
@@ -123,12 +315,12 @@ export function trickFor(k: Kicker): AirTrick {
 
 /** Tuning for the approach to a kicker. */
 export const KICKER_RIDE = {
-  /** Lining up on the kicker's axis starts this far before its ramp, metres. */
+  /** Lining up on the kicker's axis starts this far before its ramp: alignFromM, plus alignS seconds of travel (metres). */
   alignFromM: 45,
-  /** The aim point on the axis sits this far ahead of the rider's own position along it, metres. */
+  alignS: 1.2,
+  /** The aim point on the axis sits this far ahead of the rider's own position along it: at least aimAheadM, or aimAheadS seconds of travel (metres). */
   aimAheadM: 14,
-  /** Tuck below this speed on the way in (m/s); a jump needs speed. */
-  tuckBelowMps: 17,
+  aimAheadS: 0.8,
   /** The back-up pop: hold the ollie from this far before the lip, let go this far past it (metres), and not later than popToM. */
   popFromM: 1.2,
   releaseAtM: 0.35,
@@ -155,8 +347,21 @@ export class Autopilot {
   private phase: Phase = 'straight';
   private phaseStart = 0;
   private spinAim = 0;
+  /** When the speed predictions were last made (rider time), and what they said: the landing impact of the next air ahead. */
+  private predictedAt = -Infinity;
+  private airAheadImpact = 0;
+  /** When the current speed check started (rider time), or -Infinity when not checking; its side; how far over the limit. */
+  private checkStart = -Infinity;
+  private checkSide = 1;
+  private urgency = 0;
+  /** The kicker being planned (its index) and the lip speed to aim for; how the predicted lip speed compares (share over). */
+  private planned = -1;
+  private plannedSpeed = 0;
+  private lipOver = 0;
   landedTrick = false;
   landedGrab = false;
+  /** The physics' realism setting: how hard a landing the legs absorb. Keep it the same as the sim's. */
+  tuning: Tuning = DEFAULT_TUNING;
 
   constructor(plan: AutopilotPlan = DEFAULT_PLAN) {
     this.plan = plan;
@@ -172,6 +377,11 @@ export class Autopilot {
     this.target = 0;
     this.cursor = 0;
     this.path = course ? ridePath(course) : [];
+    this.predictedAt = -Infinity;
+    this.airAheadImpact = 0;
+    this.checkStart = -Infinity;
+    this.planned = -1;
+    this.lipOver = 0;
   }
 
   /** Index of the gate being aimed at, or the gate count once it is heading for the finish (0 without a course). */
@@ -188,6 +398,11 @@ export class Autopilot {
     this.phase = 'straight';
     this.phaseStart = 0;
     this.spinAim = 0;
+    this.predictedAt = -Infinity;
+    this.airAheadImpact = 0;
+    this.checkStart = -Infinity;
+    this.planned = -1;
+    this.lipOver = 0;
     this.landedTrick = false;
     this.landedGrab = false;
   }
@@ -226,6 +441,7 @@ export class Autopilot {
     if (s.mode === 'air') {
       if (was !== 'air') this.beginKickerAir(s, ground);
       if (this.airTrick) this.readKickerAir(s, ground, input);
+      else input.steer = this.straightenInAir(s);
       return input;
     }
     if (s.mode === 'crashed') return input;
@@ -264,35 +480,151 @@ export class Autopilot {
       aimZ = b.z;
     }
     const want = Math.atan2(aimZ - s.pos.z, aimX - s.pos.x);
+    // The carve steers the board (its heading); the brakes turn the travel line, which a skid leaves behind the board.
     const err = wrapAngle(want - s.heading);
-    input.steer = Math.max(-1, Math.min(1, err * COURSE_RIDE.steerGain));
+    const errTravel = wrapAngle(want - Math.atan2(s.vel.z, s.vel.x));
     input.tuck = Math.abs(err) < COURSE_RIDE.tuckErrorRad && dist > COURSE_RIDE.tuckMinDistM;
+    input.steer = this.steerForArc(s, ground, err, Math.hypot(aimX - s.pos.x, aimZ - s.pos.z), speed, input.tuck);
     // Slow for a sharp turn: the board only grips so hard, and at full speed a bend in the course is a skid and a miss.
-    if (this.target < gates.length && dist < COURSE_RIDE.previewDistM && Math.abs(err) > COURSE_RIDE.sharpTurnRad && speed > COURSE_RIDE.brakingMps) {
+    // A skid turn: brake with the steer held towards the line.
+    if (this.target < gates.length && dist < COURSE_RIDE.previewDistM && Math.abs(errTravel) > COURSE_RIDE.sharpTurnRad && speed > COURSE_RIDE.brakingMps) {
       input.brake = true;
       input.tuck = false;
+      input.steer = Math.sign(errTravel);
+    } else if (this.tooFast(s, ground, speed)) {
+      this.checkSpeed(s, input, errTravel);
+    } else {
+      this.checkStart = -Infinity;
     }
-    this.lineUpOnKicker(s, input, speed);
+    this.lineUpOnKicker(s, input, ground, speed);
     return input;
   }
 
+  /**
+   * The steer that carves the pure-pursuit arc to the aim point: an arc of curvature 2 sin(err) / distance
+   * needs a sideways acceleration v^2 x curvature, so an edge of atan(a / g cos(slope)) once the lean sets
+   * the arc, or the edge whose sidecut arc is that tight when slow (whichever is more), plus a share of
+   * the heading error so the line converges.
+   */
+  private steerForArc(s: RiderState, ground: Ground, err: number, distance: number, speed: number, tuck: boolean): number {
+    const p = PHYS_BY_DISCIPLINE[s.discipline];
+    const kappa = (2 * Math.sin(err)) / Math.max(1, distance);
+    const ny = ground.normalAt(s.pos.x, s.pos.z, n0).y;
+    const lean = Math.atan((speed * speed * Math.abs(kappa)) / (p.gravity * Math.max(0.2, ny)));
+    const sidecut = Math.abs(kappa) * p.sidecutRadius > 1 ? Math.acos(1 / (Math.abs(kappa) * p.sidecutRadius)) : 0;
+    const edge = Math.max(lean, sidecut) * Math.sign(err) + err * COURSE_RIDE.steerGain * COURSE_RIDE.errEdge;
+    return Math.max(-1, Math.min(1, edge / (p.maxEdge * (tuck ? 0.6 : 1))));
+  }
+
+  /**
+   * True while the rider is faster than the race pace, or the next air ahead (off the terrain, or the
+   * next kicker if it is close) would land harder than the legs absorb. Keeps its predictions for
+   * SPEED_RIDE.refreshS, so the cost is a few hundred height lookups twenty times a second.
+   */
+  private tooFast(s: RiderState, ground: Ground, speed: number): boolean {
+    // The race pace does not apply while lining up on a kicker: its own plan says how fast to hit it.
+    const over = this.kickers.ahead(s.pos.x, s.pos.z, alignReach(speed)) ? 0 : speedOf(s) / SPEED_RIDE.cruiseMps - 1;
+    if (s.time - this.predictedAt >= SPEED_RIDE.refreshS) {
+      this.predictedAt = s.time;
+      const horiz = Math.hypot(s.vel.x, s.vel.z) || 1;
+      const dx = s.vel.x / horiz;
+      const dz = s.vel.z / horiz;
+      let lookM = Math.max(SPEED_RIDE.lookM, speed * SPEED_RIDE.lookS);
+      this.airAheadImpact = 0;
+      this.lipOver = 0;
+      const next = this.kickers.ahead(s.pos.x, s.pos.z, KICKER_RIDE.alignFromM + SPEED_RIDE.kickerPlanM);
+      if (next) {
+        // Planning the kicker: the speed it will leave the lip at decides. Natural airs only count up to its ramp.
+        const k = next.kicker;
+        if (this.planned !== k.index) {
+          this.planned = k.index;
+          const soft = this.tuning.softImpact * SPEED_RIDE.landShare;
+          const crash = this.tuning.crashImpact * SPEED_RIDE.kickerMaxShare;
+          this.plannedSpeed = kickerTargetSpeed(ground, k, soft, crash, SPEED_RIDE.kickerAirS, SPEED_RIDE.cruiseMps);
+        }
+        this.lipOver = this.lipSpeed(s, ground, k, next.u) / this.plannedSpeed - 1;
+        lookM = Math.min(lookM, -next.u - 3);
+      }
+      if (lookM > 5) this.airAheadImpact = terrainAirAhead(ground, s.pos.x, s.pos.z, dx, dz, speedOf(s), lookM);
+    }
+    // The air ahead only calls for a check while the rider is going faster than a crawl: below that,
+    // braking more cannot make the landing softer, and the rider would stall on the slope.
+    const kicker = this.kickers.ahead(s.pos.x, s.pos.z, KICKER_RIDE.alignFromM + SPEED_RIDE.kickerPlanM);
+    const crawling = speedOf(s) < SPEED_RIDE.slowestMps;
+    const lip = kicker !== null && kicker.u < -SPEED_RIDE.noBrakeM && !crawling ? this.lipOver : 0;
+    const air = crawling ? 0 : this.airAheadImpact / (this.tuning.softImpact * SPEED_RIDE.landShare) - 1;
+    this.urgency = Math.max(over, lip, air);
+    return this.urgency > 0;
+  }
+
+  /**
+   * The speed (m/s) the rider will leave kicker k's lip at if they brake as late as they can: speed checks
+   * (SPEED_RIDE.checkDecel) all the way to the last brake point noBrakeM before the ramp, then straight in.
+   * `u` is the rider's place along the kicker's axis (0 at the foot of the ramp).
+   */
+  private lipSpeed(s: RiderState, ground: Ground, k: Kicker, u: number): number {
+    const p = PHYS_BY_DISCIPLINE[s.discipline];
+    const lipX = k.x - k.dirX * 0.05;
+    const lipZ = k.z - k.dirZ * 0.05;
+    if (u >= -SPEED_RIDE.noBrakeM) return coastSpeed(ground, p, this.tuning, s.pos.x, s.pos.z, lipX, lipZ, speedOf(s));
+    const back = k.rampLen + SPEED_RIDE.noBrakeM;
+    const bx = k.x - k.dirX * back;
+    const bz = k.z - k.dirZ * back;
+    const atBrakePoint = coastSpeed(ground, p, this.tuning, s.pos.x, s.pos.z, bx, bz, speedOf(s));
+    const braked = Math.sqrt(Math.max(0, atBrakePoint * atBrakePoint - 2 * SPEED_RIDE.checkDecel * Math.hypot(bx - s.pos.x, bz - s.pos.z)));
+    return coastSpeed(ground, p, this.tuning, bx, bz, lipX, lipZ, braked);
+  }
+
+  /**
+   * A speed check: a short hockey stop, then a moment of carving, again while still too fast. A hockey stop
+   * turns the travel line its way, so each one swings to the side the line is on (`errTravel`, radians), or
+   * the other side from the last one when on it, so they cancel out. The steer picks the side as the brake
+   * goes down, then lets go so the board swings right across.
+   */
+  private checkSpeed(s: RiderState, input: RiderInput, errTravel: number): void {
+    if (s.time - this.checkStart >= SPEED_RIDE.checkPeriodS) {
+      this.checkStart = s.time;
+      this.checkSide = Math.abs(errTravel) > SPEED_RIDE.checkLineRad ? Math.sign(errTravel) : -this.checkSide;
+    }
+    input.tuck = false;
+    const on = this.urgency > SPEED_RIDE.urgentShare ? SPEED_RIDE.urgentOnS : SPEED_RIDE.checkOnS;
+    if (s.time - this.checkStart < on) {
+      input.brake = true;
+      input.steer = s.brakeSide === 0 ? this.checkSide * SPEED_RIDE.checkSteer : 0;
+    }
+  }
+
   /** Near a kicker's ramp: steer along its axis (no braking), and tuck if there is not speed enough to jump. */
-  private lineUpOnKicker(s: RiderState, input: RiderInput, speed: number): void {
-    const ahead = this.kickers.ahead(s.pos.x, s.pos.z, KICKER_RIDE.alignFromM);
+  private lineUpOnKicker(s: RiderState, input: RiderInput, ground: Ground, speed: number): void {
+    const ahead = this.kickers.ahead(s.pos.x, s.pos.z, alignReach(speed));
     if (!ahead) return;
     const k = ahead.kicker;
-    // Aim at the point on the axis a little further along than the rider's own place on it.
+    // Aim at the point on the axis a little further along than the rider's own place on it, and carve the arc there.
     const lipU = ahead.u - k.rampLen;
-    const along = lipU + KICKER_RIDE.aimAheadM;
-    const aimX = k.x + k.dirX * along;
-    const aimZ = k.z + k.dirZ * along;
+    const aim = Math.max(KICKER_RIDE.aimAheadM, speed * KICKER_RIDE.aimAheadS);
+    const aimX = k.x + k.dirX * (lipU + aim);
+    const aimZ = k.z + k.dirZ * (lipU + aim);
     const err = wrapAngle(Math.atan2(aimZ - s.pos.z, aimX - s.pos.x) - s.heading);
-    input.steer = Math.max(-1, Math.min(1, err * COURSE_RIDE.steerGain));
-    input.brake = false;
-    input.tuck = speed < KICKER_RIDE.tuckBelowMps;
+    // Speed checks run until noBrakeM before the ramp; from there in it rides straight along the axis and lets it run.
+    if (ahead.u > -SPEED_RIDE.noBrakeM) input.brake = false;
+    if (!input.brake) input.steer = this.steerForArc(s, ground, err, Math.hypot(aimX - s.pos.x, aimZ - s.pos.z), speed, false);
+    // Tuck while lined up and the lip speed would fall short of the plan.
+    input.tuck = !input.brake && this.planned === k.index && this.lipOver < -0.03 && Math.abs(err) < COURSE_RIDE.tuckErrorRad;
     // Back-up pop: a rider still on the snow just past the lip (the ramp's curve did not launch them) pops an ollie.
     // Hold Space for the last metre of the ramp and let go a moment past the lip; it does nothing in the air.
     if (lipU > -KICKER_RIDE.popFromM && lipU < KICKER_RIDE.popToM && speed > 8) input.jump = lipU < KICKER_RIDE.releaseAtM;
+  }
+
+  /** Unplanned air (off a roll, or a check that left the board across the line): turn the board onto the travel line for the landing. */
+  private straightenInAir(s: RiderState): number {
+    const travel = Math.atan2(s.vel.z, s.vel.x);
+    // Land riding forwards or switch, whichever is nearer.
+    const off = wrapAngle(travel - s.heading);
+    const err = Math.abs(off) > Math.PI / 2 ? wrapAngle(off + Math.PI) : off;
+    // Steer towards it, and let the spin coast out as the board comes round.
+    if (Math.abs(err) < 0.05) return 0;
+    const stopping = spinCoast(Math.abs(s.spinRate), 1) * Math.sign(s.spinRate);
+    return Math.max(-1, Math.min(1, (err - stopping) * 3));
   }
 
   /** The moment the rider leaves the snow: off a kicker, pick its trick and aim the spin so the board ends on the travel line. */
@@ -328,7 +660,7 @@ export class Autopilot {
     // steer if it is running long. The grab goes in early, while there is plenty of spin left to do.
     const target = (trick.spinDeg * Math.PI) / 180;
     const remaining = target + this.spinAim - s.spin;
-    const coast = Math.max(0, s.spinRate) / PHYS.spinDecay;
+    const coast = spinCoast(s.spinRate, toLand);
     const grabbing = s.airTime > 0.15 && s.airTime < 0.5 && toLand > 0.45 && remaining > 1.2;
     holdGrab(grabbing);
     if (!grabbing) input.steer = remaining > coast + 0.03 ? 1 : remaining < coast - 0.12 ? -1 : 0;
@@ -416,8 +748,8 @@ export class Autopilot {
         // check it with the opposite steer if it is running long. Melon grab mid-spin.
         const target = (p.spinDeg * Math.PI) / 180;
         const remaining = target + this.spinAim - s.spin;
-        const coast = Math.max(0, s.spinRate) / PHYS.spinDecay;
         const toLand = timeToLand(s, ground);
+        const coast = spinCoast(s.spinRate, toLand);
         input.grab = s.airTime > 0.15 && s.airTime < 0.5 && toLand > 0.45 && remaining > 1.2;
         input.brake = input.grab;
         if (!input.grab) input.steer = remaining > coast + 0.03 ? 1 : remaining < coast - 0.12 ? -1 : 0;

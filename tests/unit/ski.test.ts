@@ -5,7 +5,7 @@ import { Rig } from '../../src/character/rig.ts';
 import { buildRider } from '../../src/character/riderBuild.ts';
 import { SKI, SkiAnimator } from '../../src/character/skiAnimator.ts';
 import { Autopilot, timeToLand } from '../../src/physics/autopilot.ts';
-import { createRider, crashRider, PHYS_BY_DISCIPLINE, SKI_PHYS, speedOf, stepRider, type Ground, type RiderEvent, type RiderInput, type RiderState } from '../../src/physics/physics.ts';
+import { carveRadiusAt, createRider, crashRider, PHYS_BY_DISCIPLINE, SKI_PHYS, speedOf, stepRider, type Ground, type RiderEvent, type RiderInput, type RiderState } from '../../src/physics/physics.ts';
 import { GameSim, SIM_DT } from '../../src/physics/sim.ts';
 import { trailStamps } from '../../src/effects/trailStamps.ts';
 import type { TrailStamp } from '../../src/effects/snowTrailsApi.ts';
@@ -55,7 +55,7 @@ function skiSim(): GameSim {
 const idle = (): RiderInput => ({ steer: 0, tuck: false, brake: false, jump: false, grab: false });
 
 describe('skis: physics', () => {
-  it('carve along the 15 m sidecut: path radius is 15 x cos(edge) within 2%', () => {
+  it('carve: path radius is the 15 m sidecut x cos(edge), or the wider arc the lean balances at speed, within 2%', () => {
     const ground = plane(0);
     for (const steer of [0.35, 0.6, 0.85, 1]) {
       for (const side of [1, -1]) {
@@ -64,6 +64,7 @@ describe('skis: physics', () => {
         const events: RiderEvent[] = [];
         const input = { ...idle(), steer: steer * side };
         const radii: number[] = [];
+        const want: number[] = [];
         let edges = 0;
         for (let k = 0; k < 240; k++) {
           const before = Math.atan2(s.vel.z, s.vel.x);
@@ -73,12 +74,13 @@ describe('skis: physics', () => {
           let turn = Math.atan2(s.vel.z, s.vel.x) - before;
           turn = Math.atan2(Math.sin(turn), Math.cos(turn));
           radii.push((Math.hypot(s.vel.x, s.vel.z) * SIM_DT) / Math.abs(turn));
+          want.push(carveRadiusAt(s.edge, Math.hypot(s.vel.x, s.vel.z), 1, SKI_PHYS));
           edges += Math.abs(s.edge);
           expect(Math.sign(turn)).toBe(side);
         }
         const edge = edges / radii.length;
         const measured = radii.reduce((a, b) => a + b, 0) / radii.length;
-        const expected = SKI_PHYS.sidecutRadius * Math.cos(edge);
+        const expected = want.reduce((a, b) => a + b, 0) / want.length;
         expect(Math.abs(measured / expected - 1), `steer ${steer * side}: R ${measured.toFixed(2)} vs ${expected.toFixed(2)} at edge ${edge.toFixed(3)}`).toBeLessThan(0.02);
         expect(s.skid).toBeLessThan(0.05);
       }

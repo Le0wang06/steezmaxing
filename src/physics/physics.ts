@@ -1,6 +1,9 @@
-// steezmaxing rider physics: an arcade snowboard and ski model on a heightfield.
-// Pure TypeScript, no rendering, deterministic for a given input sequence and
-// time step, so it runs the same in the browser, in tests and in scripts.
+// steezmaxing rider physics: a snowboard and ski model on a heightfield,
+// grounded in measured snow and body mechanics and tuned for play. Pure
+// TypeScript, no rendering, no allocation in a step, deterministic for a given
+// input sequence and time step, so it runs the same in the browser, in tests and
+// in scripts. docs/PHYSICS.md has every rule, the number we use, its source and
+// the test that checks it.
 //
 // Conventions: x east, z south, y up (metres). Heading is the board's nose
 // direction in radians measured from +x towards +z, so the nose points along
@@ -8,25 +11,37 @@
 // to their right as seen by the chase camera. The rider rides regular (left
 // foot towards the nose) and faces the toe edge, which is on the nose's right.
 //
-// Carving follows the board's sidecut: an edged board bends into an arc of
-// radius R = sidecut radius x cos(edge angle) and the board turns along it.
-// The snow can only push sideways so hard (the grip limit); past it the board
-// skids, the turn widens and speed scrubs. docs/MOVEMENT.md has every formula.
+// Carving: an edged board bends into an arc of radius R = sidecut radius x
+// cos(edge) (Jentschura & Fahrbach 2004), the tightest arc it can carve. The
+// rider balances the sideways push by leaning, a = g cos(slope) tan(edge), so at
+// speed the arc they can hold is the wider v^2 / a. The board carves the wider of
+// the two. The snow can only push sideways so hard (the grip limit, set by the
+// snow type); past it the board skids, the turn widens and speed scrubs.
 //
 // Skis use the same model with their own numbers (PHYS_BY_DISCIPLINE): both
-// skis edge together and carve on a 15 m sidecut, hold more grip, and the
-// brake is a snowplough at low speed and a hockey stop at speed. For skis the
-// heading is where the ski tips point and the skier faces; the edge is + when
-// the skis tip onto their right edges (a right turn), like the board's toe edge.
+// skis edge together and carve on a 15 m sidecut, hold more grip, tuck lower,
+// and the brake is a snowplough at low speed and a hockey stop at speed. For
+// skis the heading is where the ski tips point and the skier faces; the edge is
+// + when the skis tip onto their right edges (a right turn), like the board's toe edge.
+//
+// How arcade or realistic the riding is (ollie height, landing tolerance, grip,
+// edge response, a speed governor) is one number, the realism, turned into a
+// Tuning by tuningFor(). GameSim holds one; the default is DEFAULT_REALISM.
 
 import type { Vec3Like } from '../terrain/heightmap.ts';
 import type { Discipline } from '../core/discipline.ts';
+import type { SurfaceType } from '../core/interfaces.ts';
 
 export interface Ground {
   heightAt(x: number, z: number): number;
   normalAt(x: number, z: number, out: Vec3Like): Vec3Like;
   /** True while (x, z) is inside the ridable area. */
   inBounds(x: number, z: number): boolean;
+  /**
+   * What the snow is like at (x, z), as TerrainProvider.getSurfaceType reports it.
+   * Optional: a ground without it is 'packed' everywhere. Must not allocate.
+   */
+  getSurfaceType?(x: number, z: number): SurfaceType;
 }
 
 /** One physics step of input: a plain serialisable struct, so runs can be recorded and replayed. */
@@ -62,8 +77,13 @@ export type RiderEvent =
       /** The grab held longest in this air (at least PHYS.minGrabTime), or null. */
       grab: GrabName | null;
       grabTime: number;
-      /** Speed into the slope at touchdown, m/s. */
+      /** Speed into the slope at touchdown, m/s. The equivalent fall height is impact^2 / 2g. */
       impact: number;
+      /**
+       * The impact was more than the legs absorb cleanly (Tuning.softImpact): speed lost, a wobble.
+       * The physics always sets it; optional so events built elsewhere (tests, replays) stay valid.
+       */
+      hard?: boolean;
     }
   | { type: 'crash'; reason: 'misaligned' | 'impact' | 'tree'; airTime: number; spinDeg: number }
   | { type: 'recovered' }
@@ -88,7 +108,7 @@ export interface RiderState {
   skid: number;
   /** Direction of travel relative to the nose on the ground: +1 forwards, -1 switch. */
   stance: number;
-  /** 0..1 smoothed tuck and brake (the hockey stop), for the animation. */
+  /** 0..1 smoothed tuck and brake (the board's heelside hockey stop, or the skis' hockey stop), for the animation. */
   tuck: number;
   brake: number;
   /** Skis: 0..1 smoothed snowplough. Always 0 on a board. */
@@ -104,7 +124,7 @@ export interface RiderState {
   poleZ: number;
   /** True on the one step the pole tip touches the snow. */
   poleTouch: boolean;
-  /** 0..1, how far the rider is crouched (tuck or ollie charge). */
+  /** 0..1, how far the rider is crouched (tuck, ollie charge, a landing soaked up). */
   crouch: number;
   /** 0..1 ollie charge. */
   charge: number;
@@ -131,37 +151,43 @@ export interface RiderState {
   normal: Vec3Like;
   /** Seconds since the run started. */
   time: number;
+  /** The snow under the rider (the last ground contact): what grips and slows them. */
+  surface: SurfaceType;
 }
 
 export const PHYS = {
   gravity: 9.81,
-  /** About 100 km/h. */
-  maxSpeed: 27.8,
-  /** Extra deceleration per m/s above maxSpeed. */
-  overspeedDrag: 9,
-  snowFriction: 0.045,
-  brakeFriction: 0.42,
-  /** Quadratic air drag coefficients (per metre). */
-  dragUpright: 0.006,
-  dragTuck: 0.0035,
+  /** Rider and gear (kg): what air drag pushes against. */
+  mass: 80,
+  /**
+   * Snow friction is lowest at about this speed (m/s) and rises by frictionPerMps per m/s
+   * above it (Wolfsperger et al. 2021: minimum at 3.3 to 7.9 m/s, then +0.001 to 0.002 per m/s on winter snow).
+   */
+  frictionMinSpeed: 7,
+  frictionPerMps: 0.001,
+  /** Board friction against the snow's ski friction (0.060 vs 0.054 on the same snow, Wolfsperger et al. 2021). */
+  frictionScale: 1.11,
+  /** Drag area CdA (m^2) standing and in a tuck. */
+  cdaUpright: 0.62,
+  cdaTuck: 0.38,
 
-  /** Sidecut radius of the board (m). Carve radius = sidecutRadius x cos(edge). */
+  /** Sidecut radius of the board (m). Tightest carve = sidecutRadius x cos(edge). */
   sidecutRadius: 7.6,
   /** Largest edge angle the rider can put the board on (rad, 65 degrees). */
   maxEdge: 1.13,
   /** Edge angle below which the board runs on its base and does not carve (rad, 5 degrees). */
   edgeEngage: 0.087,
-  /** Rate the edge angle builds while steering, and relaxes when released (rad/s). */
-  edgeRate: 2.6,
-  edgeRelease: 4.5,
-  /** Lateral grip limit of an edged board, in g (scaled by the slope's normal load). */
+  /** Rate the edge angle builds while steering, and relaxes when released (rad/s), at Tuning.edgeResponse 1. */
+  edgeRate: 3.2,
+  edgeRelease: 5,
+  /** Lateral grip limit of an edged board on packed snow, in g (scaled by the slope's normal load and the snow). */
   gripG: 2.4,
   /** Share of the grip available with the board flat on its base. */
   flatGrip: 0.55,
   /** Rate the edge removes sideways velocity while it holds (1/s): high, so a clean carve barely slips. */
   edgeGrip: 30,
   /** Share of the kinetic energy kept when sideways speed is redirected: carving vs skidding. */
-  carveEfficiency: 0.95,
+  carveEfficiency: 0.99,
   skidEfficiency: 0.55,
   /** Extra deceleration while skidding, in g at full skid. */
   skidDrag: 0.18,
@@ -176,15 +202,16 @@ export const PHYS = {
   /** Rate the board straightens towards the travel line after a skid or sketchy landing (1/s). */
   alignRate: 4,
 
-  /** Heelside hockey stop: board yaw from the travel line (rad), edge (rad) and pivot rate (1/s). */
+  /** Hockey stop: board yaw from the travel line (rad), edge (rad) and pivot rate (1/s). */
   brakeYaw: 1.25,
+  /** Brake with a steer the same way: a skid turn, the gear less far across the travel line (rad). */
+  skidTurnYaw: 0.6,
   brakeEdge: 0.45,
   brakePivot: 7,
-  /** Hardest the skid of a hockey stop can decelerate, in g. */
-  brakeG: 1.1,
+  /** Hardest the scraping edge of a hockey stop pushes, in g on packed snow, on any slope (up to the edge's hold). */
+  brakeG: 0.9,
 
-  ollieBase: 3.2,
-  ollieCharge: 2.8,
+  /** Seconds of holding the ollie for a full charge. */
   ollieChargeTime: 0.5,
   /** Max air spin rate (rad/s), about 545 degrees per second. */
   spinRate: 9.5,
@@ -196,13 +223,16 @@ export const PHYS = {
   windupRate: 4,
   /** A grab counts once held this long (s). */
   minGrabTime: 0.2,
-  /** Board within this angle of the travel line lands clean (degrees); halved when still grabbing. */
-  cleanLandingDeg: 32,
-  /** Hardest survivable impact speed into the slope (m/s). */
-  maxImpact: 15,
   crashDuration: 1.8,
   /** Air time below this is a bump, not a jump (no tricks, no callouts). */
   minTrickAir: 0.35,
+  /** Take-off: the legs soak up a dip whose flight would rise less than this above the snow (m), or land sooner than minAir (s). */
+  absorbM: 0.12,
+  minAir: 0.25,
+  /** Take-off: the ground's curvature is read over at least this much of the travel line ahead (m). */
+  takeoffLookM: 0.5,
+  /** Landing: tangential speed lost per m/s of impact (the snow scraped while the legs absorb it). */
+  landFriction: 0.1,
 } as const;
 
 /** Constants that differ between a board and skis. */
@@ -218,9 +248,11 @@ export type GearPhys = Pick<
   | 'skidPivot'
   | 'maxSkidSlip'
   | 'pivotRate'
-  | 'dragUpright'
-  | 'dragTuck'
+  | 'frictionScale'
+  | 'cdaUpright'
+  | 'cdaTuck'
   | 'brakeYaw'
+  | 'skidTurnYaw'
   | 'brakeEdge'
   | 'brakePivot'
   | 'brakeG'
@@ -264,28 +296,31 @@ export const BOARD_PHYS: Phys = {
 
 /**
  * Skis (about 1.7 m, 15 m sidecut): a longer carve than the board, more edge
- * grip before they skid, a lower top edge angle, a slipperier tuck, and a
- * snowplough for slow speeds.
+ * grip before they skid, a lower top edge angle, a much lower tuck (a skier
+ * folds forward, a snowboarder stands sideways), a little less snow friction,
+ * and a snowplough for slow speeds.
  */
 export const SKI_PHYS: Phys = {
   ...BOARD_PHYS,
   discipline: 'ski',
+  frictionScale: 1,
+  cdaUpright: 0.65,
+  cdaTuck: 0.24,
   sidecutRadius: 15,
   maxEdge: 1.05,
-  edgeRate: 3.0,
-  edgeRelease: 5.0,
+  edgeRate: 3.6,
+  edgeRelease: 5.5,
   gripG: 2.9,
   flatGrip: 0.5,
   edgeGrip: 34,
   skidPivot: 0.5,
   maxSkidSlip: 0.26,
   pivotRate: 2.2,
-  dragUpright: 0.0062,
-  dragTuck: 0.003,
   brakeYaw: 1.3,
+  skidTurnYaw: 0.6,
   brakeEdge: 0.55,
   brakePivot: 7.5,
-  brakeG: 1.25,
+  brakeG: 1,
   ploughMaxSpeed: 9,
   ploughFriction: 0.42,
   ploughDrag: 0.25,
@@ -298,6 +333,112 @@ export const SKI_PHYS: Phys = {
 };
 
 export const PHYS_BY_DISCIPLINE: Readonly<Record<Discipline, Phys>> = { snowboard: BOARD_PHYS, ski: SKI_PHYS };
+
+/** How each kind of snow grips and slows: ski friction coefficient (the board's is frictionScale x this) and a grip multiplier. */
+export interface SurfacePhys {
+  /** Coefficient of sliding friction at its lowest (skis). */
+  readonly friction: number;
+  /** Multiplies the gear's edge grip and the brake's. */
+  readonly grip: number;
+}
+
+/**
+ * The snow table. Friction from Wolfsperger et al. 2021 (skiers' averages: mid-temperature winter
+ * snow 0.042 to 0.045, cold winter snow 0.052 to 0.059, during a snowfall 0.079, dry spring snow
+ * from 0.028). Grip is relative to packed snow; Mossner et al. 2013 measured the shear strength that
+ * decides carve against skid from 0.04 N/mm^2 in fresh snow to 0.30 on a hard glacier slope.
+ */
+export const SURFACE_PHYS: Readonly<Record<SurfaceType, SurfacePhys>> = {
+  groomed: { friction: 0.045, grip: 1.1 },
+  packed: { friction: 0.052, grip: 1 },
+  powder: { friction: 0.085, grip: 0.8 },
+  ice: { friction: 0.03, grip: 0.45 },
+  rock: { friction: 0.35, grip: 0.35 },
+};
+
+/** How realistic the riding is: 0 = arcade, 1 = realistic. The game's default. */
+export const DEFAULT_REALISM = 0.5;
+
+/** The parts of the riding that the realism setting moves. Precomputed: the step reads it, never builds it. */
+export interface Tuning {
+  /** 0 = arcade .. 1 = realistic. */
+  readonly realism: number;
+  /** Ollie pop speeds (m/s): a tap, and the extra a full charge adds. */
+  readonly ollieBase: number;
+  readonly ollieCharge: number;
+  /** Speed into the slope (m/s) the legs absorb cleanly, and the most a rider lands without going down. */
+  readonly softImpact: number;
+  readonly crashImpact: number;
+  /** Board within this angle of the travel line lands clean (degrees); 20 more is a wipeout. */
+  readonly cleanLandingDeg: number;
+  /** Multiplies the snow's edge grip and the brake. */
+  readonly gripScale: number;
+  /** Multiplies how fast the edge comes on and off. */
+  readonly edgeResponse: number;
+  /** Speed governor: above capSpeed (m/s) an extra capDrag (1/s) per m/s over it. capDrag 0 = none (realistic). */
+  readonly capSpeed: number;
+  readonly capDrag: number;
+}
+
+/** The two ends of the realism setting. Heights in metres, impacts in m/s into the slope. */
+export const REALISM_ENDS = {
+  arcade: { ollieTapM: 0.55, ollieFullM: 1.4, softImpact: 8.5, crashImpact: 15, cleanLandingDeg: 36, gripScale: 1.15, edgeResponse: 1.15 },
+  /**
+   * Realistic: an ollie of 0.2 to 0.45 m (skaters' countermovement jump 44 cm, da Silva et al. 2007);
+   * the legs absorb up to an equivalent fall height of 1.5 m (5.4 m/s, Minetti via Petrone et al. 2017),
+   * and 3.7 m (8.5 m/s) is inside the 3 to 10 m where Petrone et al. place severe injuries.
+   */
+  realistic: { ollieTapM: 0.2, ollieFullM: 0.45, softImpact: 5.4, crashImpact: 8.5, cleanLandingDeg: 22, gripScale: 0.85, edgeResponse: 0.85 },
+  /**
+   * The speed governor: above capSpeed an extra drag of capDrag (1/s) per m/s over it. Arcade holds
+   * 110 km/h firmly (capDrag 9); the default lets speed run to about 130 km/h and leans on it gently
+   * (capDrag 2.25); realistic has none, so a tuck on a 30 degree slope runs on to about 150 km/h.
+   */
+  capSpeedArcade: 30.6,
+  capSpeedRealistic: 41.6,
+  capDragArcade: 9,
+} as const;
+
+/** The tuning for a realism from 0 (arcade) to 1 (realistic); anything else is clamped, NaN is the default. */
+export function tuningFor(realism: number): Tuning {
+  const r = Number.isFinite(realism) ? Math.max(0, Math.min(1, realism)) : DEFAULT_REALISM;
+  const a = REALISM_ENDS.arcade;
+  const b = REALISM_ENDS.realistic;
+  const mix = (from: number, to: number): number => from + (to - from) * r;
+  const g = PHYS.gravity;
+  const ollieBase = Math.sqrt(2 * g * mix(a.ollieTapM, b.ollieTapM));
+  return {
+    realism: r,
+    ollieBase,
+    ollieCharge: Math.sqrt(2 * g * mix(a.ollieFullM, b.ollieFullM)) - ollieBase,
+    softImpact: mix(a.softImpact, b.softImpact),
+    crashImpact: mix(a.crashImpact, b.crashImpact),
+    cleanLandingDeg: mix(a.cleanLandingDeg, b.cleanLandingDeg),
+    gripScale: mix(a.gripScale, b.gripScale),
+    edgeResponse: mix(a.edgeResponse, b.edgeResponse),
+    capSpeed: mix(REALISM_ENDS.capSpeedArcade, REALISM_ENDS.capSpeedRealistic),
+    capDrag: REALISM_ENDS.capDragArcade * (1 - r) * (1 - r),
+  };
+}
+
+export const DEFAULT_TUNING: Tuning = tuningFor(DEFAULT_REALISM);
+
+/**
+ * Air density (kg/m^3) at an altitude (m), from the NASA Glenn standard troposphere:
+ * T = 15.04 - 0.00649 h (C), p = 101.29 [(T + 273.1) / 288.08]^5.256 (kPa), rho = p / (0.2869 (T + 273.1)).
+ * About 1.22 at sea level, 1.0 at 2,000 m, 0.66 at 6,000 m. Clamped to the troposphere (0 to 11,000 m).
+ */
+export function airDensity(altitudeM: number): number {
+  const h = Math.max(0, Math.min(11000, Number.isFinite(altitudeM) ? altitudeM : 0));
+  const t = 15.04 - 0.00649 * h + 273.1;
+  const p = 101.29 * Math.pow(t / 288.08, 5.256);
+  return p / (0.2869 * t);
+}
+
+/** Snow friction coefficient for the gear on a surface at a speed. */
+export function snowFriction(surface: SurfaceType, speed: number, p: Phys = BOARD_PHYS): number {
+  return SURFACE_PHYS[surface].friction * p.frictionScale + PHYS.frictionPerMps * Math.max(0, speed - PHYS.frictionMinSpeed);
+}
 
 export function createRider(x: number, y: number, z: number, heading: number, discipline: Discipline = 'snowboard'): RiderState {
   return {
@@ -337,6 +478,7 @@ export function createRider(x: number, y: number, z: number, heading: number, di
     crashTime: 0,
     normal: { x: 0, y: 1, z: 0 },
     time: 0,
+    surface: 'packed',
   };
 }
 
@@ -344,16 +486,27 @@ export function speedOf(s: RiderState): number {
   return Math.hypot(s.vel.x, s.vel.y, s.vel.z);
 }
 
-/** Carve radius (m) of the gear on its edge: R = sidecut x cos(edge). Infinite below the engage angle. */
+/** Tightest carve radius (m) of the gear on its edge, set by the sidecut: R = sidecut x cos(edge). Infinite below the engage angle. */
 export function carveRadius(edge: number, p: Phys = BOARD_PHYS): number {
   const a = Math.abs(edge);
   return a < p.edgeEngage ? Number.POSITIVE_INFINITY : p.sidecutRadius * Math.cos(a);
 }
 
-/** Lateral grip limit in m/s^2 for an edge angle on a slope whose normal has vertical component ny. */
-export function gripLimit(edge: number, ny: number, p: Phys = BOARD_PHYS): number {
+/**
+ * Radius (m) the gear carves at a speed: the sidecut's arc, or the wider arc the rider's lean can
+ * balance, v^2 / (g ny tan(edge)), whichever is wider. ny is the slope normal's vertical component.
+ */
+export function carveRadiusAt(edge: number, speed: number, ny = 1, p: Phys = BOARD_PHYS): number {
+  const a = Math.abs(edge);
+  if (a < p.edgeEngage) return Number.POSITIVE_INFINITY;
+  const balance = (speed * speed) / (p.gravity * Math.max(0.05, ny) * Math.tan(Math.min(a, 1.45)));
+  return Math.max(p.sidecutRadius * Math.cos(a), balance);
+}
+
+/** Lateral grip limit in m/s^2 for an edge angle on a slope whose normal has vertical component ny, on snow gripping `surfaceGrip` times packed. */
+export function gripLimit(edge: number, ny: number, p: Phys = BOARD_PHYS, surfaceGrip = 1): number {
   const hold = p.flatGrip + (1 - p.flatGrip) * smoothstep(0, 0.25, Math.abs(edge));
-  return p.gripG * p.gravity * ny * hold;
+  return p.gripG * p.gravity * ny * hold * surfaceGrip;
 }
 
 /** Absolute spin in degrees rounded to the nearest 180. */
@@ -371,6 +524,8 @@ export function boardOffsetDeg(heading: number, dirX: number, dirZ: number): num
 
 const scratchN: Vec3Like = { x: 0, y: 1, z: 0 };
 const scratchAhead: Vec3Like = { x: 0, y: 1, z: 0 };
+const scratchF: Vec3Like = { x: 1, y: 0, z: 0 };
+const scratchFall: Vec3Like = { x: 0, y: 1, z: 0 };
 
 function dot(a: Vec3Like, b: Vec3Like): number {
   return a.x * b.x + a.y * b.y + a.z * b.z;
@@ -385,8 +540,8 @@ function wrapAngle(a: number): number {
   return Math.atan2(Math.sin(a), Math.cos(a));
 }
 
-/** Board nose direction projected into the plane with normal n, normalised. */
-function boardForward(heading: number, n: Vec3Like): Vec3Like {
+/** Board nose direction projected into the plane with normal n, normalised, written into out. */
+function boardForward(heading: number, n: Vec3Like, out: Vec3Like): Vec3Like {
   const fx = Math.cos(heading);
   const fz = Math.sin(heading);
   const d = fx * n.x + fz * n.z;
@@ -394,7 +549,10 @@ function boardForward(heading: number, n: Vec3Like): Vec3Like {
   const y = -n.y * d;
   const z = fz - n.z * d;
   const len = Math.hypot(x, y, z) || 1;
-  return { x: x / len, y: y / len, z: z / len };
+  out.x = x / len;
+  out.y = y / len;
+  out.z = z / len;
+  return out;
 }
 
 /** Pitch of the smoothed surface along a horizontal direction (radians, negative = downhill). */
@@ -413,28 +571,56 @@ function moveTowards(current: number, target: number, rate: number, dt: number):
   return Math.abs(d) <= max ? target : current + Math.sign(d) * max;
 }
 
+function surfaceAt(ground: Ground, x: number, z: number): SurfaceType {
+  return ground.getSurfaceType ? ground.getSurfaceType(x, z) : 'packed';
+}
+
+/**
+ * Whether a ballistic path from (x, y, z) with velocity v makes a real air over the drawn ground
+ * (drag ignored, sampled every 1/60 s for up to a second): it rises more than `rise` above the snow
+ * and stays off it for at least `minAir` seconds. A path that comes back within 3 cm of the snow sooner
+ * (a dip, or the ground rising to meet it) is not one: the legs soak it up.
+ */
+function makesAir(ground: Ground, x: number, y: number, z: number, vx: number, vy: number, vz: number, g: number, rise: number, minAir: number): boolean {
+  let best = 0;
+  for (let k = 1; k <= 60; k++) {
+    const t = k / 60;
+    const d = y + vy * t - 0.5 * g * t * t - ground.heightAt(x + vx * t, z + vz * t);
+    if (d > best) best = d;
+    if (best > rise && t >= minAir) return true;
+    if (d < -0.03) return false;
+  }
+  return best > rise;
+}
+
 /**
  * Advances the rider by dt seconds. Events that happened during the step are
- * pushed onto `events`.
+ * pushed onto `events`. `tuning` is the realism setting's numbers (tuningFor);
+ * the same input, ground, dt and tuning always give the same result.
  */
-export function stepRider(s: RiderState, input: RiderInput, ground: Ground, dt: number, events: RiderEvent[]): void {
+export function stepRider(s: RiderState, input: RiderInput, ground: Ground, dt: number, events: RiderEvent[], tuning: Tuning = DEFAULT_TUNING): void {
   s.time += dt;
   const p = PHYS_BY_DISCIPLINE[s.discipline];
   const steer = Number.isFinite(input.steer) ? Math.max(-1, Math.min(1, input.steer)) : 0;
   s.poleTouch = false;
   s.poleTime += dt;
-  // Brake: a board always hockey-stops; skis plough when slow and hockey-stop
-  // when fast, chosen when S goes down and kept while it is held.
+  // Brake: a board hockey-stops on its heel edge, or skids into a turn when steered;
+  // skis plough when slow and hockey-stop when fast. The side is chosen when the
+  // brake goes down and kept while it is held, until the steer is pushed firmly the
+  // other way: then the gear pivots through to skid that way instead.
   const braking = input.brake && s.mode === 'ground';
   if (!braking) s.brakeSide = 0;
   else if (s.brakeSide === 0 && s.plough < 0.01) s.brakeSide = brakeSideFor(s, steer, ground, p);
+  else if (s.brakeSide !== 0 && steer * s.brakeSide < -0.5) s.brakeSide = Math.sign(steer);
   const ploughing = braking && s.brakeSide === 0 ? 1 : 0;
+  // The board's hockey-stop pose is heelside only: a toeside skid shows as a skidding carve instead.
+  const brakePose = braking && !ploughing && (p.discipline === 'ski' || s.brakeSide === -s.stance) ? 1 : 0;
   s.tuck = approach(s.tuck, input.tuck ? 1 : 0, 8, dt);
-  s.brake = approach(s.brake, braking && !ploughing ? 1 : 0, 8, dt);
+  s.brake = approach(s.brake, brakePose, 8, dt);
   s.plough = approach(s.plough, ploughing, 8, dt);
   if (s.mode === 'crashed') stepCrashed(s, ground, dt, events);
-  else if (s.mode === 'air') stepAir(s, steer, input, ground, dt, events, p);
-  else stepGround(s, steer, input, ground, dt, events, p);
+  else if (s.mode === 'air') stepAir(s, steer, input, ground, dt, events, p, tuning);
+  else stepGround(s, steer, input, ground, dt, events, p, tuning);
 
   if (!ground.inBounds(s.pos.x, s.pos.z)) {
     // Push back inside and stop: the mapped area ends here.
@@ -447,18 +633,17 @@ export function stepRider(s: RiderState, input: RiderInput, ground: Ground, dt: 
   }
 }
 
-const scratchFall: Vec3Like = { x: 0, y: 1, z: 0 };
-
 /**
- * Which way a brake swings the gear across the travel line. A board always
- * stops on its heel edge (-stance: swinging left when riding forwards). Skis
- * below ploughMaxSpeed plough (0); faster they swing to the steered side, or
- * else uphill, so the stop also turns out of the fall line.
+ * Which way a brake swings the gear across the travel line. With a steer held it
+ * swings that way (a skid turn). Otherwise a board stops on its heel edge
+ * (-stance: swinging left when riding forwards); skis below ploughMaxSpeed
+ * plough (0), and faster swing uphill, so the stop also turns out of the fall line.
  */
 function brakeSideFor(s: RiderState, steer: number, ground: Ground, p: Phys): number {
+  const slow = p.ploughMaxSpeed > 0 && Math.hypot(s.vel.x, s.vel.z) < p.ploughMaxSpeed;
+  if (slow) return 0;
+  if (Math.abs(steer) > 0.2) return Math.sign(steer);
   if (p.ploughMaxSpeed <= 0) return -s.stance || -1;
-  if (Math.hypot(s.vel.x, s.vel.z) < p.ploughMaxSpeed) return 0;
-  if (steer !== 0) return Math.sign(steer);
   const n = ground.normalAt(s.pos.x, s.pos.z, scratchFall);
   // Downhill is along (n.x, n.z); the heading's right is (-sin h, cos h).
   const downhillRight = -Math.sin(s.heading) * n.x + Math.cos(s.heading) * n.z;
@@ -473,6 +658,7 @@ function stepGround(
   dt: number,
   events: RiderEvent[],
   p: Phys,
+  t: Tuning,
 ): void {
   const G = p.gravity;
   const n = ground.normalAt(s.pos.x, s.pos.z, scratchN);
@@ -481,6 +667,9 @@ function stepGround(
   s.normal.z = n.z;
   s.sinceLand += dt;
   s.grab = null;
+  s.surface = surfaceAt(ground, s.pos.x, s.pos.z);
+  const snow = SURFACE_PHYS[s.surface];
+  const grip = snow.grip * t.gripScale;
 
   // Keep velocity in the tangent plane.
   const vn = dot(s.vel, n);
@@ -489,14 +678,16 @@ function stepGround(
   let vz = s.vel.z - n.z * vn;
   let speed = Math.hypot(vx, vy, vz);
 
-  let f = boardForward(s.heading, n);
+  let f = boardForward(s.heading, n, scratchF);
   let vf = vx * f.x + vy * f.y + vz * f.z;
   if (Math.abs(vf) > 0.5) s.stance = vf >= 0 ? 1 : -1;
-  // A hockey stop (board or skis); a snowplough is handled on its own below.
+  // A hockey stop or skid turn (board or skis); a snowplough is handled on its own below.
   const ploughing = input.brake && s.brakeSide === 0;
   const braking = input.brake && !ploughing;
-  // Board: the heel edge, whatever the stance. Skis: the edge on the side they swing to.
-  const brakeEdge = p.discipline === 'ski' ? s.brakeSide * p.brakeEdge : -p.brakeEdge;
+  // The swing: right across the travel line for a hockey stop, less far (a skid turn) with a steer held the same way.
+  const swingYaw = steer * s.brakeSide > 0.2 ? p.skidTurnYaw : p.brakeYaw;
+  // The edge that trails the slide digs in: toe (+) when a forwards board swings right, heel when it swings left.
+  const brakeEdge = s.brakeSide * s.stance * p.brakeEdge;
 
   // Edge angle: builds while steering towards the edge that turns the rider the
   // way they steer (toe edge for right when riding forwards), relaxes when released.
@@ -504,15 +695,18 @@ function stepGround(
   // A snowplough holds the skis' inside edges against each other: no carve.
   const edgeScale = (input.tuck ? 0.6 : 1) * (input.jump ? 0.25 : 1);
   const edgeTarget = braking ? brakeEdge : ploughing ? 0 : steer * s.stance * p.maxEdge * edgeScale;
-  const rate = Math.abs(edgeTarget) > Math.abs(s.edge) && Math.sign(edgeTarget) !== -Math.sign(s.edge) ? p.edgeRate : p.edgeRelease;
-  s.edge = moveTowards(s.edge, edgeTarget, rate, dt);
+  const building = Math.abs(edgeTarget) > Math.abs(s.edge) && Math.sign(edgeTarget) !== -Math.sign(s.edge);
+  s.edge = moveTowards(s.edge, edgeTarget, (building ? p.edgeRate : p.edgeRelease) * t.edgeResponse, dt);
 
-  // Board yaw. A carving board turns along its sidecut arc at |vf| / R. Over the
-  // grip limit the travel line can only bend at aGrip / v; the board turns a
-  // little faster than that (a skid) until the slip angle reaches maxSkidSlip.
-  const radius = carveRadius(s.edge, p);
+  // Board yaw. A carving board turns along its arc at |vf| / R: the sidecut's
+  // arc at low speed, the arc the rider's lean balances at speed. Over the grip
+  // limit the travel line can only bend at aGrip / v; the board turns a little
+  // faster than that (a skid) until the slip angle reaches maxSkidSlip.
+  const radius = carveRadiusAt(s.edge, Math.abs(vf), n.y, p);
   const kappa = Number.isFinite(radius) ? Math.sign(s.edge) / radius : 0;
-  const aGrip = braking ? p.brakeG * G * n.y : gripLimit(s.edge, n.y, p);
+  // A scraping edge pushes as hard as the rider leans against it (brakeG body weights), whatever the
+  // slope, up to what the set edge holds: so a rider can check their speed on a steep face too.
+  const aGrip = braking ? Math.min(p.brakeG * G, gripLimit(brakeEdge, n.y, p)) * grip : gripLimit(s.edge, n.y, p, grip);
   const omegaCarve = vf * kappa;
   const aReq = Math.abs(vf * omegaCarve);
   // side = f x n, towards the toe edge (the nose's right).
@@ -534,11 +728,9 @@ function stepGround(
   // A steered snowplough turns slowly, by weighting one ski, at any speed.
   if (ploughing) yawRate += steer * s.stance * p.ploughTurn * s.plough;
   if (braking && speed > 0.5) {
-    // Hockey stop: swing across the travel line onto the braking edge (a
-    // board: the heel edge, swinging left when riding forwards; skis: the side picked at the press).
+    // Hockey stop or skid turn: swing across the travel line to the side picked at the press.
     const travel = Math.atan2(vz, vx) + (s.stance < 0 ? Math.PI : 0);
-    const swing = p.discipline === 'ski' ? s.brakeSide : -s.stance;
-    const target = travel + swing * p.brakeYaw;
+    const target = travel + s.brakeSide * swingYaw;
     yawRate += wrapAngle(target - s.heading) * p.brakePivot;
   } else if (slipNow > p.maxSkidSlip + 0.05 && speed > 1) {
     // Straighten the board after a hockey stop or a sketchy landing.
@@ -547,7 +739,7 @@ function stepGround(
   }
   s.heading += yawRate * dt;
 
-  f = boardForward(s.heading, n);
+  f = boardForward(s.heading, n, scratchF);
   // side = f x n, towards the toe edge.
   const sx = f.y * n.z - f.z * n.y;
   const sy = f.z * n.x - f.x * n.z;
@@ -556,7 +748,7 @@ function stepGround(
   let vs = vx * sx + vy * sy + vz * sz;
 
   // Edge grip removes sideways speed, at most aGrip * dt per step. A clean
-  // carve redirects nearly all of it along the board; a skid keeps less.
+  // carve redirects nearly all of it along the board; a skid keeps less, a brake none.
   const slip = Math.atan2(Math.abs(vs), Math.abs(vf));
   const wanted = Math.abs(vs) * (1 - Math.exp(-p.edgeGrip * dt));
   const removed = Math.min(wanted, aGrip * dt);
@@ -585,15 +777,17 @@ function stepGround(
   vy += (-G - n.y * gN) * dt;
   vz += -n.z * gN * dt;
 
-  // Friction and drag, opposite to the direction of travel.
+  // Friction and drag, opposite to the direction of travel. Friction grows with the
+  // load on the base: a hard carve presses the board into the snow (load = sqrt(1 + (a_lat / g ny)^2)).
   speed = Math.hypot(vx, vy, vz);
   s.crouch = approach(s.crouch, input.tuck ? 1 : input.jump ? 0.8 : input.brake ? 0.35 : 0.15, 10, dt);
-  const drag = p.dragUpright + (p.dragTuck - p.dragUpright) * (input.tuck ? 1 : 0);
-  let decel = (p.snowFriction + (braking ? p.brakeFriction : 0)) * G * n.y + drag * speed * speed;
+  const load = Math.hypot(1, s.carveG / Math.max(0.2, n.y));
+  let decel = snowFriction(s.surface, speed, p) * G * n.y * load;
+  decel += airDrag(s, speed, p);
   // Snowplough: the inside edges scrape across the travel line.
-  if (ploughing) decel += s.plough * (p.ploughFriction * G * n.y + p.ploughDrag * speed);
+  if (ploughing) decel += s.plough * (p.ploughFriction * G * n.y * grip + p.ploughDrag * speed);
   decel += p.skidDrag * G * s.skid * (braking ? 0 : 1);
-  if (speed > p.maxSpeed) decel += p.overspeedDrag * (speed - p.maxSpeed);
+  if (t.capDrag > 0 && speed > t.capSpeed) decel += t.capDrag * (speed - t.capSpeed);
   if (speed > 1e-6) {
     const newSpeed = Math.max(0, speed - decel * dt);
     const k = newSpeed / speed;
@@ -616,7 +810,7 @@ function stepGround(
     s.charge = Math.min(1, s.charge + dt / p.ollieChargeTime);
     s.windup = moveTowards(s.windup, steer, p.windupRate, dt);
   } else if (s.charge > 0) {
-    const pop = p.ollieBase + p.ollieCharge * s.charge;
+    const pop = t.ollieBase + t.ollieCharge * s.charge;
     vx += n.x * pop;
     vy += n.y * pop;
     vz += n.z * pop;
@@ -651,20 +845,27 @@ function stepGround(
     return;
   }
 
-  // Take-off when the ground curves away faster than gravity can hold the
-  // rider to it: speed^2 * curvature > g * cos(pitch), and the real surface
-  // drops below the ballistic path this step. Curvature comes from the
-  // smoothed surface a short way ahead, so facet edges do not launch the rider.
+  // Take-off (docs/PHYSICS.md, Take-off). The rider leaves the snow only where
+  //  1. the smoothed surface curves away faster than gravity can hold them to it,
+  //     v^2 x curvature > g cos(pitch), read over the next half metre or more of the travel line;
+  //  2. the drawn ground drops below the ballistic path this step; and
+  //  3. the flight would rise more than absorbM above the drawn ground and stay off it for at
+  //     least minAir seconds (the legs soak up a smaller or shorter dip, as a rider absorbs a roller).
+  // Facet edges of the terrain mesh fail 1 (the smoothed surface has no creases); a kicker
+  // lip passes all three in the step that crosses it.
   const horiz = Math.hypot(vx, vz);
-  if (horiz > 4) {
+  if (horiz > 3 && groundY < ballisticY) {
     const dx = vx / horiz;
     const dz = vz / horiz;
-    const look = Math.max(4, horiz * 0.25);
+    const look = Math.max(PHYS.takeoffLookM, horiz * dt * 1.5);
     const ahead = ground.normalAt(s.pos.x + dx * look, s.pos.z + dz * look, scratchAhead);
     const pitchNow = pitchAlong(n, dx, dz);
-    const pitchAhead = pitchAlong(ahead, dx, dz);
-    const curvature = (pitchNow - pitchAhead) / look;
-    if (curvature > 0 && speed * speed * curvature > G * Math.cos(pitchNow) && groundY < ballisticY) {
+    const curvature = (pitchNow - pitchAlong(ahead, dx, dz)) / look;
+    if (
+      curvature > 0 &&
+      speed * speed * curvature > G * Math.cos(pitchNow) &&
+      makesAir(ground, s.pos.x, s.pos.y, s.pos.z, vx, vy, vz, G, PHYS.absorbM, PHYS.minAir)
+    ) {
       s.pos.x = nx;
       s.pos.z = nz;
       s.pos.y = ballisticY;
@@ -673,9 +874,16 @@ function stepGround(
     }
   }
 
+  // On the snow: the rider sits on the drawn triangles.
   s.pos.x = nx;
   s.pos.z = nz;
   s.pos.y = groundY;
+}
+
+/** Deceleration (m/s^2) from air drag: rho(altitude) CdA v^2 / 2m, CdA blended by the tuck. */
+function airDrag(s: RiderState, speed: number, p: Phys): number {
+  const cda = p.cdaUpright + (p.cdaTuck - p.cdaUpright) * s.tuck;
+  return (airDensity(s.pos.y) * cda * speed * speed) / (2 * PHYS.mass);
 }
 
 function polePlant(s: RiderState, edgeTarget: number, input: RiderInput, vx: number, vz: number, speed: number, dt: number, events: RiderEvent[], p: Phys): void {
@@ -740,15 +948,17 @@ function stepAir(
   dt: number,
   events: RiderEvent[],
   p: Phys,
+  t: Tuning,
 ): void {
   const G = p.gravity;
   s.airTime += dt;
   s.vel.y -= G * dt;
   const speed = speedOf(s);
-  const drag = (input.tuck ? p.dragTuck : p.dragUpright) * speed;
-  s.vel.x -= s.vel.x * drag * dt;
-  s.vel.y -= s.vel.y * drag * dt;
-  s.vel.z -= s.vel.z * drag * dt;
+  // Air drag on the whole velocity: a/v x v.
+  const k = speed > 1e-6 ? (airDrag(s, speed, p) / speed) * dt : 0;
+  s.vel.x -= s.vel.x * k;
+  s.vel.y -= s.vel.y * k;
+  s.vel.z -= s.vel.z * k;
 
   // Grabs: held from the press until release; holding one steadies the spin.
   if (input.grab) {
@@ -787,12 +997,14 @@ function stepAir(
   const groundY = ground.heightAt(s.pos.x, s.pos.z);
   if (s.pos.y > groundY) return;
 
-  // Touchdown.
+  // Touchdown. The legs take the speed into the slope (the impact; its equivalent
+  // fall height is impact^2 / 2g); the speed along it carries on.
   s.pos.y = groundY;
   const n = ground.normalAt(s.pos.x, s.pos.z, scratchN);
   s.normal.x = n.x;
   s.normal.y = n.y;
   s.normal.z = n.z;
+  s.surface = surfaceAt(ground, s.pos.x, s.pos.z);
   const vn = dot(s.vel, n);
   const impact = Math.max(0, -vn);
   const tx = s.vel.x - n.x * vn;
@@ -810,7 +1022,7 @@ function stepAir(
   s.landImpact = impact;
   s.sinceLand = 0;
 
-  if (impact > PHYS.maxImpact || offset > PHYS.cleanLandingDeg + 20) {
+  if (impact > t.crashImpact || offset > t.cleanLandingDeg + 20) {
     s.mode = 'crashed';
     s.crashTime = 0;
     s.edge = 0;
@@ -818,18 +1030,24 @@ function stepAir(
     s.vel.x = tx * 0.5;
     s.vel.y = ty * 0.5;
     s.vel.z = tz * 0.5;
-    events.push({ type: 'crash', reason: impact > PHYS.maxImpact ? 'impact' : 'misaligned', airTime, spinDeg });
+    events.push({ type: 'crash', reason: impact > t.crashImpact ? 'impact' : 'misaligned', airTime, spinDeg });
     return;
   }
 
-  // Still holding the grab at touchdown makes for a sketchier landing.
-  const clean = offset <= PHYS.cleanLandingDeg * (stillGrabbing ? 0.5 : 1);
-  // Absorb the impact; a sketchy landing scrubs more speed.
-  const keep = clean ? 0.97 - impact * 0.008 : 0.7;
+  // Lined up (still holding the grab at touchdown halves the tolerance) is clean.
+  const clean = offset <= t.cleanLandingDeg * (stillGrabbing ? 0.5 : 1);
+  // Past softImpact the landing is hard: more of the speed goes, the board wobbles.
+  const hardness = Math.max(0, Math.min(1, (impact - t.softImpact) / Math.max(0.1, t.crashImpact - t.softImpact)));
+  const hard = impact > t.softImpact;
+  let keep = tSpeed > 1e-6 ? Math.max(0, tSpeed - PHYS.landFriction * impact) / tSpeed : 0;
+  keep *= (clean ? 1 : 0.72) * (1 - 0.3 * hardness);
   s.vel.x = tx * keep;
   s.vel.y = ty * keep;
   s.vel.z = tz * keep;
-  const f = boardForward(s.heading, n);
+  if (hard) s.skid = Math.max(s.skid, 0.5 + 0.5 * hardness);
+  // The legs fold to soak it up, the more the harder the landing.
+  s.crouch = Math.max(s.crouch, Math.min(1, 0.55 + impact / Math.max(1, t.crashImpact)));
+  const f = boardForward(s.heading, n, scratchF);
   const stanceNow = dot(s.vel, f) >= 0 ? 1 : -1;
   s.stance = stanceNow;
   s.mode = 'ground';
@@ -844,6 +1062,7 @@ function stepAir(
     grab,
     grabTime,
     impact,
+    hard,
   });
   s.spin = 0;
   s.airTime = 0;

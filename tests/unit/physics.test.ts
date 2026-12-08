@@ -1,30 +1,42 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BOARD_PHYS,
+  DEFAULT_REALISM,
+  DEFAULT_TUNING,
   PHYS,
+  SURFACE_PHYS,
+  airDensity,
   boardOffsetDeg,
   carveRadius,
+  carveRadiusAt,
   countSpinDeg,
   createRider,
   grabFor,
   gripLimit,
+  snowFriction,
   speedOf,
   stepRider,
+  tuningFor,
   type Ground,
   type RiderEvent,
   type RiderInput,
   type RiderState,
+  type Tuning,
 } from '../../src/physics/physics.ts';
+import type { SurfaceType } from '../../src/core/interfaces.ts';
 import { TrickScorer, grabPoints, spinPoints } from '../../src/gameplay/tricks.ts';
 
 const DT = 1 / 120;
 const NONE: RiderInput = { steer: 0, tuck: false, brake: false, jump: false };
 
-/** An endless plane falling towards +x at `deg` degrees. */
-function plane(deg: number): Ground {
-  const t = Math.tan((deg * Math.PI) / 180);
+const DEG = Math.PI / 180;
+
+/** An endless plane falling towards +x at `deg` degrees, `h0` metres up at x = 0, all of one snow. */
+function plane(deg: number, h0 = 5000, surface?: SurfaceType): Ground {
+  const t = Math.tan(deg * DEG);
   const len = Math.hypot(t, 1);
-  return {
-    heightAt: (x) => 5000 - x * t,
+  const ground: Ground = {
+    heightAt: (x) => h0 - x * t,
     normalAt: (_x, _z, out) => {
       out.x = t / len;
       out.y = 1 / len;
@@ -33,12 +45,57 @@ function plane(deg: number): Ground {
     },
     inBounds: () => true,
   };
+  if (surface) ground.getSurfaceType = () => surface;
+  return ground;
 }
 
-function run(s: RiderState, ground: Ground, seconds: number, input: RiderInput | ((t: number) => RiderInput), events: RiderEvent[] = []): RiderEvent[] {
+function run(
+  s: RiderState,
+  ground: Ground,
+  seconds: number,
+  input: RiderInput | ((t: number) => RiderInput),
+  events: RiderEvent[] = [],
+  tuning: Tuning = DEFAULT_TUNING,
+): RiderEvent[] {
   const steps = Math.round(seconds / DT);
-  for (let k = 0; k < steps; k++) stepRider(s, typeof input === 'function' ? input(k * DT) : input, ground, DT, events);
+  for (let k = 0; k < steps; k++) stepRider(s, typeof input === 'function' ? input(k * DT) : input, ground, DT, events, tuning);
   return events;
+}
+
+/** Throws the rider off a `deg` slope at `pop` m/s along its normal, as a kicker lip does. */
+function launch(s: RiderState, deg: number, pop: number): void {
+  s.vel.x += Math.sin(deg * DEG) * pop;
+  s.vel.y += Math.cos(deg * DEG) * pop;
+  s.pos.y += 0.01;
+  s.mode = 'air';
+}
+
+/** Radius of the travel path over the next 0.1 s, from the speed and the turn rate of the velocity. */
+function pathRadius(s: RiderState, ground: Ground, input: RiderInput, tuning: Tuning = DEFAULT_TUNING): number {
+  const h0 = Math.atan2(s.vel.z, s.vel.x);
+  const v0 = Math.hypot(s.vel.x, s.vel.z);
+  run(s, ground, 0.1, input, [], tuning);
+  const h1 = Math.atan2(s.vel.z, s.vel.x);
+  const v1 = Math.hypot(s.vel.x, s.vel.z);
+  const omega = Math.atan2(Math.sin(h1 - h0), Math.cos(h1 - h0)) / 0.1;
+  return (0.5 * (v0 + v1)) / omega;
+}
+
+/** Speed at which friction and air drag balance gravity on a slope (m/s), solved by bisection. */
+function terminalSpeed(deg: number, altitude: number, cda: number, frictionScale: number): number {
+  const g = PHYS.gravity;
+  const net = (v: number): number =>
+    g * Math.sin(deg * DEG) -
+    (SURFACE_PHYS.packed.friction * frictionScale + PHYS.frictionPerMps * Math.max(0, v - PHYS.frictionMinSpeed)) * g * Math.cos(deg * DEG) -
+    (airDensity(altitude) * cda * v * v) / (2 * PHYS.mass);
+  let lo = 0;
+  let hi = 200;
+  for (let k = 0; k < 60; k++) {
+    const mid = (lo + hi) / 2;
+    if (net(mid) > 0) lo = mid;
+    else hi = mid;
+  }
+  return lo;
 }
 
 describe('rider physics', () => {
@@ -79,33 +136,69 @@ describe('rider physics', () => {
     expect(b.vel.x / Math.cos(Math.PI / 6)).toBeLessThan(2 * PHYS.gravity * 0.5);
   });
 
-  it('holds a top speed around 100 km/h on a very steep slope in a tuck', () => {
-    const ground = plane(50);
-    const s = createRider(0, ground.heightAt(0, 0), 0, 0);
-    let peak = 0;
-    run(s, ground, 40, (t) => {
-      peak = Math.max(peak, speedOf(s));
-      return { ...NONE, tuck: t >= 0 };
-    });
-    const kmh = speedOf(s) * 3.6;
-    expect(kmh).toBeGreaterThan(95);
-    expect(kmh).toBeLessThan(103);
-    expect(peak * 3.6).toBeLessThan(103);
+  it('runs to the speed where snow friction and air drag balance gravity, with no wall (realistic)', () => {
+    // 60 s down a 30 degree slope from 3000 m: the rider settles at the balance of g sin(slope)
+    // against friction mu g cos(slope) and drag rho(altitude) CdA v^2 / 2m, wherever it is.
+    const realistic = tuningFor(1);
+    for (const tuck of [false, true]) {
+      const ground = plane(30, 3000);
+      const s = createRider(0, ground.heightAt(0, 0), 0, 0);
+      run(s, ground, 60, { ...NONE, tuck }, [], realistic);
+      const cda = tuck ? BOARD_PHYS.cdaTuck : BOARD_PHYS.cdaUpright;
+      const expected = terminalSpeed(30, s.pos.y, cda, BOARD_PHYS.frictionScale);
+      expect(speedOf(s) / expected).toBeGreaterThan(0.98);
+      expect(speedOf(s) / expected).toBeLessThan(1.02);
+    }
+    // About 120 km/h standing and 150 km/h in a tuck at 2,000 m: nothing caps it.
+    expect(terminalSpeed(30, 2000, BOARD_PHYS.cdaUpright, BOARD_PHYS.frictionScale) * 3.6).toBeGreaterThan(110);
+    expect(terminalSpeed(30, 2000, BOARD_PHYS.cdaTuck, BOARD_PHYS.frictionScale) * 3.6).toBeGreaterThan(140);
   });
 
-  it('a hard turn at speed skids: the board turns, the travel line follows within the skid angle, speed bleeds', () => {
-    // 15 m/s at full edge asks for more grip than the snow gives (v^2 / R > gripLimit),
-    // so this is a skidded turn: the board leads the travel line by up to maxSkidSlip.
-    const ground = plane(0);
+  it('thinner air at altitude lets the rider run faster', () => {
+    const low = plane(30, 600);
+    const high = plane(30, 5600);
+    const a = createRider(0, low.heightAt(0, 0), 0, 0);
+    const b = createRider(0, high.heightAt(0, 0), 0, 0);
+    run(a, low, 30, { ...NONE, tuck: true }, [], tuningFor(1));
+    run(b, high, 30, { ...NONE, tuck: true }, [], tuningFor(1));
+    expect(speedOf(b)).toBeGreaterThan(speedOf(a) * 1.12);
+  });
+
+  it('the speed governor: arcade holds about 110 km/h, the default about 130, realistic none', () => {
+    const top = (realism: number): number => {
+      const ground = plane(45, 3000);
+      const s = createRider(0, ground.heightAt(0, 0), 0, 0);
+      run(s, ground, 40, { ...NONE, tuck: true }, [], tuningFor(realism));
+      return speedOf(s) * 3.6;
+    };
+    expect(top(0)).toBeGreaterThan(108);
+    expect(top(0)).toBeLessThan(114);
+    expect(top(DEFAULT_REALISM)).toBeGreaterThan(128);
+    expect(top(DEFAULT_REALISM)).toBeLessThan(140);
+    expect(top(1)).toBeGreaterThan(165);
+  });
+
+  it('a turn that asks more of the snow than it holds skids: the board turns, the travel line follows within the skid angle, speed bleeds', () => {
+    // Full edge balances about 2.1 g; ice holds under half of that, so the edge breaks loose.
+    const ground = plane(0, 5000, 'ice');
     const s = createRider(0, ground.heightAt(0, 0), 0, 0);
     s.vel.x = 15;
     run(s, ground, 0.8, { ...NONE, steer: 1 });
-    expect(s.heading).toBeGreaterThan(0.8);
+    expect(s.surface).toBe('ice');
+    expect(s.heading).toBeGreaterThan(0.6);
     const travel = Math.atan2(s.vel.z, s.vel.x);
     expect(Math.abs(travel - s.heading)).toBeLessThan(PHYS.maxSkidSlip + 0.02);
     expect(s.skid).toBeGreaterThan(0.5);
-    expect(speedOf(s)).toBeGreaterThan(11);
-    expect(speedOf(s)).toBeLessThan(15);
+    expect(speedOf(s)).toBeGreaterThan(9);
+    expect(speedOf(s)).toBeLessThan(14.5);
+    // The same turn on packed snow carves: no skid, a tighter line, and more speed kept.
+    const packed = plane(0);
+    const c = createRider(0, packed.heightAt(0, 0), 0, 0);
+    c.vel.x = 15;
+    run(c, packed, 0.8, { ...NONE, steer: 1 });
+    expect(c.skid).toBeLessThan(0.05);
+    expect(speedOf(c)).toBeGreaterThan(speedOf(s));
+    expect(Math.atan2(c.vel.z, c.vel.x)).toBeGreaterThan(travel + 0.2);
   });
 
   it('edge angle is a state that ramps with input and relaxes when released', () => {
@@ -126,51 +219,80 @@ describe('rider physics', () => {
     expect(sw.edge).toBeLessThan(-0.5);
   });
 
-  it('a clean carve follows the sidecut: R = sidecut radius x cos(edge)', () => {
+  it('a clean carve: the sidecut arc R = sidecut x cos(edge) when slow, the arc the lean balances (v^2 / g tan(edge)) when fast', () => {
     expect(carveRadius(0)).toBe(Number.POSITIVE_INFINITY);
     expect(carveRadius(0.6)).toBeCloseTo(PHYS.sidecutRadius * Math.cos(0.6), 9);
-    for (const edgeDeg of [15, 30, 45, 60]) {
-      const edge = (edgeDeg * Math.PI) / 180;
-      const ground = plane(0);
-      const s = createRider(0, ground.heightAt(0, 0), 0, 0);
-      // Fast enough that low-speed pivoting has faded out, slow enough to stay under the grip limit.
-      s.vel.x = 9.2;
-      run(s, ground, 1.2, { ...NONE, steer: edge / PHYS.maxEdge });
-      expect(s.edge).toBeCloseTo(edge, 6);
-      // Radius of the travel path from speed and the turn rate of the velocity.
-      const h0 = Math.atan2(s.vel.z, s.vel.x);
-      const v0 = Math.hypot(s.vel.x, s.vel.z);
-      run(s, ground, 0.1, { ...NONE, steer: edge / PHYS.maxEdge });
-      const h1 = Math.atan2(s.vel.z, s.vel.x);
-      const v1 = Math.hypot(s.vel.x, s.vel.z);
-      const omega = Math.atan2(Math.sin(h1 - h0), Math.cos(h1 - h0)) / 0.1;
-      const radius = (0.5 * (v0 + v1)) / omega;
-      expect(radius / carveRadius(edge)).toBeGreaterThan(0.98);
-      expect(radius / carveRadius(edge)).toBeLessThan(1.02);
-      expect(s.skid).toBeLessThan(0.05);
+    expect(carveRadiusAt(0.6, 3)).toBeCloseTo(PHYS.sidecutRadius * Math.cos(0.6), 9);
+    expect(carveRadiusAt(0.6, 20)).toBeCloseTo(400 / (PHYS.gravity * Math.tan(0.6)), 9);
+    // Jentschura & Fahrbach: the sidecut arc holds up to v = sqrt(g R_sc sin(edge)).
+    const edge60 = 60 * DEG;
+    const vLimit = Math.sqrt(PHYS.gravity * PHYS.sidecutRadius * Math.sin(edge60));
+    expect(carveRadiusAt(edge60, vLimit * 0.99)).toBeCloseTo(carveRadius(edge60), 9);
+    expect(carveRadiusAt(edge60, vLimit * 1.01)).toBeGreaterThan(carveRadius(edge60));
+    for (const speed of [9.2, 15, 22]) {
+      for (const edgeDeg of [15, 30, 45, 60]) {
+        const edge = edgeDeg * DEG;
+        const ground = plane(0);
+        const s = createRider(0, ground.heightAt(0, 0), 0, 0);
+        // Fast enough that low-speed pivoting has faded out.
+        s.vel.x = speed;
+        run(s, ground, 1.2, { ...NONE, steer: edge / PHYS.maxEdge });
+        expect(s.edge).toBeCloseTo(edge, 6);
+        const v = Math.hypot(s.vel.x, s.vel.z);
+        const radius = pathRadius(s, ground, { ...NONE, steer: edge / PHYS.maxEdge });
+        expect(radius / carveRadiusAt(edge, v)).toBeGreaterThan(0.98);
+        expect(radius / carveRadiusAt(edge, v)).toBeLessThan(1.02);
+        expect(s.skid).toBeLessThan(0.05);
+        // The edge pushes v^2 / R sideways: g tan(edge) once the lean sets the arc (banked so gravity balances it).
+        const lateralG = (v * v) / carveRadiusAt(edge, v) / PHYS.gravity;
+        expect(s.carveG / lateralG).toBeGreaterThan(0.97);
+        expect(s.carveG / lateralG).toBeLessThan(1.03);
+        if (v > Math.sqrt(PHYS.gravity * PHYS.sidecutRadius * Math.sin(edge)) * 1.02) expect(lateralG).toBeCloseTo(Math.tan(edge), 6);
+      }
     }
   });
 
-  it('starts to skid once the carve needs more grip than the limit, not before', () => {
-    const edge = (40 * Math.PI) / 180;
-    const R = carveRadius(edge);
-    const limitSpeed = Math.sqrt(gripLimit(edge, 1) * R);
-    const ride = (speed: number): RiderState => {
-      const ground = plane(0);
+  it('a carve keeps its speed and a skid scrubs it, at the same turn', () => {
+    // Steer 0.6 on packed snow carves; the same steer with the brake held is a skid turn.
+    const ground = plane(0);
+    const glide = createRider(0, ground.heightAt(0, 0), 0, 0);
+    const carve = createRider(0, ground.heightAt(0, 0), 0, 0);
+    const skid = createRider(0, ground.heightAt(0, 0), 0, 0);
+    glide.vel.x = carve.vel.x = skid.vel.x = 15;
+    run(glide, ground, 1, NONE);
+    run(carve, ground, 1, { ...NONE, steer: 0.6 });
+    run(skid, ground, 1, { ...NONE, steer: 0.6, brake: true });
+    expect(carve.skid).toBeLessThan(0.05);
+    // A carve costs only the extra friction of the edge pressed harder into the snow (load sqrt(1 + (a/g)^2)).
+    expect(15 - speedOf(carve)).toBeLessThan((15 - speedOf(glide)) * 1.5);
+    expect(speedOf(skid)).toBeLessThan(speedOf(carve) - 4);
+    // The skid turn swings the board to the steered side, less far than a hockey stop.
+    expect(skid.brakeSide).toBe(1);
+    const travel = Math.atan2(skid.vel.z, skid.vel.x);
+    expect(skid.heading - travel).toBeGreaterThan(0.3);
+    expect(skid.heading - travel).toBeLessThan(PHYS.brakeYaw);
+  });
+
+  it('skids once the lean asks for more grip than the snow holds, not before', () => {
+    // On ice the grip limit is under half that of packed snow: 40 degrees of edge (0.84 g) holds,
+    // full edge (2.1 g) does not, and then the edge pushes exactly as hard as the ice allows.
+    const ice = SURFACE_PHYS.ice.grip;
+    const ride = (edgeDeg: number): RiderState => {
+      const ground = plane(0, 5000, 'ice');
       const s = createRider(0, ground.heightAt(0, 0), 0, 0);
-      s.vel.x = speed;
-      s.edge = edge; // already on edge, so the test isolates the grip limit
-      run(s, ground, 0.25, { ...NONE, steer: edge / PHYS.maxEdge });
+      s.vel.x = 15;
+      s.edge = edgeDeg * DEG; // already on edge, so the test isolates the grip limit
+      run(s, ground, 0.25, { ...NONE, steer: (edgeDeg * DEG) / PHYS.maxEdge });
       return s;
     };
-    const under = ride(limitSpeed * 0.85);
-    const over = ride(limitSpeed * 1.25);
+    const under = ride(40);
+    const over = ride(65);
+    expect(PHYS.gravity * Math.tan(40 * DEG)).toBeLessThan(gripLimit(40 * DEG, 1, BOARD_PHYS, ice));
     expect(under.skid).toBeLessThan(0.05);
-    expect(Math.abs(under.carveG * PHYS.gravity)).toBeLessThan(gripLimit(edge, 1) * 1.001);
     expect(over.skid).toBeGreaterThan(0.3);
-    // Pinned at the grip limit: the edge cannot push harder.
-    expect(Math.abs(over.carveG * PHYS.gravity)).toBeGreaterThan(gripLimit(edge, 1) * 0.9);
-    expect(Math.abs(over.carveG * PHYS.gravity)).toBeLessThan(gripLimit(edge, 1) * 1.001);
+    const limit = gripLimit(over.edge, 1, BOARD_PHYS, ice * DEFAULT_TUNING.gripScale);
+    expect(Math.abs(over.carveG * PHYS.gravity)).toBeGreaterThan(limit * 0.9);
+    expect(Math.abs(over.carveG * PHYS.gravity)).toBeLessThan(limit * 1.001);
   });
 
   it('brakes harder than gliding', () => {
@@ -183,20 +305,34 @@ describe('rider physics', () => {
     expect(speedOf(brake)).toBeLessThan(speedOf(glide) - 5);
   });
 
-  it('ollies: charge with jump held, pop on release, land again', () => {
-    const ground = plane(0);
-    const s = createRider(0, ground.heightAt(0, 0), 0, 0);
-    s.vel.x = 8;
-    const events = run(s, ground, 0.6, { ...NONE, jump: true });
-    expect(s.charge).toBe(1);
-    run(s, ground, 1 / 120, NONE, events);
-    expect(s.mode).toBe('air');
-    run(s, ground, 2, NONE, events);
-    expect(s.mode).toBe('ground');
-    const land = events.find((e) => e.type === 'land');
-    expect(land).toMatchObject({ type: 'land', clean: true, spinDeg: 0 });
-    // 6 m/s pop: about 1.2 s of air on flat ground.
-    expect(land && land.type === 'land' ? land.airTime : 0).toBeGreaterThan(1);
+  it('ollies: charge with jump held, pop on release, land again; the height follows the realism setting', () => {
+    for (const realism of [0, DEFAULT_REALISM, 1]) {
+      const tuning = tuningFor(realism);
+      for (const hold of [0.05, 0.6]) {
+        const ground = plane(0);
+        const s = createRider(0, ground.heightAt(0, 0), 0, 0);
+        s.vel.x = 8;
+        const events = run(s, ground, hold, { ...NONE, jump: true }, [], tuning);
+        run(s, ground, 1 / 120, NONE, events, tuning);
+        expect(s.mode).toBe('air');
+        let top = 0;
+        for (let k = 0; k < 240 && s.mode === 'air'; k++) {
+          run(s, ground, 1 / 120, NONE, events, tuning);
+          top = Math.max(top, s.pos.y - ground.heightAt(s.pos.x, s.pos.z));
+        }
+        expect(s.mode).toBe('ground');
+        const land = events.find((e) => e.type === 'land');
+        expect(land).toMatchObject({ type: 'land', clean: true, spinDeg: 0, hard: false });
+        // Pop speed sqrt(2 g h): the rider rises to the height the charge asked for, give or take
+        // the half step of travel the fixed step adds (pop x dt / 2, under 2 cm).
+        const pop = tuning.ollieBase + tuning.ollieCharge * Math.min(1, Math.round(hold / DT) / Math.round(PHYS.ollieChargeTime / DT));
+        const expected = (pop * pop) / (2 * PHYS.gravity);
+        expect(Math.abs(top - expected)).toBeLessThan(pop * DT * 0.5 + 0.005);
+      }
+    }
+    // Realistic: a full ollie clears 45 cm (skaters' countermovement jump 44 cm, da Silva et al. 2007).
+    const full = tuningFor(1);
+    expect((full.ollieBase + full.ollieCharge) ** 2 / (2 * PHYS.gravity)).toBeCloseTo(0.45, 6);
   });
 
   it('winds up a spin while charging and keeps its momentum in the air', () => {
@@ -242,11 +378,13 @@ describe('rider physics', () => {
   });
 
   it('counts spins and lands a 360 clean, a 540 switch, and wipes out on a 270', () => {
+    // Launched as a kicker launches: 6 m/s off a 25 degree slope, about 1.4 s of air.
     const outcome = (holdSeconds: number): RiderEvent[] => {
       const ground = plane(25);
       const s = createRider(0, ground.heightAt(0, 0), 0, 0);
       s.vel.x = 10;
-      const events = run(s, ground, 0.6, { ...NONE, jump: true });
+      const events = run(s, ground, 0.05, NONE);
+      launch(s, 25, 6);
       let t = 0;
       while (s.mode !== 'ground' || t < 0.1) {
         stepRider(s, { ...NONE, steer: t < holdSeconds ? 1 : 0 }, ground, DT, events);
@@ -319,6 +457,209 @@ describe('rider physics', () => {
     const events = run(s, ground, 10, NONE);
     expect(s.pos.x).toBeLessThan(51);
     expect(events.some((e) => e.type === 'boundary')).toBe(true);
+  });
+});
+
+describe('snow, air, landings and the realism setting', () => {
+  it('air density follows the standard atmosphere (NASA Glenn troposphere model)', () => {
+    expect(airDensity(0)).toBeCloseTo(1.225, 2);
+    expect(airDensity(2000)).toBeCloseTo(1.007, 2);
+    expect(airDensity(5000)).toBeCloseTo(0.736, 2);
+    expect(airDensity(8848)).toBeCloseTo(0.47, 1);
+    // Clamped to the troposphere, and never NaN.
+    expect(airDensity(-300)).toBe(airDensity(0));
+    expect(airDensity(Number.NaN)).toBe(airDensity(0));
+  });
+
+  it('snow friction: lowest at a moderate speed, rising slowly above it; a board slides on a little more than skis', () => {
+    const board = snowFriction('packed', 5);
+    expect(board).toBeCloseTo(SURFACE_PHYS.packed.friction * BOARD_PHYS.frictionScale, 9);
+    expect(snowFriction('packed', 27) - board).toBeCloseTo(0.02, 9);
+    expect(BOARD_PHYS.frictionScale).toBeCloseTo(0.06 / 0.054, 2);
+    // Every coefficient sits in the range Wolfsperger et al. measured on snow (0.023 to 0.143), rock aside.
+    for (const type of ['groomed', 'packed', 'powder', 'ice'] as const) {
+      expect(SURFACE_PHYS[type].friction).toBeGreaterThanOrEqual(0.023);
+      expect(SURFACE_PHYS[type].friction * BOARD_PHYS.frictionScale).toBeLessThanOrEqual(0.143);
+    }
+  });
+
+  it('the snow underfoot changes the glide: ice runs on, powder and rock hold the rider back', () => {
+    const coast = (surface: SurfaceType): number => {
+      const ground = plane(0, 2000, surface);
+      const s = createRider(0, ground.heightAt(0, 0), 0, 0);
+      s.vel.x = 15;
+      run(s, ground, 30, NONE);
+      return s.pos.x;
+    };
+    const ice = coast('ice');
+    const groomed = coast('groomed');
+    const packed = coast('packed');
+    const powder = coast('powder');
+    const rock = coast('rock');
+    expect(ice).toBeGreaterThan(groomed);
+    expect(groomed).toBeGreaterThan(packed);
+    expect(packed).toBeGreaterThan(powder);
+    expect(powder).toBeGreaterThan(rock);
+    // Without a surface reader the ground is packed snow.
+    const plain = createRider(0, 2000, 0, 0);
+    run(plain, plane(0, 2000), 0.1, NONE);
+    expect(plain.surface).toBe('packed');
+  });
+
+  it('brakes honestly: a hockey stop on the heel edge stops in about v^2 / (2 x 0.9 g)', () => {
+    const ground = plane(0, 2000);
+    const s = createRider(0, ground.heightAt(0, 0), 0, 0);
+    s.vel.x = 15;
+    let t = 0;
+    while (speedOf(s) > 0.05 && t < 10) {
+      run(s, ground, DT, { ...NONE, brake: true });
+      t += DT;
+    }
+    const dist = Math.hypot(s.pos.x, s.pos.z);
+    const ideal = (15 * 15) / (2 * PHYS.brakeG * PHYS.gravity);
+    expect(dist).toBeGreaterThan(ideal * 0.9);
+    expect(dist).toBeLessThan(ideal * 1.35);
+    // Riding forwards, the board swings left onto its heel edge (the hockey-stop pose).
+    expect(s.brakeSide).toBe(-1);
+    expect(s.edge).toBeLessThan(0);
+    expect(s.brake).toBeGreaterThan(0.9);
+  });
+
+  it('a hockey stop stops on a steep slope too: the scraping edge pushes brakeG whatever the slope', () => {
+    // On 30 degrees gravity pulls 0.5 g along the slope; the edge's 0.9 g still stops a rider from 97 km/h
+    // in about 5 s, turning them across the hill as it bites.
+    const ground = plane(30);
+    const s = createRider(0, ground.heightAt(0, 0), 0, 0);
+    const v = 97 / 3.6;
+    s.vel.x = v * Math.cos(30 * DEG);
+    s.vel.y = -v * Math.sin(30 * DEG);
+    let t = 0;
+    while (speedOf(s) > 0.5 && t < 10) {
+      run(s, ground, DT, { ...NONE, brake: true });
+      t += DT;
+    }
+    expect(t).toBeLessThan(6);
+    expect(t).toBeGreaterThan(3.5);
+    expect(s.mode).toBe('ground');
+  });
+
+  it('a held brake keeps its side, and pivots to the other side on a firm reverse steer', () => {
+    const ground = plane(0, 2000);
+    const s = createRider(0, ground.heightAt(0, 0), 0, 0);
+    s.vel.x = 20;
+    // Brake with a right steer: a skid turn to the right.
+    run(s, ground, 0.1, { ...NONE, brake: true, steer: 1 });
+    expect(s.brakeSide).toBe(1);
+    // Letting the steer go keeps the side (a hockey stop to the right); a light opposite steer does too.
+    run(s, ground, 0.1, { ...NONE, brake: true });
+    expect(s.brakeSide).toBe(1);
+    run(s, ground, 0.1, { ...NONE, brake: true, steer: -0.4 });
+    expect(s.brakeSide).toBe(1);
+    // A firm steer the other way swings the board through to skid to the left.
+    run(s, ground, 0.1, { ...NONE, brake: true, steer: -1 });
+    expect(s.brakeSide).toBe(-1);
+    // Releasing the brake clears the side.
+    run(s, ground, DT, NONE);
+    expect(s.brakeSide).toBe(0);
+  });
+
+  it('brakes harder on grippy snow than on ice', () => {
+    const stop = (surface: SurfaceType): number => {
+      const ground = plane(0, 2000, surface);
+      const s = createRider(0, ground.heightAt(0, 0), 0, 0);
+      s.vel.x = 15;
+      run(s, ground, 1, { ...NONE, brake: true });
+      return speedOf(s);
+    };
+    expect(stop('groomed')).toBeLessThan(stop('packed'));
+    expect(stop('packed')).toBeLessThan(stop('ice') - 3);
+  });
+
+  it('landings: matching the slope keeps the speed; a flat landing hurts, and harder at once is a crash', () => {
+    // Coming down at 20 m/s and 35 degrees onto slopes from 35 down to 0 degrees.
+    const land = (landingDeg: number, tuning: Tuning = DEFAULT_TUNING): { event: RiderEvent; kept: number } => {
+      const ground = plane(landingDeg, 2000);
+      const s = createRider(0, 2000.05, 0, 0);
+      s.vel.x = 20 * Math.cos(35 * DEG);
+      s.vel.y = -20 * Math.sin(35 * DEG);
+      s.mode = 'air';
+      const events: RiderEvent[] = [];
+      for (let k = 0; k < 120 && events.length === 0; k++) stepRider(s, NONE, ground, DT, events, tuning);
+      return { event: events[0]!, kept: speedOf(s) / 20 };
+    };
+    const matched = land(35);
+    expect(matched.event).toMatchObject({ type: 'land', clean: true, hard: false });
+    expect(matched.kept).toBeGreaterThan(0.97);
+    // 20 degrees off: impact 20 sin(15) = 5.2 m/s, inside what the legs absorb (equivalent fall height 1.4 m).
+    const soft = land(20);
+    expect(soft.event).toMatchObject({ type: 'land', hard: false });
+    // (Plus the little gravity adds over the last 5 cm of the fall.)
+    if (soft.event.type === 'land') expect(Math.abs(soft.event.impact - 20 * Math.sin(15 * DEG))).toBeLessThan(0.25);
+    // 25 degrees off at the default: a hard landing that costs speed.
+    const hard = land(10);
+    expect(hard.event).toMatchObject({ type: 'land', clean: true, hard: true });
+    expect(hard.kept).toBeLessThan(soft.kept - 0.1);
+    // Flat: 11.5 m/s into the snow, an equivalent fall of 6.7 m. Arcade rides it out; realistic goes down.
+    expect(land(0, tuningFor(0)).event).toMatchObject({ type: 'land', hard: true });
+    expect(land(0, tuningFor(1)).event).toMatchObject({ type: 'crash', reason: 'impact' });
+  });
+
+  it('the realism setting runs from arcade to realistic, clamped, and the game default sits between', () => {
+    const arcade = tuningFor(0);
+    const real = tuningFor(1);
+    expect(tuningFor(-3)).toEqual(arcade);
+    expect(tuningFor(7)).toEqual(real);
+    expect(tuningFor(Number.NaN)).toEqual(DEFAULT_TUNING);
+    expect(DEFAULT_TUNING).toEqual(tuningFor(DEFAULT_REALISM));
+    expect(arcade.ollieBase + arcade.ollieCharge).toBeGreaterThan(real.ollieBase + real.ollieCharge);
+    expect(arcade.crashImpact).toBeGreaterThan(DEFAULT_TUNING.crashImpact);
+    expect(DEFAULT_TUNING.crashImpact).toBeGreaterThan(real.crashImpact);
+    expect(arcade.cleanLandingDeg).toBeGreaterThan(real.cleanLandingDeg);
+    expect(arcade.gripScale).toBeGreaterThan(real.gripScale);
+    expect(arcade.capDrag).toBeGreaterThan(DEFAULT_TUNING.capDrag);
+    expect(real.capDrag).toBe(0);
+    // Realistic: the legs absorb an equivalent fall height of 1.5 m (Minetti, via Petrone et al. 2017).
+    expect((real.softImpact * real.softImpact) / (2 * PHYS.gravity)).toBeCloseTo(1.49, 1);
+  });
+
+  it('rides a crest the legs can soak up without leaving the snow, and launches off one they cannot', () => {
+    // A rounded crest: the slope steepens from 10 to 30 degrees over `len` metres.
+    const crest = (len: number): Ground => {
+      const a0 = Math.tan(10 * DEG);
+      const a1 = Math.tan(30 * DEG);
+      const slopeAt = (x: number): number => (x < 0 ? a0 : x > len ? a1 : a0 + ((a1 - a0) * x) / len);
+      const heightAt = (x: number): number => {
+        if (x < 0) return 2000 - a0 * x;
+        const u = Math.min(x, len);
+        const y = 2000 - a0 * u - ((a1 - a0) * u * u) / (2 * len);
+        return x > len ? y - a1 * (x - len) : y;
+      };
+      return {
+        heightAt,
+        normalAt: (x, _z, out) => {
+          const t = slopeAt(x);
+          const l = Math.hypot(t, 1);
+          out.x = t / l;
+          out.y = 1 / l;
+          out.z = 0;
+          return out;
+        },
+        inBounds: () => true,
+      };
+    };
+    const ride = (len: number, speed: number): RiderEvent[] => {
+      const ground = crest(len);
+      const s = createRider(-40, ground.heightAt(-40, 0), 0, 0);
+      s.vel.x = speed;
+      return run(s, ground, 4, NONE).filter((e) => e.type === 'takeoff' || e.type === 'land');
+    };
+    // A long, gentle crest at 15 m/s: v^2 kappa = 225 x 0.0035 = 0.8 m/s^2, far under g. No air.
+    expect(ride(100, 15)).toEqual([]);
+    // A sharp break at 20 m/s: real air, well past a hop.
+    const sharp = ride(1, 20);
+    expect(sharp[0]).toMatchObject({ type: 'takeoff', ollie: false });
+    const landing = sharp.find((e) => e.type === 'land');
+    expect(landing && landing.type === 'land' ? landing.airTime : 0).toBeGreaterThan(0.35);
   });
 });
 
