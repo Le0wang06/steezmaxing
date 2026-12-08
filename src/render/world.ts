@@ -32,6 +32,7 @@ import type { Terrain } from '../terrain/terrainSpec.ts';
 import { TileField } from '../terrain/tileField.ts';
 import { toHalf } from '../terrain/halfFloat.ts';
 import { LUT_HEIGHT, LUT_WIDTH, SUN_INTENSITY, buildSkyTable, sunLightColour, type SkyTable } from './atmosphere.ts';
+import { GATE_DRAW_LOW_M, GATE_DRAW_M, setGateDrawDistance } from './course.ts';
 import { PostPipeline } from './post.ts';
 import { QUALITY_PRESETS, type QualitySettings } from './quality.ts';
 import { sceneUniforms } from './sceneUniforms.ts';
@@ -289,6 +290,7 @@ export class World {
     }
     setTreeRanges(q.treeNearM, q.treeFarM);
     setTreeDetail(q.terrainLow);
+    setGateDrawDistance(q.terrainLow ? GATE_DRAW_LOW_M : GATE_DRAW_M);
     this.scene.remove(this.sky);
     (this.sky.material as { dispose(): void }).dispose();
     this.sky.geometry.dispose();

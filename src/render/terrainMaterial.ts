@@ -334,12 +334,12 @@ vec2 stzGroomDir;   // the course's direction there (unit, horizontal)`,
   // edge is a threshold on slope plus noise, not a blend: a part-rock mix of the two colours read
   // as sand on 35-45 degree snow, so partly rocky ground shows as rock patches in clean snow.
   float altitude = smoothstep(uTreeLine + 300.0, uTreeLine + 1500.0, vStzWorldPos.y);
-  vec3 tw = stz_triWeights(stzN);
   float rn = (broad - 0.5) * 0.16;
   float tri1 = mid;
 #ifdef STZ_LOW
   rn += (mid - 0.5) * 0.12;
 #else
+  vec3 tw = stz_triWeights(stzN);
   float steepW = 1.0 - smoothstep(0.84, 0.9, up);
   if (steepW > 0.0) {
     // Patches projected along the face (triplanar), so steep ground is not streaked by a top-down
@@ -352,7 +352,12 @@ vec2 stzGroomDir;   // the course's direction there (unit, horizontal)`,
   }
 #endif
   float rockiness = 0.70 - up + rn + altitude * 0.04 - corridor * 0.3;
+#ifdef STZ_LOW
+  // Low skips the screen-space edge width (derivatives cost a software renderer a whole quad).
+  float rw = 0.03 + 0.05 * smoothstep(800.0, 6000.0, dist);
+#else
   float rw = 0.012 + fwidth(rockiness) * 0.75;
+#endif
   float rock = smoothstep(-rw, rw, rockiness);
   stzSnow = 1.0 - rock;
   vec3 snow = vec3(0.93, 0.95, 0.98) * (0.965 + 0.035 * fine) - vec3(0.02, 0.012, 0.0) * (broad - 0.5);

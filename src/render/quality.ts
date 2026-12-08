@@ -86,8 +86,9 @@ export const QUALITY_PRESETS: Readonly<Record<FixedLevel, QualitySettings>> = {
     // Full resolution only around the rider (it must stay under them for exact contact).
     l1M: 1000,
     l0M: 320,
-    treeNearM: 80,
-    treeFarM: 900,
+    // Trees are a fifth of a software renderer's frame: the detailed ones stop at 60 m, the forest at 750 m.
+    treeNearM: 60,
+    treeFarM: 750,
     terrainLow: true,
     trails: false,
   },

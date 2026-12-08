@@ -70,8 +70,19 @@ const MISSED_COLOR = new Color('#4a5160');
 const ARCH_COLOR = new Color('#ff7d12');
 /** The arch's own glow as a fraction of its colour (scene units; sunlit snow is about 1.3). */
 const ARCH_GLOW = 0.45;
-/** Gates farther than this from the rider are hidden: a panel is under two pixels wide there, and each gate is two draw calls. */
+/**
+ * Gates farther than this from the rider are hidden: a panel is under two pixels wide there, and
+ * each gate is two draw calls. The low level, at half resolution, stops sooner (setGateDrawDistance).
+ */
 export const GATE_DRAW_M = 650;
+export const GATE_DRAW_LOW_M = 420;
+let gateDrawM = GATE_DRAW_M;
+
+/** Sets how far from the rider gates are drawn (World.applyQuality). */
+export function setGateDrawDistance(metres: number): void {
+  if (!(metres > 0)) throw new Error(`Gate draw distance must be positive, got ${metres}`);
+  gateDrawM = metres;
+}
 
 interface GateMeshes {
   readonly group: Group;
@@ -86,7 +97,7 @@ interface GateMeshes {
 
 /** Whether a gate this far (dx, dz metres) from the rider is drawn. */
 export function gateDrawn(dx: number, dz: number): boolean {
-  return dx * dx + dz * dz <= GATE_DRAW_M * GATE_DRAW_M;
+  return dx * dx + dz * dz <= gateDrawM * gateDrawM;
 }
 
 /** Shared by every panel: the time for the flutter in the wind. */
