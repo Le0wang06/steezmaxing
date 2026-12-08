@@ -11,6 +11,7 @@ import { FXAAPass } from 'three/addons/postprocessing/FXAAPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { HIGHLIGHT_SHAPE_GLSL } from './grade.ts';
 import type { QualitySettings } from './quality.ts';
 
 function gradeMaterial(): RawShaderMaterial {
@@ -34,6 +35,7 @@ function gradeMaterial(): RawShaderMaterial {
       uniform sampler2D tDiffuse;
       #include <tonemapping_pars_fragment>
       #include <colorspace_pars_fragment>
+      ${HIGHLIGHT_SHAPE_GLSL}
       varying vec2 vUv;
       void main() {
         vec3 c = texture2D(tDiffuse, vUv).rgb;
@@ -42,9 +44,15 @@ function gradeMaterial(): RawShaderMaterial {
         c = pow(max(c, 0.0), vec3(1.08));
         float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
         c = mix(vec3(l), c, 1.12);
-        // Cool shade, warm light.
-        float t = smoothstep(0.05, 0.7, l);
-        c *= mix(vec3(0.975, 0.99, 1.04), vec3(1.015, 1.0, 0.985), t);
+        // Sunlit snow sits in AgX's shoulder, where a stop of light between two slopes is a few levels
+        // and the snowfield goes flat white: stretch luminance about the snow's level (grade.ts).
+        // Luminance only, so a faint tint is not stretched into a colour cast.
+        c *= stzHighlightShape(l) / max(l, 1e-4);
+        l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        // Cool shade, a touch of warmth in the mid-tones; sunlit snow stays neutral white, not cream.
+        float shade = 1.0 - smoothstep(0.05, 0.4, l);
+        float warm = smoothstep(0.05, 0.3, l) * (1.0 - smoothstep(0.4, 0.75, l));
+        c *= mix(vec3(1.0), vec3(0.975, 0.99, 1.04), shade) * mix(vec3(1.0), vec3(1.012, 1.0, 0.988), warm);
         c = clamp(c, 0.0, 1.0);
         vec4 outColor = vec4(c, 1.0);
         #ifdef SRGB_TRANSFER

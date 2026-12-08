@@ -169,6 +169,22 @@ export function multipleScatterLook(c: RGB, elevSin: number): RGB {
   return [0, 1, 2].map((k) => (c[k] ?? 0) * (1 - w) + lum * (tint[k] ?? 1) * w) as RGB;
 }
 
+/**
+ * How far the sun's colour is pulled towards a neutral of equal luminance. Through 15 degrees of
+ * air the model's sunlight is salmon (1, 0.80, 0.73); the eye, like a camera's white balance,
+ * adapts to the light that dominates a snowfield, so sunlit snow should read white with a hint
+ * of warmth, not cream. Shade keeps its blue: the sky light is left as the model gives it.
+ */
+export const SUN_WHITE_BALANCE = 0.4;
+
+/** Sunlight colour (max channel 1) from the transmittance, white-balanced by SUN_WHITE_BALANCE at equal luminance. */
+export function sunLightColour(transmittance: RGB): RGB {
+  const tl = Math.max(1e-6, transmittance[0], transmittance[1], transmittance[2]);
+  const c: RGB = [transmittance[0] / tl, transmittance[1] / tl, transmittance[2] / tl];
+  const lum = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  return c.map((v) => v + (lum - v) * SUN_WHITE_BALANCE) as RGB;
+}
+
 export function buildSkyTable(sunDir: Dir, alt: number): SkyTable {
   const data = new Float32Array(LUT_WIDTH * LUT_HEIGHT * 4);
   const ambient: RGB = [0, 0, 0];

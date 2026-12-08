@@ -31,7 +31,7 @@ import type { StartSpot } from '../terrain/startPoint.ts';
 import type { Terrain } from '../terrain/terrainSpec.ts';
 import { TileField } from '../terrain/tileField.ts';
 import { toHalf } from '../terrain/halfFloat.ts';
-import { LUT_HEIGHT, LUT_WIDTH, SUN_INTENSITY, buildSkyTable, type SkyTable } from './atmosphere.ts';
+import { LUT_HEIGHT, LUT_WIDTH, SUN_INTENSITY, buildSkyTable, sunLightColour, type SkyTable } from './atmosphere.ts';
 import { PostPipeline } from './post.ts';
 import { QUALITY_PRESETS, type QualitySettings } from './quality.ts';
 import { sceneUniforms } from './sceneUniforms.ts';
@@ -40,7 +40,7 @@ import { chooseSun, DEFAULT_SUN_AZIMUTH, SUN_ELEVATION_DEG, sunDirection, type S
 import { createSnowTrails, type SnowTrailsRenderer } from './snowTrails.ts';
 import type { SnowTrails } from './snowTrailsApi.ts';
 import { TerrainStreamer, type StreamSettings } from './terrainStreamer.ts';
-import { resetTreeCorridors, setTreeRanges } from './trees.ts';
+import { resetTreeCorridors, setTreeDetail, setTreeRanges } from './trees.ts';
 
 export { SUN_ELEVATION_DEG };
 /** The default sun before a spot is loaded (the studio, the menu): low in the south-west sky, 15 degrees up (z is south). */
@@ -170,7 +170,7 @@ export class World {
     // Light colours from the same model: sunlight through the air, sky light from the dome.
     const t = table.sunTransmittance;
     const tl = Math.max(1e-6, Math.max(t[0], t[1], t[2]));
-    this.sun.color.setRGB(t[0] / tl, t[1] / tl, t[2] / tl);
+    this.sun.color.setRGB(...sunLightColour(t));
     this.sunBase = SUN_INTENSITY * tl * SKY_SCALE;
     const a = table.ambient;
     const al = Math.max(1e-6, Math.max(a[0], a[1], a[2]));
@@ -288,6 +288,7 @@ export class World {
       this.sun.shadow.map = null;
     }
     setTreeRanges(q.treeNearM, q.treeFarM);
+    setTreeDetail(q.terrainLow);
     this.scene.remove(this.sky);
     (this.sky.material as { dispose(): void }).dispose();
     this.sky.geometry.dispose();
