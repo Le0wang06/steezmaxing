@@ -8,12 +8,14 @@
 //   course   the race course built as the game builds it, with every gate and the
 //            finish standing on dry ground inside the loaded terrain
 //   ride     the autopilot, on the real physics step, from the start to the finish line,
-//            on a snowboard and on skis
+//            on a snowboard and on skis, over the course's kickers: it must take at least one
+//            and land a trick off it (airs, tricks and the longest air are printed)
 // Prints one table and exits 1 if any mountain fails. Tiles are cached on disk under
 // .cache/tiles (git-ignored) and fetched at most four at a time.
 
 import { MOUNTAINS, compassDeg, startForMountain, type Mountain } from '../src/config/mountains.ts';
 import { COURSE } from '../src/game/course.ts';
+import { placeKickers } from '../src/game/kickers.ts';
 import { placeTrees } from '../src/terrain/forest.ts';
 import { EDGE_MARGIN_M, MAX_START_SLOPE_DEG, findSummit } from '../src/terrain/startPoint.ts';
 import { CLIFF_DEG, assessFallLine, courseVertical } from '../src/terrain/startSearch.ts';
@@ -36,8 +38,10 @@ interface Row {
   summit: string;
   start: string;
   course: string;
+  kickers: string;
   board: string;
   ski: string;
+  air: string;
   status: 'PASS' | 'FAIL';
   notes: string[];
   fails: string[];
@@ -50,7 +54,7 @@ function fmtRide(r: RideResult): string {
 }
 
 async function checkOne(m: Mountain): Promise<Row> {
-  const row: Row = { id: m.id, summit: '', start: '', course: '', board: '', ski: '', status: 'PASS', notes: [], fails: [] };
+  const row: Row = { id: m.id, summit: '', start: '', course: '', kickers: '', board: '', ski: '', air: '', status: 'PASS', notes: [], fails: [] };
   const fail = (why: string): void => {
     row.fails.push(why);
   };
@@ -102,10 +106,18 @@ async function checkOne(m: Mountain): Promise<Row> {
     if (bad > 0) fail(`${bad} gate(s) not on dry terrain inside the loaded area`);
     if (course.drop < MIN_VERTICAL_M) fail(`course drop ${course.drop.toFixed(0)} m`);
     // Ride it: autopilot on the real step, both disciplines.
-    const board = ride('snowboard', near, start, index, course);
-    const ski = ride('ski', near, start, index, course);
+    const kickers = placeKickers(course, near, { blocked: (x, z, r) => index.hits(x, z, r) });
+    const board = ride('snowboard', near, start, index, course, kickers);
+    const ski = ride('ski', near, start, index, course, kickers);
     row.board = fmtRide(board);
     row.ski = fmtRide(ski);
+    row.kickers = `${kickers.count} (t${Math.max(0, ...kickers.list.map((k) => k.tier))})`;
+    row.air = `${board.airs}a ${board.tricks}t ${board.bestAir.toFixed(1)}s | ${ski.airs}a ${ski.tricks}t ${ski.bestAir.toFixed(1)}s`;
+    if (kickers.count < 2) fail(`only ${kickers.count} kicker(s) fit the course`);
+    for (const [name, r] of [['board', board], ['ski', ski]] as const) {
+      if (r.airs < 1) fail(`${name} autopilot took no kicker`);
+      else if (r.tricks < 1) fail(`${name} autopilot landed no trick off a kicker`);
+    }
     if (!board.finished) fail(`snowboard autopilot: ${board.why}`);
     if (!ski.finished) fail(`ski autopilot: ${ski.why}`);
     for (const [name, r] of [['board', board], ['ski', ski]] as const) {
@@ -130,7 +142,7 @@ for (const m of list) {
     rows.push(row);
     console.log(`${row.status}  ${m.id}`);
   } catch (err) {
-    rows.push({ id: m.id, summit: '-', start: '-', course: '-', board: '-', ski: '-', status: 'FAIL', notes: [], fails: [`error: ${String(err)}`] });
+    rows.push({ id: m.id, summit: '-', start: '-', course: '-', kickers: '-', board: '-', ski: '-', air: '-', status: 'FAIL', notes: [], fails: [`error: ${String(err)}`] });
     console.log(`FAIL  ${m.id}  error: ${String(err)}`);
   }
 }
@@ -140,8 +152,10 @@ const cols: Array<[string, (r: Row) => string]> = [
   ['summit m (diff)', (r) => r.summit],
   ['start (vert, slope, hdg)', (r) => r.start],
   ['course', (r) => r.course],
+  ['kickers', (r) => r.kickers],
   ['autopilot board', (r) => r.board],
   ['autopilot ski', (r) => r.ski],
+  ['kicker airs a, tricks t, best air (board | ski)', (r) => r.air],
   ['', (r) => r.status],
 ];
 const widths = cols.map(([h, f]) => Math.max(h.length, ...rows.map((r) => f(r).length)));
