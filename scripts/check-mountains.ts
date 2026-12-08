@@ -115,8 +115,8 @@ async function checkOne(m: Mountain): Promise<Row> {
     row.air = `${board.airs}a ${board.tricks}t ${board.bestAir.toFixed(1)}s | ${ski.airs}a ${ski.tricks}t ${ski.bestAir.toFixed(1)}s`;
     if (kickers.count < 2) fail(`only ${kickers.count} kicker(s) fit the course`);
     for (const [name, r] of [['board', board], ['ski', ski]] as const) {
-      if (r.airs < 1) fail(`${name} autopilot took no kicker`);
-      else if (r.tricks < 1) fail(`${name} autopilot landed no trick off a kicker`);
+      if (r.airs < kickers.count) fail(`${name} autopilot took ${r.airs} of ${kickers.count} kickers`);
+      else if (r.tricks < r.airs) fail(`${name} autopilot landed ${r.tricks} tricks off ${r.airs} kicker airs`);
     }
     if (!board.finished) fail(`snowboard autopilot: ${board.why}`);
     if (!ski.finished) fail(`ski autopilot: ${ski.why}`);
