@@ -39,6 +39,15 @@ export interface Seed {
   readonly note?: string;
 }
 
+/**
+ * Seeds the curate script leaves out, with the reason. They are listed in docs/MOUNTAINS.md ("Left out, and why").
+ * Both found a start once the search began to insist on a strong start; they stay out until someone adds them on purpose.
+ */
+export const LEFT_OUT: Readonly<Record<string, string>> = {
+  kazbek: 'left out by choice: only about 254 m of vertical in the first window',
+  'mount-shirouma': 'left out by choice: no start survived a few metres of nudging before',
+};
+
 export const SEEDS: readonly Seed[] = [
   // Alps
   { id: 'mont-blanc', name: 'Mont Blanc', region: 'Chamonix, France and Italy', group: 'Alps', country: 'FR', kind: 'peak', aliases: ['chamonix', 'courmayeur'], lat: 45.8326, lon: 6.8652, search: 'Mont Blanc' },
