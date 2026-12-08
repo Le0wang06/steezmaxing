@@ -8,8 +8,9 @@
 // Shape along the travel direction (u from the start of the ramp, lip at u = rampLen):
 //   ramp   u in [0, rampLen]            rise = height * (u / rampLen)^3   (a ramp that curls up towards the lip)
 //   lip    u = rampLen                  the ramp ends at its full height: the take-off
-//   tail   u in [rampLen, + tailLen]    the bump falls back to the ground on a cosine, which
-//                                       makes the landing steeper than the slope above it
+//   tail   u in [rampLen, + tailLen]    first a short steep drop behind the lip (the backside), then a
+//                                       cosine back to the ground, which makes the landing steeper
+//                                       than the slope above it
 // Across, a flat top with cosine sides (half width `halfWidth`, flat for `topShare` of it).
 // Every part is non-negative, so the surface only ever stands above the terrain.
 //
@@ -30,6 +31,11 @@ export const KICKER = {
   topShare: 0.6,
   /** Lip heights (m) by kicker number: a size rotation, so one course has small and big ones. */
   heightsM: [1.05, 1.2, 1.4, 1.15],
+  /** The ramp's pitch at the lip may fall short of the approach slope by at most this, degrees. */
+  leftOverDeg: 4,
+  /** The backside: just past the lip the surface falls by this share of the lip height over dropLenM metres. */
+  dropShare: 0.45,
+  dropLenM: 1.3,
   /** The landing window after the lip: at least this long, from landingFromM. */
   landingFromM: 10,
   landingLenM: 28,
@@ -97,8 +103,14 @@ function rampAt(k: Kicker, u: number): { y: number; m: number } {
 }
 
 function tailAt(k: Kicker, u: number): { y: number; m: number } {
-  const t = (u - k.rampLen) / k.tailLen;
-  return { y: k.height * smooth(t), m: (-k.height * Math.PI * Math.sin(Math.PI * t)) / (2 * k.tailLen) };
+  const x = u - k.rampLen;
+  // Just past the lip the surface drops away steeply (the backside), so a rider carrying the ramp's
+  // direction really leaves the snow; then it eases down to the ground over the rest of the tail.
+  if (x < KICKER.dropLenM) return { y: k.height * (1 - KICKER.dropShare * (x / KICKER.dropLenM)), m: (-k.height * KICKER.dropShare) / KICKER.dropLenM };
+  const y0 = k.height * (1 - KICKER.dropShare);
+  const len = k.tailLen - KICKER.dropLenM;
+  const t = (x - KICKER.dropLenM) / len;
+  return { y: y0 * smooth(t), m: (-y0 * Math.PI * Math.sin(Math.PI * t)) / (2 * len) };
 }
 
 /** The bump along the travel direction at u metres from the start of the ramp: its height and slope. */
@@ -364,9 +376,12 @@ function evaluate(
   for (const t of [-6, 0, 12, 24]) cross = Math.max(cross, Math.abs(Math.atan((at(t, 5) - at(t, -5)) / 10) / DEG));
   if (cross > tier.crossMaxDeg) return null;
 
-  // Steeper ground carries a rider faster, so a smaller kicker is enough; flatter ground gets a bigger one.
+  // Flatter ground gets a bigger kicker, steeper ground a smaller one, but never one whose ramp turns the rider up by
+  // less than the slope falls (the ramp must lift the line of travel to within a few degrees of level, or the rider
+  // just follows the ground over the lip).
   const sizeScale = Math.max(0.8, Math.min(1.15, 1 - (approach - 20) * 0.025));
-  const height = (KICKER.heightsM[index % KICKER.heightsM.length] ?? 1.8) * sizeScale;
+  const lifts = (KICKER.rampLenM * Math.tan(Math.max(0, approach - KICKER.leftOverDeg) * DEG)) / 3;
+  const height = Math.max((KICKER.heightsM[index % KICKER.heightsM.length] ?? 1.2) * sizeScale, lifts);
   const kicker: Kicker = {
     index,
     x,
