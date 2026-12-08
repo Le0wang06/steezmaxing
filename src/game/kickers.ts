@@ -29,7 +29,7 @@ export const KICKER = {
   /** Share of the half width that is flat across the top. */
   topShare: 0.6,
   /** Lip heights (m) by kicker number: a size rotation, so one course has small and big ones. */
-  heightsM: [1.15, 1.35, 1.55, 1.25],
+  heightsM: [1.05, 1.2, 1.4, 1.15],
   /** The landing window after the lip: at least this long, from landingFromM. */
   landingFromM: 10,
   landingLenM: 28,
@@ -87,7 +87,7 @@ export interface KickerSite {
 const smooth = (a: number): number => 0.5 * (1 + Math.cos(Math.PI * a));
 
 /** Half the length over which the ramp's end is rounded into the tail, metres: a lip, not a knife edge. */
-export const LIP_ROUND_M = 1.2;
+export const LIP_ROUND_M = 0.15;
 
 /** The ramp's height and slope at u, and the tail's, before the lip is rounded. */
 function rampAt(k: Kicker, u: number): { y: number; m: number } {

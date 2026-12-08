@@ -100,7 +100,7 @@ export { ridePath };
 /** What the autopilot does in the air off a kicker. */
 export interface AirTrick {
   readonly name: string;
-  /** Degrees of spin (0, 180 or 360). */
+  /** Degrees of spin: 0, or 360 (a half turn would land backwards, and the autopilot does not ride switch). */
   readonly spinDeg: number;
   /** Which grab: an indy (plain), a method (tuck held) or a melon (brake held). */
   readonly grab: 'indy' | 'method' | 'melon';
@@ -110,7 +110,7 @@ export const AIR_TRICKS: readonly AirTrick[] = [
   { name: 'indy', spinDeg: 0, grab: 'indy' },
   { name: 'melon 360', spinDeg: 360, grab: 'melon' },
   { name: 'method', spinDeg: 0, grab: 'method' },
-  { name: 'indy 180', spinDeg: 180, grab: 'indy' },
+  { name: 'indy 360', spinDeg: 360, grab: 'indy' },
   { name: 'melon', spinDeg: 0, grab: 'melon' },
   { name: 'method 360', spinDeg: 360, grab: 'method' },
 ];
@@ -130,7 +130,7 @@ export const KICKER_RIDE = {
   /** Tuck below this speed on the way in (m/s); a jump needs speed. */
   tuckBelowMps: 17,
   /** Air time a spin needs before it is tried, by degrees, seconds (estimated at take-off). */
-  airNeeded: { 180: 1.0, 360: 1.5 } as Record<number, number>,
+  airNeeded: { 360: 1.5 } as Record<number, number>,
 } as const;
 
 export class Autopilot {
