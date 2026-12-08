@@ -13,6 +13,7 @@ import { Controls, type PadAction } from './game/devices.ts';
 import { parseDiscipline, type Discipline } from './game/discipline.ts';
 import { Game } from './game/game.ts';
 import { KeyboardInput } from './game/input.ts';
+import { placeKickers } from './game/kickers.ts';
 import { BestsStore, bestsKey, browserStorage, mountainKey } from './game/records.ts';
 import type { RunMode } from './game/run.ts';
 import { Session, type Finished } from './game/session.ts';
@@ -297,6 +298,9 @@ async function startRide(target: RideTarget, mode: RunMode = chosenMode()): Prom
     // The first run is in the menu's discipline; a later pick swaps model, physics and tracks at a restart.
     game = new Game(world, spot, start, hud, controls, autopilot, rider, discipline);
     const course = mode === 'race' ? layCourse(start.fallLine.points, spot) : null;
+    // The jumps on the course are part of the ground the rider rides; the session draws them as snow.
+    const kickers = course ? placeKickers(course, spot.terrain.near, { blocked: (x, z, r) => spot.treeIndex.hits(x, z, r) }) : null;
+    game.sim.setKickers(kickers);
     // The rider picks the discipline up from this event; send it before the first step.
     announceDiscipline(discipline);
     session = new Session(
@@ -307,7 +311,7 @@ async function startRide(target: RideTarget, mode: RunMode = chosenMode()): Prom
     );
     session.setShowFps(settings.current.showFps);
     // The autopilot rides the race gate to gate.
-    game.autopilot?.setCourse(course);
+    game.autopilot?.setCourse(course, kickers);
     // Rebuild the forests the course corridor just cleared, before the first frame.
     world.settleStreaming();
     // Compile shaders and upload buffers now rather than on the first ridden frame.

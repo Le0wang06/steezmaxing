@@ -6,6 +6,7 @@ import { Vector3 } from 'three';
 import type { AudioEngine } from '../audio/audio.ts';
 import type { World } from '../render/world.ts';
 import { CourseView } from '../render/course.ts';
+import { KickerView } from '../render/kickers.ts';
 import type { Hud } from '../ui/hud.ts';
 import type { Onboarding } from '../ui/onboarding.ts';
 import type { Course } from './course.ts';
@@ -58,6 +59,9 @@ export class Session {
   readonly run: RaceRun;
   private readonly deps: SessionDeps;
   private readonly view: CourseView | null;
+  private readonly kickerView: KickerView | null;
+  /** True from a take-off off a kicker until the landing. */
+  private kickerAir = false;
   private readonly bests: BestsStore;
   private readonly tape = new InputTape();
   private readonly prev = { x: 0, z: 0 };
@@ -86,6 +90,10 @@ export class Session {
     };
     this.view = this.run.course ? new CourseView(this.run.course, ground) : null;
     if (this.view) deps.world.scene.add(this.view.root);
+    // The jumps on the course (laid by main.ts into the sim's ground): drawn as snow on top of the terrain.
+    const kickers = deps.game.sim.kickers;
+    this.kickerView = this.run.course && kickers.count > 0 ? new KickerView(kickers, ground) : null;
+    if (this.kickerView) deps.world.scene.add(this.kickerView.root);
     deps.game.onStep = (events, input) => this.onStep(events, input);
     this.restart();
   }
@@ -109,6 +117,7 @@ export class Session {
     // A discipline picked mid-session rides from this run on: its bests and results go under it.
     if (game.modelDiscipline !== this.current.discipline) this.current = { ...this.current, discipline: game.modelDiscipline };
     this.run.reset();
+    this.kickerAir = false;
     this.view?.reset();
     this.prev.x = game.sim.rider.pos.x;
     this.prev.z = game.sim.rider.pos.z;
@@ -175,6 +184,7 @@ export class Session {
     this.deps.controls.tape = null;
     this.deps.controls.coast = false;
     this.view?.dispose();
+    this.kickerView?.dispose();
   }
 
   private onStep(events: readonly RiderEvent[], input: RiderInput): void {
@@ -195,8 +205,16 @@ export class Session {
       }
     }
     for (const e of events) {
+      if (e.type === 'takeoff') this.kickerAir = game.sim.kickers.takeoffAt(r.pos.x, r.pos.z) !== null;
+      if (e.type === 'land') {
+        // A clean landing off a kicker takes a little off the time.
+        const bonus = this.kickerAir ? this.run.kickerLanding(e.clean, e.airTime) : 0;
+        this.kickerAir = false;
+        if (bonus > 0) hud.showBanner('kicker', `Clean kicker landing  -${bonus.toFixed(1)} s`, 'good', r.time + 1.6);
+      }
       if (e.type === 'land' && e.airTime > 0.22) audio.play('land', Math.min(1, e.airTime / 1.4));
       if (e.type === 'crash') {
+        this.kickerAir = false;
         if (this.run.chain >= 2) hud.showBanner('combo', `Wipeout. Combo ended at ${this.run.chain} tricks`, 'bad', r.time + 1.6);
         this.run.crash();
         audio.play('wipeout');
@@ -273,7 +291,7 @@ export class Session {
     // Right of the view is (-fz, fx) with x east and z south.
     const bearing = Math.atan2(vx * -fz + vz * fx, vx * fx + vz * fz);
     hud.race({
-      time: run.time + run.penaltyTime,
+      time: run.time + run.penaltyTime - run.bonusTime,
       penalty: run.penaltyTime,
       progress: run.progress,
       nextGate: run.nextGate + 1,
