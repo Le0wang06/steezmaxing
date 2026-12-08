@@ -39,10 +39,20 @@ Land with the board lined up with where you are going (either way round) or you 
 
 ## How it works
 
-- `src/terrain/`: lat/lon to web-mercator tiles, terrarium decoding (`R * 256 + G + B / 256 - 32768` metres), the start spot and the forest. A module worker fetches and decodes tiles and bakes each one (normals, occlusion, the mountain's own shadow, forest, quadtree meshes). The world streams around the rider, so a run is not limited to the 8.5 km square loaded at the start; the physics heightmap (641 x 641 samples) is rebuilt around the rider as they go. `Heightmap.heightAt()` samples exactly the triangles drawn under the rider.
-- `src/game/`: the rider physics (pure, fixed 120 Hz step), scoring, the deterministic autopilot, the chase camera.
-- `src/render/`: Three.js scene, the streamed terrain and its snow, rock and forest shader, the physically based sky and aerial perspective, trees, tracks in the snow, post-processing and graphics quality levels, and the rider. See [docs/RENDERING.md](docs/RENDERING.md).
-- `src/character/`: the rider's outfit (skinned shells built from the base body), the pose library and the procedural animator (two-bone IK on the real skeleton). See [docs/CHARACTER.md](docs/CHARACTER.md) and [docs/MOVEMENT.md](docs/MOVEMENT.md).
+The code is split into one folder per system, each with one owner. [AGENTS.md](AGENTS.md) has the ownership map and the rules, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the systems fit together, and [docs/INTERFACES.md](docs/INTERFACES.md) holds the contracts between them.
+
+- `src/core/`: the frame loop (a fixed 120 Hz physics step), the shared interfaces, the shared helpers.
+- `src/geospatial/`: lat/lon to web-mercator tiles, terrarium decoding (`R * 256 + G + B / 256 - 32768` metres), the curated mountains, and the start search.
+- `src/terrain/`: a module worker fetches, decodes and bakes each tile (normals, occlusion, the mountain's own shadow, quadtree meshes). The world streams around the rider; the physics heightmap (641 x 641 samples) is rebuilt as they go, and `Heightmap.heightAt()` samples exactly the triangles drawn under the rider.
+- `src/environment/`: the forest, the race corridor, kickers, gates and the groomed course.
+- `src/physics/`: the rider physics (pure, fixed 120 Hz step) and the deterministic autopilot. See [docs/MOVEMENT.md](docs/MOVEMENT.md).
+- `src/character/`: the rider model, gear, outfit, the pose library and the procedural animator (two-bone IK on the real skeleton). See [docs/CHARACTER.md](docs/CHARACTER.md) and [docs/ART.md](docs/ART.md).
+- `src/camera/`: the chase camera and every input device (keyboard, gamepad, touch).
+- `src/rendering/`: the Three.js scene, the snow, rock and forest shader, the physically based sky and aerial perspective, post-processing and the graphics quality levels. See [docs/RENDERING.md](docs/RENDERING.md).
+- `src/ui/` and `src/globe/`: the menus, the mountain picker, the HUD and the globe.
+- `src/effects/`: sound, spray and the tracks left in the snow.
+- `src/gameplay/`: races, the combo, goals, personal bests, settings and the stored ghost tapes. See [docs/GAMEPLAY.md](docs/GAMEPLAY.md).
+- `tools/`: the mountain importer (`tools/mountain-importer/`), the Blender gear build (`tools/character/`) and physics debugging (`tools/physics/`).
 
 ## Checks
 
@@ -70,7 +80,7 @@ Close-up stills of every rider pose from the dev-only studio page (`/studio.html
 STILLS_DIR=/tmp/steez-stills npx playwright test rider-stills
 ```
 
-The rider model is built from the CC0 source by `node scripts/build-rider-model.ts <Superhero_Male_FullBody.gltf> <skin.jpg>` (see docs/CHARACTER.md).
+The rider model is built from the CC0 source by `node tools/character/build-rider-model.ts <Superhero_Male_FullBody.gltf> <skin.jpg>` (see docs/CHARACTER.md).
 
 ## Credits
 
