@@ -68,6 +68,10 @@ export const GATE_COLORS = [new Color('#ff6a10'), new Color('#1a8cff')] as const
 const PASSED_COLOR = new Color('#e8eef5');
 const MISSED_COLOR = new Color('#4a5160');
 const ARCH_COLOR = new Color('#ff7d12');
+/** The arch's own glow as a fraction of its colour (scene units; sunlit snow is about 1.3). */
+const ARCH_GLOW = 0.45;
+/** Gates farther than this from the rider are hidden: a panel is under two pixels wide there, and each gate is two draw calls. */
+export const GATE_DRAW_M = 650;
 
 interface GateMeshes {
   readonly group: Group;
@@ -78,6 +82,11 @@ interface GateMeshes {
   readonly panel: MeshStandardMaterial;
   readonly pole: MeshStandardMaterial;
   readonly base: Color;
+}
+
+/** Whether a gate this far (dx, dz metres) from the rider is drawn. */
+export function gateDrawn(dx: number, dz: number): boolean {
+  return dx * dx + dz * dz <= GATE_DRAW_M * GATE_DRAW_M;
 }
 
 /** Shared by every panel: the time for the flutter in the wind. */
@@ -365,10 +374,11 @@ export class CourseView {
   }
 
   /** Per frame: the sun where each marker stands (tiles bake in as the rider streams on), and the flutter of the panels. */
-  update(time: number, reducedMotion: boolean, _riderX: number, _riderZ: number): void {
+  update(time: number, reducedMotion: boolean, riderX: number, riderZ: number): void {
     const ground = this.ground;
+    for (const g of this.gates) g.group.visible = gateDrawn(g.x - riderX, g.z - riderZ);
     if (ground.sunAt) {
-      for (const g of this.gates) g.sun.value = ground.sunAt(g.x, g.z);
+      for (const g of this.gates) if (g.group.visible) g.sun.value = ground.sunAt(g.x, g.z);
       this.finishSun.value = ground.sunAt(this.course.finish.x, this.course.finish.z);
     }
     flutter.value = reducedMotion ? 0 : time;
@@ -414,6 +424,9 @@ export class CourseView {
     }
     const archGeo = new TubeGeometry(new CatmullRomCurve3(pts), 72, tube, 14, false);
     const archMat = markerMaterial(ARCH_COLOR.clone(), this.finishSun, { roughness: 0.45, translucent: false });
+    // Lit by the blue sky alone (a finish in shade, or seen from far up the course) the orange came
+    // out brown; an inflatable is thin nylon with daylight inside it, so it glows a little of its own.
+    archMat.emissive.copy(ARCH_COLOR).multiplyScalar(ARCH_GLOW);
     const arch = new Mesh(archGeo, archMat);
     arch.castShadow = true;
     arch.receiveShadow = true;
