@@ -16,6 +16,9 @@ import { MeshStandardMaterial, Vector2, type Texture } from 'three';
 import { AERIAL_GLSL, sceneUniforms } from './sceneUniforms.ts';
 import { GROOM_HALF_WIDTH_M, GROOM_MAX_DIST_M, groomUniforms } from '../environment/groomed.ts';
 import { TRAIL_RES, trailUniforms } from '../effects/snowTrails.ts';
+import { ROCK_NORMAL_Y } from '../terrain/surface.ts';
+import { MORPH_GLSL } from '../terrain/lodMorph.ts';
+import { morphUniforms } from '../terrain/morphUniforms.ts';
 
 const NOISE_GLSL = /* glsl */ `
 float stz_hash(vec2 p) {
@@ -198,6 +201,8 @@ export function createTerrainMaterial(
     shader.uniforms['uTreeLine'] = { value: options.treeLine };
     shader.uniforms['uTreeFade'] = { value: options.treeFade };
     if (inputs.tile) {
+      // Geomorphing between levels of detail (src/terrain/lodMorph.ts): shared by every tile.
+      Object.assign(shader.uniforms, morphUniforms);
       shader.uniforms['uDetail'] = { value: inputs.tile.detail };
       shader.uniforms['uCanopy'] = { value: inputs.tile.canopy };
       shader.uniforms['uTileOrigin'] = { value: inputs.tile.origin };
@@ -214,6 +219,12 @@ export function createTerrainMaterial(
         '#include <common>',
         /* glsl */ `#include <common>
 varying vec3 vStzWorldPos;
+#ifdef STZ_TILE
+attribute vec4 stzMorph;
+uniform vec2 uMorphFocus;
+uniform vec4 uMorphRanges;
+uniform float uMorphStep;
+#endif
 #ifdef STZ_FAR
 attribute vec4 stzLight;
 varying vec4 vStzLight;
@@ -226,6 +237,9 @@ uniform float uCoverSize;
       .replace(
         '#include <begin_vertex>',
         /* glsl */ `#include <begin_vertex>
+#ifdef STZ_TILE
+${MORPH_GLSL}
+#endif
 #ifdef STZ_FAR
 {
   vStzLight = stzLight;
@@ -329,7 +343,8 @@ vec2 stzGroomDir;   // the course's direction there (unit, horizontal)`,
     }
   }
 #endif
-  // Snow holds on ground up to about 45 degrees (the 13 m heightmap rounds steeper faces off, so
+  // Snow holds on ground up to about 45 degrees (ROCK_NORMAL_Y, shared with the TerrainProvider so
+  // physics rides rock where rock is drawn; the 13 m heightmap rounds steeper faces off, so
   // real cliffs come out near that); past it rock shows, and high up wind strips more of it. The
   // edge is a threshold on slope plus noise, not a blend: a part-rock mix of the two colours read
   // as sand on 35-45 degree snow, so partly rocky ground shows as rock patches in clean snow.
@@ -351,7 +366,7 @@ vec2 stzGroomDir;   // the course's direction there (unit, horizontal)`,
     rn += steepW * ((t1 - 0.5) * 0.16 + (t2 - 0.5) * 0.09);
   }
 #endif
-  float rockiness = 0.70 - up + rn + altitude * 0.04 - corridor * 0.3;
+  float rockiness = ${ROCK_NORMAL_Y.toFixed(3)} - up + rn + altitude * 0.04 - corridor * 0.3;
 #ifdef STZ_LOW
   // Low skips the screen-space edge width (derivatives cost a software renderer a whole quad).
   float rw = 0.03 + 0.05 * smoothstep(800.0, 6000.0, dist);
@@ -561,6 +576,6 @@ export function setTerrainShaderLow(material: MeshStandardMaterial, kind: Terrai
   if (low) defines['STZ_LOW'] = '';
   if (kind === 'tile' && !low) defines['STZ_TRAILS'] = '';
   material.defines = defines;
-  material.customProgramCacheKey = () => `steez-terrain-v11-${kind}-${low ? 'low' : 'full'}`;
+  material.customProgramCacheKey = () => `steez-terrain-v12-${kind}-${low ? 'low' : 'full'}`;
   material.needsUpdate = true;
 }

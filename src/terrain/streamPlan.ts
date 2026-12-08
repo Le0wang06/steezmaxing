@@ -61,30 +61,62 @@ export interface LodRanges {
 }
 
 /**
- * The node indices to draw for tile (tx, ty) seen from focus (fx, fy), in
- * global zoom-13 pixels. Distances run to node boxes, so the node under the
- * focus is always level 0 (distance 0 < any positive range).
+ * The nodes to draw for tile (tx, ty) seen from focus (fx, fy), in global
+ * zoom-13 pixels, as a bit mask over node indices (bit k = node k). Distances
+ * run to node boxes, so the node under the focus is always level 0 (distance
+ * 0 < any positive range). Allocation-free: the streamer calls it for every
+ * drawn tile every frame.
  */
-export function selectNodes(tx: number, ty: number, fx: number, fy: number, ranges: LodRanges): number[] {
+export function selectMask(tx: number, ty: number, fx: number, fy: number, ranges: LodRanges): number {
   const x0 = tx * TILE_SIZE;
   const y0 = ty * TILE_SIZE;
-  if (distToBox(fx, fy, x0, y0, x0 + TILE_SIZE, y0 + TILE_SIZE) >= ranges.l1) return [0];
-  const out: number[] = [];
+  if (distToBox(fx, fy, x0, y0, x0 + TILE_SIZE, y0 + TILE_SIZE) >= ranges.l1) return 1;
+  let mask = 0;
   const half = TILE_SIZE / 2;
   for (let iy = 0; iy < 2; iy++) {
     for (let ix = 0; ix < 2; ix++) {
       const bx = x0 + ix * half;
       const by = y0 + iy * half;
       if (distToBox(fx, fy, bx, by, bx + half, by + half) >= ranges.l0) {
-        out.push(nodeIndex({ level: 1, ix, iy }));
+        mask |= 1 << (1 + iy * 2 + ix);
         continue;
       }
       for (let sy = 0; sy < 2; sy++) {
-        for (let sx = 0; sx < 2; sx++) out.push(nodeIndex({ level: 0, ix: ix * 2 + sx, iy: iy * 2 + sy }));
+        for (let sx = 0; sx < 2; sx++) mask |= 1 << (5 + (iy * 2 + sy) * 4 + ix * 2 + sx);
       }
     }
   }
+  return mask;
+}
+
+/** The node indices in a selection mask, ascending. */
+export function maskNodes(mask: number): number[] {
+  const out: number[] = [];
+  for (let k = 0; k < NODES_PER_TILE; k++) if (mask & (1 << k)) out.push(k);
   return out;
+}
+
+/** The node indices to draw for tile (tx, ty) seen from focus (fx, fy) (selectMask as a list). */
+export function selectNodes(tx: number, ty: number, fx: number, fy: number, ranges: LodRanges): number[] {
+  return maskNodes(selectMask(tx, ty, fx, fy, ranges));
+}
+
+/**
+ * Chebyshev distance in pixels from the path (fx, fy) -> (ax, ay) to a tile's
+ * box: the streamer orders work by it, so tiles on the way ahead of the rider
+ * come before tiles behind. Sampled at five points along the path.
+ */
+export function pathDistToTile(tx: number, ty: number, fx: number, fy: number, ax: number, ay: number): number {
+  const x0 = tx * TILE_SIZE;
+  const y0 = ty * TILE_SIZE;
+  let best = Infinity;
+  for (let s = 0; s <= 4; s++) {
+    const px = fx + ((ax - fx) * s) / 4;
+    const py = fy + ((ay - fy) * s) / 4;
+    const d = Math.max(x0 - px, 0, px - (x0 + TILE_SIZE), y0 - py, py - (y0 + TILE_SIZE));
+    if (d < best) best = d;
+  }
+  return best;
 }
 
 export interface TileRef {

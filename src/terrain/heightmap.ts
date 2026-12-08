@@ -15,6 +15,8 @@ export interface Vec3Like {
   z: number;
 }
 
+const slopeScratch: Vec3Like = { x: 0, y: 1, z: 0 };
+
 export class Heightmap {
   readonly size: number;
   readonly spacing: number;
@@ -105,9 +107,9 @@ export class Heightmap {
     return out;
   }
 
-  /** Slope in degrees from the smoothed normal. */
+  /** Slope in degrees from the smoothed normal (no allocation). */
   slopeDegAt(x: number, z: number): number {
-    const n = this.normalAt(x, z, { x: 0, y: 1, z: 0 });
+    const n = this.normalAt(x, z, slopeScratch);
     return (Math.acos(Math.max(-1, Math.min(1, n.y))) * 180) / Math.PI;
   }
 

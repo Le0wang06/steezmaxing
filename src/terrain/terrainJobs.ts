@@ -1,4 +1,5 @@
-// The terrain jobs (fetch + decode, tile bake, backdrop bake) and the
+// The terrain jobs (fetch + decode, tile bake, backdrop bake, physics
+// window stitch) and the
 // messages that carry them. The same class runs inside the terrain worker and,
 // where workers are unavailable, on the main thread.
 
@@ -10,13 +11,15 @@ export type JobRequest =
   | { readonly kind: 'fetch'; readonly zoom: number; readonly x: number; readonly y: number }
   | { readonly kind: 'bake'; readonly tx: number; readonly ty: number; readonly params: BakeParams }
   | { readonly kind: 'far'; readonly spec: FarSpec; readonly params: BakeParams }
-  | { readonly kind: 'evict'; readonly zoom: number; readonly x: number; readonly y: number };
+  | { readonly kind: 'evict'; readonly zoom: number; readonly x: number; readonly y: number }
+  | { readonly kind: 'window'; readonly gx0: number; readonly gy0: number; readonly size: number };
 
 export type JobResult =
   | { readonly kind: 'fetch'; readonly heights: Float32Array }
   | { readonly kind: 'bake'; readonly bake: TileBake; readonly ms: number }
   | { readonly kind: 'far'; readonly far: FarBake; readonly ms: number }
-  | { readonly kind: 'evict' };
+  | { readonly kind: 'evict' }
+  | { readonly kind: 'window'; readonly heights: Float32Array };
 
 export interface JobMessage {
   readonly id: number;
@@ -36,12 +39,13 @@ export function transferables(result: JobResult): ArrayBuffer[] {
   if (result.kind === 'fetch') add(result.heights);
   if (result.kind === 'bake') {
     const b = result.bake;
-    for (const a of [b.detail, b.canopy, b.trees, b.treeCells, b.treeDraw.matrices, b.treeDraw.tints, b.treeDraw.offsets, b.positions, b.normals, b.bounds]) add(a);
+    for (const a of [b.detail, b.canopy, b.trees, b.treeCells, b.treeDraw.matrices, b.treeDraw.tints, b.treeDraw.offsets, b.positions, b.normals, b.morph, b.bounds, b.skirts]) add(a);
   }
   if (result.kind === 'far') {
     const f = result.far;
     for (const a of [f.positions, f.normals, f.light, f.indices]) add(a);
   }
+  if (result.kind === 'window') add(result.heights);
   return out;
 }
 
@@ -69,6 +73,18 @@ export class TerrainJobs {
       case 'evict':
         this.field.deleteTile(request.zoom, request.x, request.y);
         return { kind: 'evict' };
+      case 'window': {
+        // The physics heightmap around the rider, stitched here so the main thread only swaps it in.
+        const { gx0, gy0, size } = request;
+        if (!Number.isInteger(size) || size < 2 || !Number.isInteger(gx0) || !Number.isInteger(gy0)) {
+          throw new Error(`Bad physics window ${gx0},${gy0} x ${size}`);
+        }
+        const heights = new Float32Array(size * size);
+        if (!this.field.stitch(gx0, gy0, size, size, heights, false)) {
+          throw new Error(`Physics window ${gx0},${gy0} x ${size} needs a zoom-13 tile this thread does not hold`);
+        }
+        return { kind: 'window', heights };
+      }
       default: {
         const never: never = request;
         throw new Error(`Unknown terrain job ${JSON.stringify(never)}`);

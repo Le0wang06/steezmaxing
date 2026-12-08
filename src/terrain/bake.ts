@@ -11,7 +11,9 @@
 //  - canopy, 129 x 129 bytes: expected forest cover, for tinting the ground
 //    where tree meshes are not drawn (it is the same density the trees use).
 //  - the forest itself (seeded per tile, so a place always grows the same trees).
-//  - vertex positions and normals of all 21 quadtree nodes.
+//  - vertex positions, normals and geomorph offsets of all 21 quadtree nodes,
+//    each with a skirt deep enough to close any gap to a neighbour at any
+//    level (see lodMorph.ts).
 //
 // World frame: x = (gx - originPx) * spacing, z = (gy - originPy) * spacing,
 // y = metres, the same frame Heightmap and the physics use.
@@ -23,6 +25,7 @@ import { NODE_CELLS, NODE_VERTS, NODES_PER_TILE, nodeFromIndex, nodeSpan, nodeSt
 import type { TileField } from './tileField.ts';
 import { TILE_SIZE } from '../geospatial/tileMath.ts';
 import { TREE_STRIDE } from '../environment/forest.ts';
+import { MORPH_STRIDE, edgeSpread, morphData, skirtFor } from './lodMorph.ts';
 
 /** Pixels of neighbourhood read around a tile: long enough for low-sun shadows across a valley. */
 export const BAKE_MARGIN = 320;
@@ -30,7 +33,12 @@ export const DETAIL_SIZE = TILE_SIZE + 1;
 export const CANOPY_SIZE = TILE_SIZE / 2 + 1;
 /** Grid vertices plus a skirt ring per node. */
 export const NODE_VERTEX_COUNT = NODE_VERTS * NODE_VERTS + 4 * NODE_CELLS;
-/** Skirt depth by level (metres): hides cracks where neighbours differ in level. */
+/**
+ * Least skirt depth by level (metres). Each node's skirt is deepened past this
+ * to its edges' level spread (skirtFor in lodMorph.ts), so no neighbour at any
+ * level or morph state leaves a gap; the base also covers the drop to the
+ * zoom-10 backdrop beside a tile that is not drawn yet.
+ */
 export const SKIRT_DEPTH = [14, 45, 140] as const;
 /** Trees per tile at most (dense forest is thinned evenly beyond this). */
 export const MAX_TREES_PER_TILE = 24_000;
@@ -70,8 +78,12 @@ export interface TileBake {
   readonly positions: Float32Array;
   /** Normalised int8 normals, same layout as positions. */
   readonly normals: Int8Array;
+  /** Geomorph data per vertex (d1, e1, e2, code; see lodMorph.ts), NODES_PER_TILE * NODE_VERTEX_COUNT * 4. */
+  readonly morph: Float32Array;
   /** Per node: min y, max y (skirts included). */
   readonly bounds: Float32Array;
+  /** Per node: the skirt depth used (metres). */
+  readonly skirts: Float32Array;
 }
 
 /** A square block of heights with exact triangle sampling (same split as Heightmap). */
@@ -273,7 +285,11 @@ export function bakeTile(field: TileField, tx: number, ty: number, p: BakeParams
   // Node meshes.
   const positions = new Float32Array(NODES_PER_TILE * NODE_VERTEX_COUNT * 3);
   const normals = new Int8Array(NODES_PER_TILE * NODE_VERTEX_COUNT * 3);
+  const morph = new Float32Array(NODES_PER_TILE * NODE_VERTEX_COUNT * MORPH_STRIDE);
   const bounds = new Float32Array(NODES_PER_TILE * 2);
+  const skirts = new Float32Array(NODES_PER_TILE);
+  // Full-resolution height at a tile-local pixel (the margin holds the neighbours').
+  const at = (px: number, py: number): number => block.at(px + m, py + m);
   for (let k = 0; k < NODES_PER_TILE; k++) {
     const node = nodeFromIndex(k);
     const step = nodeStep(node.level);
@@ -288,6 +304,7 @@ export function bakeTile(field: TileField, tx: number, ty: number, p: BakeParams
         const lj = oy + j * step;
         const y = block.at(li + m, lj + m);
         const v = (base + j * NODE_VERTS + i) * 3;
+        morphData(at, node.level, li, lj, morph, (base + j * NODE_VERTS + i) * MORPH_STRIDE);
         positions[v] = (tx * TILE_SIZE + li - p.originPx) * sp;
         positions[v + 1] = y;
         positions[v + 2] = (ty * TILE_SIZE + lj - p.originPy) * sp;
@@ -301,7 +318,8 @@ export function bakeTile(field: TileField, tx: number, ty: number, p: BakeParams
         if (y > maxY) maxY = y;
       }
     }
-    const skirt = SKIRT_DEPTH[node.level as 0 | 1 | 2];
+    const skirt = skirtFor(SKIRT_DEPTH[node.level as 0 | 1 | 2], edgeSpread(at, ox, oy, nodeSpan(node.level)));
+    skirts[k] = skirt;
     const ring = skirtRing();
     for (let r = 0; r < ring.length; r++) {
       const top = base + (ring[r] ?? 0);
@@ -312,13 +330,15 @@ export function bakeTile(field: TileField, tx: number, ty: number, p: BakeParams
       normals[v] = normals[top * 3] ?? 0;
       normals[v + 1] = normals[top * 3 + 1] ?? 127;
       normals[v + 2] = normals[top * 3 + 2] ?? 0;
+      // A skirt vertex morphs with the edge vertex above it.
+      morph.copyWithin((base + NODE_VERTS * NODE_VERTS + r) * MORPH_STRIDE, top * MORPH_STRIDE, (top + 1) * MORPH_STRIDE);
     }
     bounds[k * 2] = minY - skirt;
     bounds[k * 2 + 1] = maxY;
   }
 
   const treeDraw = treeInstances(trees, count, (tx * TILE_SIZE - p.originPx) * sp, (ty * TILE_SIZE - p.originPy) * sp, TILE_SIZE * sp);
-  return { tx, ty, detail, canopy, trees, treeCount: count, treeCells, treeDraw, positions, normals, bounds };
+  return { tx, ty, detail, canopy, trees, treeCount: count, treeCells, treeDraw, positions, normals, morph, bounds, skirts };
 }
 
 function placedTrees(p: { trees: Float32Array; count: number }): [Float32Array, number] {

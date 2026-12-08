@@ -59,6 +59,14 @@ export class TerrainService {
     });
   }
 
+  /** The zoom-13 heights of a size x size block at global pixel (gx0, gy0), stitched off the main thread. */
+  window(gx0: number, gy0: number, size: number): Promise<Float32Array> {
+    return this.call({ kind: 'window', gx0, gy0, size }).then((r) => {
+      if (r.kind !== 'window') throw new Error(`Expected a window result, got ${r.kind}`);
+      return r.heights;
+    });
+  }
+
   evict(zoom: number, x: number, y: number): void {
     void this.call({ kind: 'evict', zoom, x, y }).catch(() => undefined);
   }
