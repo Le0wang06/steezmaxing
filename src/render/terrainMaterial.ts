@@ -112,6 +112,25 @@ vec3 stz_gnoised(vec2 p) {
     ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd) + du * (u.yx * k4 + vec2(vb, vc) - va)
   );
 }
+// Gradient noise value alone, remapped to about 0..1 around 0.5 (no square cells when thresholded).
+float stz_gnoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  float va = dot(stz_grad2(i), f);
+  float vb = dot(stz_grad2(i + vec2(1.0, 0.0)), f - vec2(1.0, 0.0));
+  float vc = dot(stz_grad2(i + vec2(0.0, 1.0)), f - vec2(0.0, 1.0));
+  float vd = dot(stz_grad2(i + vec2(1.0, 1.0)), f - vec2(1.0, 1.0));
+  return 0.5 + 0.9 * mix(mix(va, vb, u.x), mix(vc, vd, u.x), u.y);
+}
+// The same projected three ways at frequency k; planes the normal barely faces are skipped (they add their mean).
+float stz_triNoise(vec3 p, vec3 w, float k) {
+  float v = 0.0;
+  v += w.x > 0.02 ? stz_gnoise(p.zy * k) * w.x : 0.5 * w.x;
+  v += w.y > 0.02 ? stz_gnoise(p.xz * k + 31.7) * w.y : 0.5 * w.y;
+  v += w.z > 0.02 ? stz_gnoise(p.xy * k + 57.3) * w.z : 0.5 * w.z;
+  return v;
+}
 // World-space gradient of one octave of gradient noise, projected three ways at frequency k.
 vec3 stz_triGrad(vec3 p, vec3 w, float k) {
   vec3 x = stz_gnoised(p.zy * k);
@@ -293,26 +312,59 @@ vec2 stzGroomDir;   // the course's direction there (unit, horizontal)`,
   float mid = mix(0.5, stz_fbm(wp * 0.04), midFade);
   float fine = mix(0.5, stz_noise(wp * 0.7), 1.0 - smoothstep(50.0, 300.0, dist));
 #endif
-  // Snow holds to roughly 38-46 degrees; the boundary wanders with noise and,
-  // high up, wind strips more of it.
+  // The groomed race corridor (a little wider than the corduroy) is snow, however steep the heightmap says it is.
+  float corridor = 0.0;
+  float groomDist = 1e4;
+  stzGroomDir = vec2(1.0, 0.0);
+#ifdef STZ_TRAILS
+  if (uGroomOn > 0.5) {
+    vec2 guv = (wp - uGroomOrigin) / uGroomSize;
+    if (guv.x > 0.0 && guv.y > 0.0 && guv.x < 1.0 && guv.y < 1.0) {
+      vec4 gm = texture2D(uGroom, guv);
+      groomDist = gm.r * ${GROOM_MAX_DIST_M.toFixed(1)};
+      corridor = 1.0 - smoothstep(${GROOM_HALF_WIDTH_M.toFixed(1)} + 2.0, ${GROOM_HALF_WIDTH_M.toFixed(1)} + 12.0, groomDist);
+      vec2 c2 = gm.gb * 2.0 - 1.0;
+      float th = 0.5 * atan(c2.y, c2.x);
+      stzGroomDir = vec2(cos(th), sin(th));
+    }
+  }
+#endif
+  // Snow holds on ground up to about 45 degrees (the 13 m heightmap rounds steeper faces off, so
+  // real cliffs come out near that); past it rock shows, and high up wind strips more of it. The
+  // edge is a threshold on slope plus noise, not a blend: a part-rock mix of the two colours read
+  // as sand on 35-45 degree snow, so partly rocky ground shows as rock patches in clean snow.
   float altitude = smoothstep(uTreeLine + 300.0, uTreeLine + 1500.0, vStzWorldPos.y);
-  float jitter = (broad - 0.5) * 0.12 + (mid - 0.5) * 0.10 + altitude * 0.03;
-  float rockFull = 0.66 + jitter;
-  float rockStart = 0.83 + jitter;
-  float rock = 1.0 - smoothstep(rockFull, rockStart, up);
-  // Wind-scoured patches show a little rock on steepish ground.
-  rock = max(rock, smoothstep(0.74, 0.9, mid) * (1.0 - smoothstep(0.8, 0.9, up)) * 0.75);
+  vec3 tw = stz_triWeights(stzN);
+  float rn = (broad - 0.5) * 0.16;
+  float tri1 = mid;
+#ifdef STZ_LOW
+  rn += (mid - 0.5) * 0.12;
+#else
+  float steepW = 1.0 - smoothstep(0.84, 0.9, up);
+  if (steepW > 0.0) {
+    // Patches projected along the face (triplanar), so steep ground is not streaked by a top-down
+    // projection; each scale fades to its mean once a pixel covers it, before it can shimmer.
+    float fwp = length(fwidth(vStzWorldPos));
+    float t1 = mix(0.5, stz_triNoise(vStzWorldPos, tw, 0.035), 1.0 - smoothstep(5.0, 14.0, fwp));
+    float t2 = mix(0.5, stz_triNoise(vStzWorldPos + 7.3, tw, 0.13), 1.0 - smoothstep(1.4, 4.0, fwp));
+    tri1 = mix(mid, t1, steepW);
+    rn += steepW * ((t1 - 0.5) * 0.16 + (t2 - 0.5) * 0.09);
+  }
+#endif
+  float rockiness = 0.70 - up + rn + altitude * 0.04 - corridor * 0.3;
+  float rw = 0.012 + fwidth(rockiness) * 0.75;
+  float rock = smoothstep(-rw, rw, rockiness);
   stzSnow = 1.0 - rock;
-  vec3 snow = vec3(0.93, 0.95, 0.98) * (0.965 + 0.035 * fine) - vec3(0.025, 0.02, 0.0) * (broad - 0.5);
+  vec3 snow = vec3(0.93, 0.95, 0.98) * (0.965 + 0.035 * fine) - vec3(0.02, 0.012, 0.0) * (broad - 0.5);
   float strataFade = 1.0 - smoothstep(300.0, 1400.0, dist);
   float strata = mix(0.5, 0.5 + 0.5 * sin(vStzWorldPos.y * 0.31 + broad * 9.0), strataFade);
-  vec3 rockDark = vec3(0.13, 0.12, 0.115);
-  vec3 rockLight = vec3(0.34, 0.31, 0.28);
-  float rockTone = mid * 0.7 + strata * 0.35 + fine * 0.15 + (broad - 0.5) * 0.4 - 0.1;
+  // Alpine rock (gneiss, granite, greywacke) is a near-neutral grey; the old warm palette went brown under a low sun.
+  vec3 rockDark = vec3(0.085, 0.086, 0.09);
+  vec3 rockLight = vec3(0.32, 0.315, 0.305);
+  float rockTone = tri1 * 0.7 + strata * 0.35 + fine * 0.15 + (broad - 0.5) * 0.4 - 0.1;
 #ifndef STZ_LOW
   if (rock > 0.01 && dist < 900.0) {
     // Up close, rock gets blotches and fractures projected along the face, not down onto it.
-    vec3 tw = stz_triWeights(stzN);
     float near = 1.0 - smoothstep(300.0, 900.0, dist);
     vec4 b1 = stz_triNoised(vStzWorldPos, tw, 0.11);
     vec4 b2 = stz_triNoised(vStzWorldPos + 13.1, tw, 0.47);
@@ -325,10 +377,12 @@ vec2 stzGroomDir;   // the course's direction there (unit, horizontal)`,
 #endif
   vec3 rockCol = mix(rockDark, rockLight, clamp(rockTone, 0.0, 1.0));
   // Lichen and iron staining: a slight warm or green cast in patches.
-  rockCol *= mix(vec3(1.0), vec3(1.06, 0.98, 0.9), smoothstep(0.55, 0.8, broad)) * mix(vec3(1.0), vec3(0.95, 1.0, 0.94), smoothstep(0.6, 0.85, mid));
+  rockCol *= mix(vec3(1.0), vec3(1.04, 0.99, 0.94), smoothstep(0.55, 0.8, broad)) * mix(vec3(1.0), vec3(0.96, 1.0, 0.96), smoothstep(0.6, 0.85, mid));
   // Snow lodged on ledges of the rock.
-  float ledge = smoothstep(0.5, 0.72, up) * smoothstep(0.5, 0.8, fine * 0.5 + mid * 0.6);
-  rockCol = mix(rockCol, snow * 0.8, ledge * 0.55);
+  // Patches with an edge, like the snow line itself: a thin film of snow colour over rock reads as grey dust.
+  float ledge = smoothstep(0.5, 0.72, up) * (fine * 0.5 + tri1 * 0.6);
+  ledge = smoothstep(0.44, 0.5, ledge);
+  rockCol = mix(rockCol, snow * 0.92, ledge * 0.85);
   diffuseColor.rgb = mix(snow, rockCol, rock);
   // Forest canopy where the streamed tree meshes have thinned out (and on the backdrop).
 #ifdef STZ_TILE
@@ -343,22 +397,13 @@ vec2 stzGroomDir;   // the course's direction there (unit, horizontal)`,
   // Ground under trees seen up close is shaded by them.
   stzAo *= 1.0 - 0.35 * stzCanopy * (1.0 - canopyShow);
   stzGroom = 0.0;
-  stzGroomDir = vec2(1.0, 0.0);
 #ifdef STZ_TRAILS
-  if (uGroomOn > 0.5) {
-    vec2 guv = (wp - uGroomOrigin) / uGroomSize;
-    if (guv.x > 0.0 && guv.y > 0.0 && guv.x < 1.0 && guv.y < 1.0) {
-      vec4 gm = texture2D(uGroom, guv);
-      float gd = gm.r * ${GROOM_MAX_DIST_M.toFixed(1)};
-      // The groomed edge wanders a little, as a machine's passes do.
-      float edge = ${GROOM_HALF_WIDTH_M.toFixed(1)} + (stz_noise(wp * 0.045) - 0.5) * 5.0;
-      stzGroom = (1.0 - smoothstep(edge - 2.0, edge + 0.6, gd)) * stzSnow * (1.0 - smoothstep(600.0, 1500.0, dist));
-      vec2 c2 = gm.gb * 2.0 - 1.0;
-      float th = 0.5 * atan(c2.y, c2.x);
-      stzGroomDir = vec2(cos(th), sin(th));
-      // Groomed snow is packed: a touch brighter and smoother than the wind-worked snow beside it.
-      diffuseColor.rgb *= mix(1.0, 1.02, stzGroom);
-    }
+  if (groomDist < 1e3) {
+    // The groomed edge wanders a little, as a machine's passes do.
+    float edge = ${GROOM_HALF_WIDTH_M.toFixed(1)} + (stz_noise(wp * 0.045) - 0.5) * 5.0;
+    stzGroom = (1.0 - smoothstep(edge - 2.0, edge + 0.6, groomDist)) * stzSnow * (1.0 - smoothstep(600.0, 1500.0, dist));
+    // Groomed snow is packed: a touch brighter and smoother than the wind-worked snow beside it.
+    diffuseColor.rgb *= mix(1.0, 1.02, stzGroom);
   }
   // Tracks: a pressed groove with a darker, bluer floor and small berms, as a normal perturbation.
   if (uTrailOn > 0.5) {
@@ -424,12 +469,16 @@ normal = normalize((viewMatrix * vec4(stzN, 0.0)).xyz);
   }
   // Rock up close: blocks and fractures as a triplanar bump, so steep faces have edges to catch the light.
   float rockAmt = 1.0 - stzSnow;
-  if (rockAmt > 0.01 && d < 700.0) {
+  if (rockAmt > 0.01 && d < 2600.0) {
+    // Out to a few kilometres, so a steep face seen across a valley has ribs and blocks rather than
+    // a smooth 13 m surface; each octave fades out as a pixel grows to cover it.
     vec3 tw = stz_triWeights(stzN);
-    vec3 rb = stz_triGrad(vStzWorldPos, tw, 0.11) * 0.5 + stz_triGrad(vStzWorldPos + 13.1, tw, 0.47) * 0.25;
-    rb += stz_triGrad(vStzWorldPos + 29.3, tw, 1.9) * 0.06 * (1.0 - smoothstep(0.05, 0.25, fw));
+    float fwr = length(fwidth(vStzWorldPos));
+    vec3 rb = stz_triGrad(vStzWorldPos, tw, 0.11) * 0.5 * (1.0 - smoothstep(2.0, 6.0, fwr));
+    if (fwr < 1.2) rb += stz_triGrad(vStzWorldPos + 13.1, tw, 0.47) * 0.25 * (1.0 - smoothstep(0.5, 1.2, fwr));
+    if (fw < 0.25) rb += stz_triGrad(vStzWorldPos + 29.3, tw, 1.9) * 0.06 * (1.0 - smoothstep(0.05, 0.25, fw));
     rb -= stzN * dot(rb, stzN);
-    vec3 nw = normalize(stzN - rb * rockAmt * (1.0 - smoothstep(350.0, 700.0, d)) * 1.3);
+    vec3 nw = normalize(stzN - rb * rockAmt * (1.0 - smoothstep(2000.0, 2600.0, d)) * 1.3);
     normal = normalize(mix(normal, (viewMatrix * vec4(nw, 0.0)).xyz, rockAmt));
   }
 #ifdef STZ_TRAILS
@@ -506,6 +555,6 @@ export function setTerrainShaderLow(material: MeshStandardMaterial, kind: Terrai
   if (low) defines['STZ_LOW'] = '';
   if (kind === 'tile' && !low) defines['STZ_TRAILS'] = '';
   material.defines = defines;
-  material.customProgramCacheKey = () => `steez-terrain-v10-${kind}-${low ? 'low' : 'full'}`;
+  material.customProgramCacheKey = () => `steez-terrain-v11-${kind}-${low ? 'low' : 'full'}`;
   material.needsUpdate = true;
 }
