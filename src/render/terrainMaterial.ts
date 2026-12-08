@@ -360,7 +360,7 @@ vec2 stzGroomDir;   // the course's direction there (unit, horizontal)`,
   float strata = mix(0.5, 0.5 + 0.5 * sin(vStzWorldPos.y * 0.31 + broad * 9.0), strataFade);
   // Alpine rock (gneiss, granite, greywacke) is a near-neutral grey; the old warm palette went brown under a low sun.
   vec3 rockDark = vec3(0.085, 0.086, 0.09);
-  vec3 rockLight = vec3(0.32, 0.315, 0.305);
+  vec3 rockLight = vec3(0.28, 0.275, 0.265);
   float rockTone = tri1 * 0.7 + strata * 0.35 + fine * 0.15 + (broad - 0.5) * 0.4 - 0.1;
 #ifndef STZ_LOW
   if (rock > 0.01 && dist < 900.0) {
@@ -375,7 +375,8 @@ vec2 stzGroomDir;   // the course's direction there (unit, horizontal)`,
     rockTone = mix(rockTone, rockTone * 0.55 + b1.x * 0.45 + (b2.x - 0.5) * 0.3, near) - crack * 0.28;
   }
 #endif
-  vec3 rockCol = mix(rockDark, rockLight, clamp(rockTone, 0.0, 1.0));
+  // A wider spread of tone than the snow beside it: sunlit rock seen at a slant otherwise reads as one soft grey.
+  vec3 rockCol = mix(rockDark, rockLight, clamp(0.5 + (rockTone - 0.5) * 1.35, 0.0, 1.0));
   // Lichen and iron staining: a slight warm or green cast in patches.
   rockCol *= mix(vec3(1.0), vec3(1.04, 0.99, 0.94), smoothstep(0.55, 0.8, broad)) * mix(vec3(1.0), vec3(0.96, 1.0, 0.96), smoothstep(0.6, 0.85, mid));
   // Snow lodged on ledges of the rock.
