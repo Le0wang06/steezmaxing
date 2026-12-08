@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { Autopilot } from '../../src/game/autopilot.ts';
-import { GameSim, SIM_DT } from '../../src/game/sim.ts';
-import { MAX_TREES, placeTrees, TREE_STRIDE, TreeIndex, treeLineFor } from '../../src/terrain/forest.ts';
+import { Autopilot } from '../../src/physics/autopilot.ts';
+import { GameSim, SIM_DT } from '../../src/physics/sim.ts';
+import { MAX_TREES, placeTrees, TREE_STRIDE, TreeIndex, treeLineFor } from '../../src/environment/forest.ts';
 import { Heightmap } from '../../src/terrain/heightmap.ts';
-import { findStart, findSummit } from '../../src/terrain/startPoint.ts';
+import { findStart, findSummit } from '../../src/geospatial/startPoint.ts';
 
 /** A broad ridge falling away at ~28 degrees on both sides, 2.6 km across. */
 function ridge(): Heightmap {

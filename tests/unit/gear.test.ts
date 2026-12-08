@@ -14,9 +14,9 @@ import { jointPositions, slimBody } from '../../src/character/physique.ts';
 import { Rig } from '../../src/character/rig.ts';
 import { buildRider } from '../../src/character/riderBuild.ts';
 import { gripFrame } from '../../src/character/skiAnimator.ts';
-import { PHYS } from '../../src/game/physics.ts';
-import { BOARD } from '../../src/render/board.ts';
-import { gearFromGltf, type GearAsset } from '../../src/render/gearAsset.ts';
+import { PHYS } from '../../src/physics/physics.ts';
+import { BOARD } from '../../src/character/board.ts';
+import { gearFromGltf, type GearAsset } from '../../src/character/gearAsset.ts';
 import { loadRiderFixture } from './riderFixture.ts';
 
 const FILE = join(import.meta.dirname, '..', '..', 'public', 'models', 'gear.glb');

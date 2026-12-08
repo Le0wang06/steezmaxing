@@ -2,7 +2,7 @@
 // garments, the body triangles left visible, and where each boot sole sits.
 
 import { Vector3 } from 'three';
-import type { Discipline } from '../game/discipline.ts';
+import type { Discipline } from '../core/discipline.ts';
 import type { BodyData } from './bodyData.ts';
 import { buildGarment, exposedBodyIndex, weld, type GarmentGeometry } from './outfit.ts';
 import { OUTFIT, SKI_OUTFIT, skinVisible } from './wardrobe.ts';

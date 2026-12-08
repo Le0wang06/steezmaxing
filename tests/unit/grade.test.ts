@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { SUN_WHITE_BALANCE, sunLightColour } from '../../src/render/atmosphere.ts';
-import { SHAPE_LIFT, SHAPE_PIVOT, highlightShape } from '../../src/render/grade.ts';
+import { SUN_WHITE_BALANCE, sunLightColour } from '../../src/rendering/atmosphere.ts';
+import { SHAPE_LIFT, SHAPE_PIVOT, highlightShape } from '../../src/rendering/grade.ts';
 
 const encode = (c: number): number => (c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055);
 const decode = (y: number): number => (y <= 0.04045 ? y / 12.92 : Math.pow((y + 0.055) / 1.055, 2.4));

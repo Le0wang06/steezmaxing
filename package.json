@@ -11,11 +11,11 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "check:peaks": "node scripts/check-peaks.ts",
-    "check:mountains": "node scripts/check-mountains.ts",
-    "curate:mountains": "node scripts/curate-mountains.ts",
-    "build:mountains": "node scripts/build-mountains.ts",
-    "sim:autopilot": "node scripts/sim-autopilot.ts"
+    "check:peaks": "node tools/mountain-importer/check-peaks.ts",
+    "check:mountains": "node tools/mountain-importer/check-mountains.ts",
+    "curate:mountains": "node tools/mountain-importer/curate-mountains.ts",
+    "build:mountains": "node tools/mountain-importer/build-mountains.ts",
+    "sim:autopilot": "node tools/physics/sim-autopilot.ts"
   },
   "engines": {
     "node": ">=23.6.0"

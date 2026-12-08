@@ -16,13 +16,13 @@
 // World frame: x = (gx - originPx) * spacing, z = (gy - originPy) * spacing,
 // y = metres, the same frame Heightmap and the physics use.
 
-import { mulberry32 } from '../util/rng.ts';
-import { clearTrees, type Corridor } from './corridor.ts';
+import { mulberry32 } from '../core/rng.ts';
+import { clearTrees, type Corridor } from '../environment/corridor.ts';
 import { fromHalf, toHalf } from './halfFloat.ts';
 import { NODE_CELLS, NODE_VERTS, NODES_PER_TILE, nodeFromIndex, nodeSpan, nodeStep } from './streamPlan.ts';
 import type { TileField } from './tileField.ts';
-import { TILE_SIZE } from './tileMath.ts';
-import { TREE_STRIDE } from './forest.ts';
+import { TILE_SIZE } from '../geospatial/tileMath.ts';
+import { TREE_STRIDE } from '../environment/forest.ts';
 
 /** Pixels of neighbourhood read around a tile: long enough for low-sun shadows across a valley. */
 export const BAKE_MARGIN = 320;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { FEATHER_BAND_M, FEATHER_WANDER_M, clearTrees, keepTree, type Corridor } from '../../src/terrain/corridor.ts';
-import { TREE_STRIDE } from '../../src/terrain/forest.ts';
-import { mulberry32 } from '../../src/util/rng.ts';
+import { FEATHER_BAND_M, FEATHER_WANDER_M, clearTrees, keepTree, type Corridor } from '../../src/environment/corridor.ts';
+import { TREE_STRIDE } from '../../src/environment/forest.ts';
+import { mulberry32 } from '../../src/core/rng.ts';
 
 /** A winding course down a slope, like a race line through forest. */
 function course(): Corridor {

@@ -4,13 +4,13 @@ import { jointPositions, slimBody } from '../../src/character/physique.ts';
 import { Rig } from '../../src/character/rig.ts';
 import { buildRider } from '../../src/character/riderBuild.ts';
 import { SKI, SkiAnimator } from '../../src/character/skiAnimator.ts';
-import { Autopilot, timeToLand } from '../../src/game/autopilot.ts';
-import { createRider, crashRider, PHYS_BY_DISCIPLINE, SKI_PHYS, speedOf, stepRider, type Ground, type RiderEvent, type RiderInput, type RiderState } from '../../src/game/physics.ts';
-import { GameSim, SIM_DT } from '../../src/game/sim.ts';
-import { trailStamps } from '../../src/game/trailStamps.ts';
-import type { TrailStamp } from '../../src/render/snowTrailsApi.ts';
+import { Autopilot, timeToLand } from '../../src/physics/autopilot.ts';
+import { createRider, crashRider, PHYS_BY_DISCIPLINE, SKI_PHYS, speedOf, stepRider, type Ground, type RiderEvent, type RiderInput, type RiderState } from '../../src/physics/physics.ts';
+import { GameSim, SIM_DT } from '../../src/physics/sim.ts';
+import { trailStamps } from '../../src/effects/trailStamps.ts';
+import type { TrailStamp } from '../../src/effects/snowTrailsApi.ts';
 import { Heightmap } from '../../src/terrain/heightmap.ts';
-import { findStart, findSummit } from '../../src/terrain/startPoint.ts';
+import { findStart, findSummit } from '../../src/geospatial/startPoint.ts';
 import { boneWorld, boneWorldQuat, loadRiderFixture } from './riderFixture.ts';
 
 /** A broad ridge falling away at ~28 degrees on both sides, 2.6 km across (as in sim.test). */

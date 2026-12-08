@@ -1,6 +1,6 @@
 # Movement
 
-How the rider moves: the physics that decides where the board goes (`src/game/physics.ts`), and the procedural animation that makes a body ride it (`src/character/`). The physics never reads the animation; the animation only reads the physics state. Every tuning constant is listed here with its value; the code is the source of truth if they ever differ.
+How the rider moves: the physics that decides where the board goes (`src/physics/physics.ts`), and the procedural animation that makes a body ride it (`src/character/`). The physics never reads the animation; the animation only reads the physics state. Every tuning constant is listed here with its value; the code is the source of truth if they ever differ.
 
 Conventions: x east, z south, y up. Heading is measured from +x towards +z. Regular stance: left foot towards the nose, the rider faces the toe edge, which is the nose's right (`f x n`). Edge angle and lean are positive towards the toe edge. Steer +1 is right as seen from the chase camera.
 
@@ -133,7 +133,7 @@ Tests (`tests/unit/rider.test.ts`, on the real glb loaded in Node): over a 24 s 
 
 ## Effects
 
-| Effect | Rule | Constants (`src/render/riderEffects.ts`, `trailRibbon.ts`, `src/game/trailStamps.ts`) |
+| Effect | Rule | Constants (`src/effects/riderEffects.ts`, `trailRibbon.ts`, `src/effects/trailStamps.ts`) |
 | --- | --- | --- |
 | Edge spray | thrown from the rear of each contact out of the turn (away from the cutting edge, where the rider leans), low, keeping 30% of the rider's velocity so it drops behind; rate `carveRate x (carveG / fullCarveG)^2 + skidRate x skid`, scaled down below 8 m/s | pool 520 particles (one draw), `carveRate` 120/s, `skidRate` 240/s, `fullCarveG` 1.6, life 0.7 s, size 0.13 m, launch 0.35 x speed, rise 0.54 to 1.8 m/s, carry 0.3, drag 2.6/s, gravity 6 m/s^2 |
 | Landing puff | a ring of powder on touchdown with impact > 2 m/s | 10 particles per m/s (max 110), size 0.3 m |
@@ -144,7 +144,7 @@ The game wires the ribbon as its `SnowTrails` until the terrain provides real gr
 
 ## Camera and impact feel
 
-| | Rule | Constants (`src/game/camera.ts`, `src/game/game.ts`) |
+| | Rule | Constants (`src/camera/camera.ts`, `src/core/game.ts`) |
 | --- | --- | --- |
 | Field of view | widens with speed | 60 degrees + 12 at 100 km/h, eased at 2/s |
 | Roll | with the rider's lean on the ground | 0.08 x lean, max 0.07 rad, eased at 3/s |
@@ -156,7 +156,7 @@ The game wires the ribbon as its `SnowTrails` until the terrain provides real gr
 
 Skiing is a second discipline with its own physics table, character, animator and tracks. `?discipline=ski` or the `steez:discipline` window event picks it; a ride starts in the menu's discipline (passed to the `Game` constructor), and a pick made during a ride takes effect at the next restart (`Game.restart()`), where the model, the physics table and the track stamps change together. Bests and results follow the discipline actually ridden (`Session.restart()` takes `Game.modelDiscipline`).
 
-**Physics** (`SKI_PHYS` in `src/game/physics.ts`, read through `PHYS_BY_DISCIPLINE[rider.discipline]`; same formulas as the board):
+**Physics** (`SKI_PHYS` in `src/physics/physics.ts`, read through `PHYS_BY_DISCIPLINE[rider.discipline]`; same formulas as the board):
 
 | Constant | Ski | Board | Why |
 | --- | --- | --- | --- |

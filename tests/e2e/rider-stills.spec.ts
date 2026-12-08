@@ -8,7 +8,7 @@ import { expect, test } from '@playwright/test';
 const OUT = process.env['STILLS_DIR'];
 const POSES = (process.env['STILLS_POSES'] ?? 'ride,heelside,toeside,tuck,brake,charge,grab,method,landing,wipeout,getup').split(',');
 const VIEW = process.env['STILLS_VIEW'] ?? '';
-/** STILLS_DISCIPLINE=ski poses the skier (pose names from src/studio/studio.ts SKI_SHOTS). */
+/** STILLS_DISCIPLINE=ski poses the skier (pose names from src/character/studio.ts SKI_SHOTS). */
 const DISCIPLINE = process.env['STILLS_DISCIPLINE'] ?? '';
 
 test.describe('rider stills', () => {

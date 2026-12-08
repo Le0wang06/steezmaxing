@@ -8,7 +8,7 @@
 // towards its target; easing two distributions that each sum to 1 with the
 // same factor keeps the sum at 1.
 
-import { PHYS, type GrabName, type RiderState } from '../game/physics.ts';
+import { PHYS, type GrabName, type RiderState } from '../physics/physics.ts';
 import { POSE_NAMES, zeroWeights, type PoseName, type PoseWeights } from './poses.ts';
 
 /** The board's grabs are poses of their own; the ski grabs live in the ski library. */

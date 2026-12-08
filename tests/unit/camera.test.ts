@@ -1,7 +1,7 @@
 import { PerspectiveCamera, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
-import { CAMERA, ChaseCamera } from '../../src/game/camera.ts';
-import { createRider } from '../../src/game/physics.ts';
+import { CAMERA, ChaseCamera } from '../../src/camera/camera.ts';
+import { createRider } from '../../src/physics/physics.ts';
 import type { Heightmap } from '../../src/terrain/heightmap.ts';
 
 /** A plain slope falling towards +x, then a 6 m step down at x = 40 (a cliff jump). */

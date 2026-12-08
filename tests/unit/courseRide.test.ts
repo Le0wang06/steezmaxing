@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { Autopilot } from '../../src/game/autopilot.ts';
-import { buildCourse } from '../../src/game/course.ts';
-import { RaceRun } from '../../src/game/run.ts';
-import { GameSim, SIM_DT } from '../../src/game/sim.ts';
+import { Autopilot } from '../../src/physics/autopilot.ts';
+import { buildCourse } from '../../src/gameplay/course.ts';
+import { RaceRun } from '../../src/gameplay/run.ts';
+import { GameSim, SIM_DT } from '../../src/physics/sim.ts';
 import { Heightmap } from '../../src/terrain/heightmap.ts';
-import { startAt } from '../../src/terrain/startSearch.ts';
+import { startAt } from '../../src/geospatial/startSearch.ts';
 
 /** A long hillside falling towards +x at `deg` degrees, with a gentle sideways swell so the fall line is not a straight line. */
 function hillside(deg: number, swell: number): Heightmap {

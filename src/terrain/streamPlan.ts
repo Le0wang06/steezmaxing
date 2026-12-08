@@ -8,7 +8,7 @@
 //   level 1: a quarter tile, every 2 pixels
 //   level 0: a sixteenth, every pixel (exactly the triangles heightAt samples)
 
-import { TILE_SIZE } from './tileMath.ts';
+import { TILE_SIZE } from '../geospatial/tileMath.ts';
 
 export const NODE_CELLS = 64;
 export const NODE_VERTS = NODE_CELLS + 1;

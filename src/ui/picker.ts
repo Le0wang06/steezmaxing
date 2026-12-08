@@ -2,10 +2,10 @@
 // search box (name, ski town, country words), each card's best time on the board
 // and on skis, and the number keys for the first five.
 
-import { MOUNTAINS, filterMountains, groupedMountains, type Mountain } from '../config/mountains.ts';
-import type { Discipline } from '../game/discipline.ts';
-import { formatTime, type MountainBest } from '../game/records.ts';
-import type { RunMode } from '../game/run.ts';
+import { MOUNTAINS, filterMountains, groupedMountains, type Mountain } from '../geospatial/mountains.ts';
+import type { Discipline } from '../core/discipline.ts';
+import { formatTime, type MountainBest } from '../gameplay/records.ts';
+import type { RunMode } from '../gameplay/run.ts';
 
 /** The presets the number keys have always started, in key order (a mountain dropped from the list leaves a gap-free shortcut list). */
 const SHORTCUT_IDS = ['whistler', 'breithorn', 'mont-blanc', 'mount-hood', 'mount-fuji'] as const;

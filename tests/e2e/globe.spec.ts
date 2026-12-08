@@ -2,7 +2,7 @@
 //   STEEZ_PORT=5183 npx playwright test globe.spec
 
 import { devices, expect, test, type Page } from '@playwright/test';
-import { PEAKS } from '../../src/config/peaks.ts';
+import { PEAKS } from '../../src/geospatial/peaks.ts';
 
 interface Debug {
   mode: string;

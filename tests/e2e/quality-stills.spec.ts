@@ -229,7 +229,7 @@ test('world: gates, far view, rock, trees, snow and tracks at chase distance', a
       return res;
     };
     const shots = [
-      // The physics' ski stamps: 8 cm wide, 22 cm apart (src/game/trailStamps.ts), about 5 cm deep.
+      // The physics' ski stamps: 8 cm wide, 22 cm apart (src/effects/trailStamps.ts), about 5 cm deep.
       { name: 'tracks-ski-chase', stamps: [...track((u) => 2.2 * Math.sin(u * 0.15), 40, 0.08, 0.05, -0.11), ...track((u) => 2.2 * Math.sin(u * 0.15), 40, 0.08, 0.05, 0.11)] },
       { name: 'tracks-board-chase', stamps: track((u) => 4 * Math.sin(u * 0.2), 40, 0.2, 0.06, 0) },
     ];

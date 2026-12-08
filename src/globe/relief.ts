@@ -3,7 +3,7 @@
 // the spot is worth riding. Pure: the caller supplies decoded tiles, so the
 // same code runs in the browser (pin drops) and in Node (the data build).
 
-import { TILE_SIZE, lonLatToGlobalPixel, metersPerPixel, wrapTileX, type TileXY } from '../terrain/tileMath.ts';
+import { TILE_SIZE, lonLatToGlobalPixel, metersPerPixel, wrapTileX, type TileXY } from '../geospatial/tileMath.ts';
 
 /** Decoded heights (metres, row-major 256 x 256) for a tile, or undefined when not loaded. */
 export type HeightTileGetter = (zoom: number, x: number, y: number) => Float32Array | undefined;

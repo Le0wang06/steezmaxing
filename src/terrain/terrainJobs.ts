@@ -3,7 +3,7 @@
 // where workers are unavailable, on the main thread.
 
 import { bakeFar, bakeTile, type BakeParams, type FarBake, type FarSpec, type TileBake } from './bake.ts';
-import { fetchTerrariumTile } from './tileFetch.ts';
+import { fetchTerrariumTile } from '../geospatial/tileFetch.ts';
 import { TileField } from './tileField.ts';
 
 export type JobRequest =

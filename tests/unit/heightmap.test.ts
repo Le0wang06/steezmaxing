@@ -1,8 +1,8 @@
 import { Mesh, MeshBasicMaterial, Raycaster, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
-import { buildTerrainGeometry } from '../../src/render/terrainMesh.ts';
+import { buildTerrainGeometry } from '../../src/terrain/terrainMesh.ts';
 import { Heightmap } from '../../src/terrain/heightmap.ts';
-import { mulberry32 } from '../../src/util/rng.ts';
+import { mulberry32 } from '../../src/core/rng.ts';
 
 function bumpyMap(size: number, spacing: number, seed: number): Heightmap {
   const rand = mulberry32(seed);

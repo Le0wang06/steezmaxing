@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildGroomMask, GROOM_CELL_M, GROOM_MAX_DIST_M, sampleGroomMask } from '../../src/render/groomed.ts';
+import { buildGroomMask, GROOM_CELL_M, GROOM_MAX_DIST_M, sampleGroomMask } from '../../src/environment/groomed.ts';
 
 /** A line from (x0, z0) heading `ang` radians, `n` points 5 m apart. */
 function straight(x0: number, z0: number, ang: number, n: number): Array<{ x: number; z: number }> {

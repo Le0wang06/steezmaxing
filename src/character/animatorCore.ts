@@ -4,7 +4,7 @@
 // finger curl, and frame helpers.
 
 import { Euler, Quaternion, Vector3 } from 'three';
-import type { RiderState } from '../game/physics.ts';
+import type { RiderState } from '../physics/physics.ts';
 import { alignFrames, solveTwoBone } from './ik.ts';
 import type { Rig } from './rig.ts';
 

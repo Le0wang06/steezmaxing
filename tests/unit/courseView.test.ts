@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { GATE_DRAW_LOW_M, GATE_DRAW_M, gateDrawn, setGateDrawDistance } from '../../src/render/course.ts';
+import { GATE_DRAW_LOW_M, GATE_DRAW_M, gateDrawn, setGateDrawDistance } from '../../src/environment/courseProps.ts';
 
 describe('gate draw distance', () => {
   it('draws gates up to GATE_DRAW_M from the rider in any direction and hides those beyond', () => {

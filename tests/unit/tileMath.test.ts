@@ -7,7 +7,7 @@ import {
   tilesForWindow,
   tileUrl,
   wrapTileX,
-} from '../../src/terrain/tileMath.ts';
+} from '../../src/geospatial/tileMath.ts';
 
 // Independent formulation (inverse Gudermannian via asinh) to cross-check the implementation.
 function refTileY(lat: number, zoom: number): number {

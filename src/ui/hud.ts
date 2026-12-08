@@ -6,9 +6,9 @@
 // Callouts fade on game time (not CSS animations), so they behave the same in
 // play and in frame-by-frame recordings. Text only changes when its value does.
 
-import type { Callout } from '../game/tricks.ts';
-import type { GateState, RunMode } from '../game/run.ts';
-import { formatTime } from '../game/records.ts';
+import type { Callout } from '../gameplay/tricks.ts';
+import type { GateState, RunMode } from '../gameplay/run.ts';
+import { formatTime } from '../gameplay/records.ts';
 
 const CALLOUT_SECONDS = 2.2;
 const MAX_CALLOUTS = 3;

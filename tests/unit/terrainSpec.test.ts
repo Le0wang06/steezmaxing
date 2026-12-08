@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { findStart, findSummit, MAX_START_SLOPE_DEG, traceFallLine } from '../../src/terrain/startPoint.ts';
+import { findStart, findSummit, MAX_START_SLOPE_DEG, traceFallLine } from '../../src/geospatial/startPoint.ts';
 import { Heightmap } from '../../src/terrain/heightmap.ts';
-import { buildTerrain, layoutFor, stitchWindow, tilesForLayout, validateLonLat } from '../../src/terrain/terrainSpec.ts';
+import { buildTerrain, layoutFor, stitchWindow, tilesForLayout, validateLonLat } from '../../src/geospatial/terrainSpec.ts';
 
 describe('stitching', () => {
   it('copies each sample from the right tile and pixel', () => {

@@ -2,8 +2,8 @@
 // the tiled sphere, pin sampling, picking, and keeping the camera above ground.
 // Same bucket and decoding as the game (src/terrain), separate small LRU cache.
 
-import { assertPlausibleHeights, decodeTerrariumPixels } from '../terrain/terrarium.ts';
-import { TILE_SIZE, tileUrl } from '../terrain/tileMath.ts';
+import { assertPlausibleHeights, decodeTerrariumPixels } from '../geospatial/terrarium.ts';
+import { TILE_SIZE, tileUrl } from '../geospatial/tileMath.ts';
 import { heightAt, type HeightTileGetter } from './relief.ts';
 import { tileAt } from './tiles.ts';
 

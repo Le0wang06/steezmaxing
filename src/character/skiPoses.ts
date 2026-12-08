@@ -20,7 +20,7 @@
 //
 // docs/MOVEMENT.md describes every pose and when it is used.
 
-import { PHYS, SKI_PHYS, type RiderState } from '../game/physics.ts';
+import { PHYS, SKI_PHYS, type RiderState } from '../physics/physics.ts';
 
 export type V3 = readonly [number, number, number];
 

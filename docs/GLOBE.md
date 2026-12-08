@@ -60,12 +60,12 @@ Not opened during this build: CesiumJS, deck.gl, Google Earth web and NASA Eyes.
 | Night lights | NASA VIIRS Black Marble 2016 via GIBS | as above | `public/globe/earth-night-2k.webp` 55,690 B |
 | Close-up imagery | [Sentinel-2 cloudless 2016 by EOX IT Services GmbH](https://cloudless.eox.at), WMTS `s2cloudless_3857`, z0–14, fetched at runtime with no key | **CC BY 4.0** for the 2016 layer, per the layer abstract in EOX's WMTS capabilities; "contains modified Copernicus Sentinel data 2016" | streamed, not stored |
 | Elevation | [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) (Mapzen terrarium PNGs on AWS) | as in the README's Credits section | streamed, not stored |
-| Mountains | Wikidata SPARQL, built offline by `scripts/build-mountains.ts` | CC0 | `public/globe/mountains.json` 192,152 B (75,083 B gzipped) |
+| Mountains | Wikidata SPARQL, built offline by `tools/mountain-importer/build-mountains.ts` | CC0 | `public/globe/mountains.json` 192,152 B (75,083 B gzipped) |
 | Place search | Nominatim / OpenStreetMap | ODbL, attribution shown with results | not stored |
 
 **EOX licence caveat.** EOX licenses the 2017 and later cloudless layers CC BY-NC-SA, and its current licence page says commercial use needs a commercial licence. The globe uses only the 2016 layer, which the capabilities document still marks CC BY 4.0. Check this again before any paid release, and if EOX changes the 2016 terms. Swapping the layer is one constant (`IMAGERY_URL` in `tileLayer.ts`).
 
-**Mountain list.** The build runs two queries. The first takes every ski resort (`P31/P279* Q130003`) with coordinates on Earth. The second takes mountains, volcanoes and summits (`Q8502`, `Q8072`, `Q169358`) with at least 12 Wikipedia sitelinks and 1,000 m of elevation. For each ski area the script samples z10 terrain within 3 km, moves the point to the top, records the top elevation and the vertical, and drops areas with under 150 m of vertical. The 2026-12-07 build has 3,286 rows: 1,686 ski areas (97 dropped as flat) and 1,600 peaks. To rebuild: `node scripts/build-mountains.ts` (Node ≥ 23.6). It sends one identified request per query to the public endpoint.
+**Mountain list.** The build runs two queries. The first takes every ski resort (`P31/P279* Q130003`) with coordinates on Earth. The second takes mountains, volcanoes and summits (`Q8502`, `Q8072`, `Q169358`) with at least 12 Wikipedia sitelinks and 1,000 m of elevation. For each ski area the script samples z10 terrain within 3 km, moves the point to the top, records the top elevation and the vertical, and drops areas with under 150 m of vertical. The 2026-12-07 build has 3,286 rows: 1,686 ski areas (97 dropped as flat) and 1,600 peaks. To rebuild: `node tools/mountain-importer/build-mountains.ts` (Node ≥ 23.6). It sends one identified request per query to the public endpoint.
 
 ### Place search
 

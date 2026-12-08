@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildSkyTable, lutCoord, lutDirection, skyRadiance, sunTransmittance } from '../../src/render/atmosphere.ts';
+import { buildSkyTable, lutCoord, lutDirection, skyRadiance, sunTransmittance } from '../../src/rendering/atmosphere.ts';
 import {
   AUTO_SLOW_MS,
   AUTO_WINDOW,
@@ -9,8 +9,8 @@ import {
   isQualityLevel,
   lowerLevel,
   median,
-} from '../../src/render/quality.ts';
-import { TRAIL_KEEP_PER_S, TRAIL_RES, TRAIL_SIZE_M, stampCorners, trailOriginFor } from '../../src/render/snowTrails.ts';
+} from '../../src/rendering/quality.ts';
+import { TRAIL_KEEP_PER_S, TRAIL_RES, TRAIL_SIZE_M, stampCorners, trailOriginFor } from '../../src/effects/snowTrails.ts';
 
 const SUN: [number, number, number] = [-0.6486, 0.2588, 0.7157];
 

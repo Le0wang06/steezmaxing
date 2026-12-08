@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { compassDeg } from '../../src/config/mountainTypes.ts';
+import { compassDeg } from '../../src/geospatial/mountainTypes.ts';
 import { Heightmap } from '../../src/terrain/heightmap.ts';
-import { findSummit } from '../../src/terrain/startPoint.ts';
-import { CLIFF_DEG, STRONG_START, assessFallLine, courseEnd, courseVertical, dropAfter, searchStart, startAt } from '../../src/terrain/startSearch.ts';
-import { layoutFor, lonLatToWorld, worldToLonLat } from '../../src/terrain/terrainSpec.ts';
+import { findSummit } from '../../src/geospatial/startPoint.ts';
+import { CLIFF_DEG, STRONG_START, assessFallLine, courseEnd, courseVertical, dropAfter, searchStart, startAt } from '../../src/geospatial/startSearch.ts';
+import { layoutFor, lonLatToWorld, worldToLonLat } from '../../src/geospatial/terrainSpec.ts';
 
 const SIZE = 321;
 const SPACING = 13;

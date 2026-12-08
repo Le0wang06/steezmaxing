@@ -10,10 +10,10 @@ import { jointPositions, slimBody } from '../../src/character/physique.ts';
 import { Rig } from '../../src/character/rig.ts';
 import { buildRider } from '../../src/character/riderBuild.ts';
 import { SkiAnimator } from '../../src/character/skiAnimator.ts';
-import type { Discipline } from '../../src/game/discipline.ts';
-import { createRider, stepRider, type Ground, type RiderEvent } from '../../src/game/physics.ts';
-import { SIM_DT } from '../../src/game/sim.ts';
-import { SnowSpray } from '../../src/render/riderEffects.ts';
+import type { Discipline } from '../../src/core/discipline.ts';
+import { createRider, stepRider, type Ground, type RiderEvent } from '../../src/physics/physics.ts';
+import { SIM_DT } from '../../src/physics/sim.ts';
+import { SnowSpray } from '../../src/effects/riderEffects.ts';
 import { boneWorld, loadRiderFixture } from './riderFixture.ts';
 
 const flat: Ground = {

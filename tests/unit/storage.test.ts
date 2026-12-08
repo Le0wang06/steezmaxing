@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { BESTS_KEY, BestsStore, bestsKey, formatTime, mountainKey, type StorageLike } from '../../src/game/records.ts';
-import type { RunResult } from '../../src/game/run.ts';
-import { buildCourse } from '../../src/game/course.ts';
-import { GHOST_KEY_PREFIX, InputTape, loadTape, PHYSICS_VERSION, saveTape, unpack } from '../../src/game/ghost.ts';
-import { countGoals, goalMask, goalsFor, PAR_SPEED, parTime } from '../../src/game/goals.ts';
-import { announceDiscipline, announceQuality, DEFAULT_SETTINGS, sanitizeSettings, SETTINGS_KEY, SettingsStore } from '../../src/game/settings.ts';
+import { BESTS_KEY, BestsStore, bestsKey, formatTime, mountainKey, type StorageLike } from '../../src/gameplay/records.ts';
+import type { RunResult } from '../../src/gameplay/run.ts';
+import { buildCourse } from '../../src/gameplay/course.ts';
+import { GHOST_KEY_PREFIX, InputTape, loadTape, PHYSICS_VERSION, saveTape, unpack } from '../../src/gameplay/ghost.ts';
+import { countGoals, goalMask, goalsFor, PAR_SPEED, parTime } from '../../src/gameplay/goals.ts';
+import { announceDiscipline, announceQuality, DEFAULT_SETTINGS, sanitizeSettings, SETTINGS_KEY, SettingsStore } from '../../src/gameplay/settings.ts';
 
 class MemoryStorage implements StorageLike {
   readonly data = new Map<string, string>();

@@ -1,11 +1,11 @@
 // The results screen, the settings panel and the menu's mountain cards.
 // main.ts decides when each opens; these fill them and wire their controls.
 
-import { countGoals } from '../game/goals.ts';
-import { formatTime, type MountainBest } from '../game/records.ts';
-import { RULES } from '../game/run.ts';
-import type { Finished } from '../game/session.ts';
-import { QUALITY_LEVELS, type QualityLevel, type SettingsStore } from '../game/settings.ts';
+import { countGoals } from '../gameplay/goals.ts';
+import { formatTime, type MountainBest } from '../gameplay/records.ts';
+import { RULES } from '../gameplay/run.ts';
+import type { Finished } from '../gameplay/session.ts';
+import { QUALITY_LEVELS, type QualityLevel, type SettingsStore } from '../gameplay/settings.ts';
 
 function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);

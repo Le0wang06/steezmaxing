@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Controls, readPad, shapeAxis, type PadAction, type TouchState } from '../../src/game/devices.ts';
-import type { InputSource } from '../../src/game/game.ts';
-import { InputTape } from '../../src/game/ghost.ts';
-import type { RiderInput } from '../../src/game/physics.ts';
+import { Controls, readPad, shapeAxis, type PadAction, type TouchState } from '../../src/camera/devices.ts';
+import type { InputSource } from '../../src/core/game.ts';
+import { InputTape } from '../../src/gameplay/ghost.ts';
+import type { RiderInput } from '../../src/physics/physics.ts';
 
 const NONE: RiderInput = { steer: 0, tuck: false, brake: false, jump: false };
 const NO_TOUCH: TouchState = { steer: 0, tuck: false, brake: false, jump: false, grab: false };

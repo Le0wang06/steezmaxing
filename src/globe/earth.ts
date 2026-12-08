@@ -4,7 +4,7 @@
 
 import * as THREE from 'three';
 import { EARTH_RADIUS_KM } from './geo.ts';
-import { mulberry32 } from '../util/rng.ts';
+import { mulberry32 } from '../core/rng.ts';
 
 export const ATMOSPHERE_KM = 110;
 

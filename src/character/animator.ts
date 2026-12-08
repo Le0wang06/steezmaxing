@@ -18,7 +18,7 @@
 // animator (skiAnimator.ts) shares the pieces in animatorCore.ts.
 
 import { Euler, Quaternion, Vector3 } from 'three';
-import type { RiderState } from '../game/physics.ts';
+import type { RiderState } from '../physics/physics.ts';
 import {
   aimHead,
   ArmSprings,

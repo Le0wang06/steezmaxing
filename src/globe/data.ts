@@ -1,8 +1,8 @@
 // The mountain list the globe shows and searches: the game's presets plus a
-// static file built offline from Wikidata (scripts/build-mountains.ts).
+// static file built offline from Wikidata (tools/mountain-importer/build-mountains.ts).
 
-import { MOUNTAINS } from '../config/mountains.ts';
-import { searchKey } from '../util/text.ts';
+import { MOUNTAINS } from '../geospatial/mountains.ts';
+import { searchKey } from '../core/text.ts';
 
 export type MountainKind = 'preset' | 'ski' | 'peak' | 'volcano' | 'town';
 

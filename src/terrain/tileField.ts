@@ -7,8 +7,8 @@
 // loaded area still see the big mountains beyond it. Pure: runs in a worker,
 // on the main thread and in Node tests.
 
-import { FAR_ZOOM, NEAR_ZOOM } from './terrainSpec.ts';
-import { TILE_SIZE, worldPixelSize, wrapTileX } from './tileMath.ts';
+import { FAR_ZOOM, NEAR_ZOOM } from '../geospatial/terrainSpec.ts';
+import { TILE_SIZE, worldPixelSize, wrapTileX } from '../geospatial/tileMath.ts';
 
 const NEAR_ROWS = worldPixelSize(NEAR_ZOOM);
 const FAR_ROWS = worldPixelSize(FAR_ZOOM);

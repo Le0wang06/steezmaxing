@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { GROUP_ORDER, MOUNTAINS, filterMountains, findMountain, groupedMountains } from '../../src/config/mountains.ts';
-import { searchKey } from '../../src/util/text.ts';
+import { GROUP_ORDER, MOUNTAINS, filterMountains, findMountain, groupedMountains } from '../../src/geospatial/mountains.ts';
+import { searchKey } from '../../src/core/text.ts';
 import { mergeMountains, parseMountainFile, presetMountains, type MountainFile } from '../../src/globe/data.ts';
 import { searchMountains } from '../../src/globe/search.ts';
 import { bestLine, shortcutMountains } from '../../src/ui/picker.ts';

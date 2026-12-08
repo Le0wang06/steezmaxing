@@ -24,10 +24,10 @@ mountain; Back on the globe returns to the paused run. Switching tabs pauses too
 Free ride keeps the old open-mountain mode: no gates, no clock, no bests, a
 running free-ride timer, altitude and drop on the HUD.
 
-## The course (`src/game/course.ts`, `COURSE`)
+## The course (`src/gameplay/course.ts`, `COURSE`)
 
 The start spot already traces the fall line downhill in 10 m steps
-(`src/terrain/startPoint.ts`). The course is the first part of that line:
+(`src/geospatial/startPoint.ts`). The course is the first part of that line:
 
 | Rule | Value |
 |---|---|
@@ -46,13 +46,13 @@ Measured on the presets: Whistler's whole line is the course (4,620 m long,
 peaks drop more than 2,000 m, so their courses stop at the 2,000 m mark. Par on
 Whistler works out to 4:00 (4,620 m at 19.5 m/s, rounded up to 5 s).
 
-## Kickers (`src/game/kickers.ts`, `KICKER`)
+## Kickers (`src/environment/kickers.ts`, `KICKER`)
 
 Every race course has two to four snow kickers on the line the autopilot rides, each between two gates. A
 kicker is part of the ground: the physics height and normal are the terrain's plus a formula
 (`KickerSet.deltaAt`, `tiltNormal`), so the rider really leaves the snow at the lip and lands on the tail.
 The terrain grid is 13 to 19 m per pixel, too coarse for a 9 m ramp, which is why the jump is a formula on
-top of it and not an edit of the grid. `src/render/kickers.ts` draws the same formula as a snow mesh a few
+top of it and not an edit of the grid. `src/environment/kickerMesh.ts` draws the same formula as a snow mesh a few
 centimetres above the terrain; it meets the terrain along its edges, where the bump is zero.
 
 | Part | Value |
@@ -82,7 +82,7 @@ Riding it: a rider carrying about 11 m/s or more leaves at the lip with 1.4 to 3
 (20 to 25 m/s) and lands 25 to 55 m past it. A slower rider rolls over it. Any trick scores through the
 combo exactly as anywhere else.
 
-**Kicker bonus (`src/game/run.ts`, `RULES`).** A clean landing after a take-off from a kicker that stayed in
+**Kicker bonus (`src/gameplay/run.ts`, `RULES`).** A clean landing after a take-off from a kicker that stayed in
 the air at least 0.6 s takes 0.5 s off the final time (at most 2 s on a course of four). A sketchy landing
 or a wipeout earns nothing, and free ride has no bonus. A banner shows "Clean kicker landing -0.5 s", and
 the results line says how many landings were taken off, next to any missed-gate penalty. Final time =
@@ -95,7 +95,7 @@ those grabs (it never does a half turn, which would land it backwards). `npm run
 the kicker count, the airs taken, the tricks scored and the longest air for both disciplines, and fails a
 mountain if the autopilot does not take every kicker and land a trick off each.
 
-## Race rules (`src/game/run.ts`, `RULES`)
+## Race rules (`src/gameplay/run.ts`, `RULES`)
 
 A gate is a line across the slope. Each physics step checks whether the rider's
 path crossed the next gate line from uphill to downhill.
@@ -113,7 +113,7 @@ path crossed the next gate line from uphill to downhill.
 
 Final time = clock + 5 s x missed gates - the kicker bonus (below). Results show the parts.
 
-## Tricks and the combo (`src/game/run.ts`)
+## Tricks and the combo (`src/gameplay/run.ts`)
 
 The trick scorer (owned by the rider code) awards base points for landed tricks.
 The race multiplies them by a combo:
@@ -132,7 +132,7 @@ The race multiplies them by a combo:
 - Running out of window ends it quietly.
 - Score is never lost; only the multiplier resets.
 
-## Goals per mountain (`src/game/goals.ts`)
+## Goals per mountain (`src/gameplay/goals.ts`)
 
 Three goals for every course, one or two easy and one stretch:
 
@@ -181,7 +181,7 @@ Free rides and autopilot runs are not recorded.
 Keys are read by `KeyboardEvent.code`, so they sit in the same place on AZERTY or
 Dvorak. In menus the gamepad moves focus with the d-pad or stick (with repeat),
 A clicks, B goes back. Every input device feeds one rider input
-(`src/game/devices.ts`); the HUD hints follow whichever device was used last.
+(`src/camera/devices.ts`); the HUD hints follow whichever device was used last.
 
 Touch: phones and tablets in landscape get a steering pad under the left thumb
 (how far you slide sets how hard you carve, full at 70% of the half-width) and
@@ -196,7 +196,7 @@ later visits. The race tip ("Ride between the flags. A missed gate adds 5 s.")
 shows until the first gate is taken. Nothing blocks riding; the hints are never
 a tutorial screen.
 
-## Sound (`src/audio/audio.ts`)
+## Sound (`src/effects/audio.ts`)
 
 All synthesised in the browser with Web Audio (noise and oscillators), so
 there are no files to download or license.
@@ -213,7 +213,7 @@ there are no files to download or license.
 - Audio starts only after a user gesture, resumes after iOS interrupts it, and
   suspends while the tab is hidden.
 
-## Settings (`src/game/settings.ts`, `src/ui/screens.ts`)
+## Settings (`src/gameplay/settings.ts`, `src/ui/screens.ts`)
 
 Graphics quality (Auto, Low, Medium, High), Ride on (Snowboard, Ski), volume,
 mute, invert steering, show frames per second. Everything persists. Two

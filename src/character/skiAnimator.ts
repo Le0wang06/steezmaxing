@@ -24,7 +24,7 @@
 // docs/MOVEMENT.md has the numbers.
 
 import { Euler, Quaternion, Vector3 } from 'three';
-import { SKI_PHYS, type RiderState } from '../game/physics.ts';
+import { SKI_PHYS, type RiderState } from '../physics/physics.ts';
 import {
   aimHead,
   ArmSprings,

@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { Autopilot, AIR_TRICKS, trickFor } from '../../src/game/autopilot.ts';
-import { buildCourse, type Course } from '../../src/game/course.ts';
-import { KICKER, KickerSet, kickerDelta, kickerFrame, placeKickers, type Kicker } from '../../src/game/kickers.ts';
-import { RaceRun, RULES } from '../../src/game/run.ts';
-import { GameSim, SIM_DT } from '../../src/game/sim.ts';
+import { Autopilot, AIR_TRICKS, trickFor } from '../../src/physics/autopilot.ts';
+import { buildCourse, type Course } from '../../src/gameplay/course.ts';
+import { KICKER, KickerSet, kickerDelta, kickerFrame, placeKickers, type Kicker } from '../../src/environment/kickers.ts';
+import { RaceRun, RULES } from '../../src/gameplay/run.ts';
+import { GameSim, SIM_DT } from '../../src/physics/sim.ts';
 import { Heightmap } from '../../src/terrain/heightmap.ts';
-import { startAt } from '../../src/terrain/startSearch.ts';
+import { startAt } from '../../src/geospatial/startSearch.ts';
 
 /** A long hillside falling towards +x at `deg` degrees with a gentle roll across and along it, like real ground. */
 function hillside(deg: number, swell = 40): Heightmap {

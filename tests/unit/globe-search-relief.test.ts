@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { mergeMountains, parseMountainFile, presetMountains, searchKey, type Mountain } from '../../src/globe/data.ts';
 import { judgeDrop, sampleRelief, tilesForRadius, type HeightTileGetter } from '../../src/globe/relief.ts';
 import { boundedLevenshtein, searchMountains } from '../../src/globe/search.ts';
-import { decodePngTile } from '../../scripts/nodeTiles.ts';
+import { decodePngTile } from '../../tools/mountain-importer/nodeTiles.ts';
 
 function m(name: string, priority: number, extra: Partial<Mountain> = {}): Mountain {
   return { id: name, name, country: 'CH', lat: 46, lon: 7, elevation: 3000, vertical: null, kind: 'peak', priority, key: searchKey(name), ...extra };

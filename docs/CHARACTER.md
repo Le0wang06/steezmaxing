@@ -17,10 +17,10 @@ A snowboarder who reads as a real person in real gear at chase-camera distance, 
 
 ```bash
 sips -s format jpeg -s formatOptions 82 -Z 1024 T_Superhero_Male_Ligh.png --out skin.jpg
-node scripts/build-rider-model.ts Superhero_Male_FullBody.gltf skin.jpg public/models/rider.glb
+node tools/character/build-rider-model.ts Superhero_Male_FullBody.gltf skin.jpg public/models/rider.glb
 ```
 
-`scripts/build-rider-model.ts` (uses `@gltf-transform/core`, pinned 4.5.1) keeps only the body mesh with position, normal, UV, joints and weights, drops the eyebrows, eyes, hair and unused textures, packs the 1024 px JPEG skin as the one texture and writes one binary glb.
+`tools/character/build-rider-model.ts` (uses `@gltf-transform/core`, pinned 4.5.1) keeps only the body mesh with position, normal, UV, joints and weights, drops the eyebrows, eyes, hair and unused textures, packs the 1024 px JPEG skin as the one texture and writes one binary glb.
 
 **Result: `public/models/rider.glb`, 552,960 bytes (540 KiB): 7,281 vertices, 12,566 triangles, 65 joints, one 80 KB texture.** It is fetched while the menu is up, so the first ride does not wait for it.
 
@@ -51,21 +51,21 @@ Because every shell shares the body's skeleton, the clothes move exactly with th
 
 Colourway: an ember jacket (`#d4562a`) with slate (`#2b323c`) shoulder yoke, cuffs and hem band and a mustard (`#e3a933`) zip; olive pants (`#4a5538`) with darker articulated knee panels and a black scuff guard; dark boots with tan laces; black gloves with leather palms; a heather-grey gaiter; a slate helmet; a dark goggle frame with a mustard strap and a large ember-to-gold mirror lens; on skis, white ski boots with a slate cuff and mustard buckles. Warm colours against white snow and blue sky read at any distance; the dark yoke keeps the silhouette's top from blending into the sky.
 
-Materials (`src/render/riderLook.ts`):
+Materials (`src/character/riderLook.ts`):
 
 - **Fabric**: `MeshPhysicalMaterial`, roughness 0.5 to 0.92 by garment, sheen 0.45 so cloth catches a soft rim of light. Panels, seams, zips, pockets, knee panels, folds behind the knees and elbows and the knit of the gaiter are drawn in the fragment shader from the garment's bind-pose position, so edges are crisp at any distance and cost no texture memory. Seams press 1.5 mm into the surface through a surface-gradient bump. The pants and jacket shell also get soft drape folds round the limbs (two octaves of noise stretched along them, about 1 cm deep), a ripstop grid up close that fades out by screen size before it can shimmer, and a little gloss where folds rub.
-- **Gear** (`src/render/gearLook.ts`): one `MeshPhysicalMaterial` for every modelled piece. Colour is per vertex; roughness, metalness, clear coat and the ambient occlusion baked in Blender come from a per-vertex attribute, so the helmet lacquer, glove leather, boot rubber and pole aluminium share one draw call. The ski topsheets sample a small canvas atlas.
+- **Gear** (`src/character/gearLook.ts`): one `MeshPhysicalMaterial` for every modelled piece. Colour is per vertex; roughness, metalness, clear coat and the ambient occlusion baked in Blender come from a per-vertex attribute, so the helmet lacquer, glove leather, boot rubber and pole aluminium share one draw call. The ski topsheets sample a small canvas atlas.
 - **Lens**: fully metallic ember mirror, near-zero roughness, clear coat, strong iridescence (0.85) and a bright environment (2.2) so it reads as a mirror at gameplay distance.
 - **Board**: topsheet with an original topographic-contour graphic of a made-up summit and the game's name near the tail, under a thin, broad clear coat; a satin sintered base (waxed P-tex, no coat) with an ember stripe; metallic edges. The topsheet and base used to be glossy coats, and tipped up into a grab (a method) they mirrored the sun and the bright snow horizon across their whole width, a white streak.
 - **Reflections**: a small prefiltered environment (deep sky above, pale horizon, bright snow below, a warm glow round the sun) made once per rider for the spawn's sun, so the lens, helmet and board reflect the scene's colours without touching the world's own lighting. It has no sun disc of its own: the directional light already gives every material the sun's highlight, and a disc here too lit glossy faces twice.
 
 ## Gear
 
-Every piece of gear is original, modelled by our own Python scripts run in Blender headless (`scripts/blender/`), with no add-on and nothing downloaded. `sh scripts/build-gear.sh` rebuilds it:
+Every piece of gear is original, modelled by our own Python scripts run in Blender headless (`tools/character/blender/`), with no add-on and nothing downloaded. `sh tools/character/build-gear.sh` rebuilds it:
 
-1. `scripts/export-gear-reference.ts` writes the fitting reference: the slimmed body's bind-pose joints, the hand and finger bones, the boot soles the animator keeps on the bindings, the pole grips, and the board and ski numbers from the game's own constants.
-2. `scripts/blender/build_gear.py` models every piece round that reference in bind space, bakes ambient occlusion with Cycles into a second UV channel, and exports one raw glb.
-3. `scripts/build-gear-model.ts` turns each Blender material name into a colour and finish, skins the pieces to the rider's bones by name, welds and lightly simplifies, quantizes, and compresses with meshopt into `public/models/gear.glb` (318 KiB). The loader and meshopt decoder are imported dynamically, in parallel with `rider.glb`.
+1. `tools/character/export-gear-reference.ts` writes the fitting reference: the slimmed body's bind-pose joints, the hand and finger bones, the boot soles the animator keeps on the bindings, the pole grips, and the board and ski numbers from the game's own constants.
+2. `tools/character/blender/build_gear.py` models every piece round that reference in bind space, bakes ambient occlusion with Cycles into a second UV channel, and exports one raw glb.
+3. `tools/character/build-gear-model.ts` turns each Blender material name into a colour and finish, skins the pieces to the rider's bones by name, welds and lightly simplifies, quantizes, and compresses with meshopt into `public/models/gear.glb` (318 KiB). The loader and meshopt decoder are imported dynamically, in parallel with `rider.glb`.
 
 What is modelled:
 
@@ -86,17 +86,17 @@ The animator still keeps the boot soles at the procedural boots' `soleBind`, and
 | File | What |
 | --- | --- |
 | `public/models/rider.glb` | base body (CC0) |
-| `scripts/build-rider-model.ts` | builds it from the source pack |
+| `tools/character/build-rider-model.ts` | builds it from the source pack |
 | `src/character/bodyData.ts` | plain body arrays and bone regions |
 | `src/character/outfit.ts`, `wardrobe.ts` | the shell builder and the garment specs |
 | `src/character/riderBuild.ts` | builds the outfit and finds the boot soles (no WebGL) |
-| `src/render/riderAsset.ts` | loads the glb once and builds the outfit once |
-| `src/render/riderLook.ts` | colourway, materials, reflections |
+| `src/character/riderAsset.ts` | loads the glb once and builds the outfit once |
+| `src/character/riderLook.ts` | colourway, materials, reflections |
 | `public/models/gear.glb` | all the gear (original, see docs/ART.md) |
-| `scripts/blender/*.py`, `scripts/build-gear.sh` | model it in Blender, headless |
-| `scripts/export-gear-reference.ts`, `scripts/build-gear-model.ts` | the fitting reference in, the game's glb out |
-| `src/render/gearAsset.ts`, `gearLook.ts` | load it, and its material |
-| `src/render/board.ts` | the board's numbers and its topsheet and base textures |
+| `tools/character/blender/*.py`, `tools/character/build-gear.sh` | model it in Blender, headless |
+| `tools/character/export-gear-reference.ts`, `tools/character/build-gear-model.ts` | the fitting reference in, the game's glb out |
+| `src/character/gearAsset.ts`, `gearLook.ts` | load it, and its material |
+| `src/character/board.ts` | the board's numbers and its topsheet and base textures |
 | `src/character/physique.ts` | the slimmer build |
-| `src/render/rider.ts` | `RiderModel`: meshes, merged by material, posed each frame |
-| `studio.html`, `src/studio/studio.ts` | dev-only close-up studio for stills |
+| `src/character/rider.ts` | `RiderModel`: meshes, merged by material, posed each frame |
+| `studio.html`, `src/character/studio.ts` | dev-only close-up studio for stills |

@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { decodePngTile } from '../../scripts/nodeTiles.ts';
-import { decodeTerrarium, decodeTerrariumPixels } from '../../src/terrain/terrarium.ts';
+import { decodePngTile } from '../../tools/mountain-importer/nodeTiles.ts';
+import { decodeTerrarium, decodeTerrariumPixels } from '../../src/geospatial/terrarium.ts';
 
 const fixture = fileURLToPath(new URL('../fixtures/terrarium-13-1326-2934-mount-hood.png', import.meta.url));
 

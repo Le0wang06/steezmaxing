@@ -9,7 +9,7 @@ import {
   type BakeParams,
   type TileBake,
 } from '../../src/terrain/bake.ts';
-import { TREE_STRIDE } from '../../src/terrain/forest.ts';
+import { TREE_STRIDE } from '../../src/environment/forest.ts';
 import { fromHalf, toHalf } from '../../src/terrain/halfFloat.ts';
 import { Heightmap } from '../../src/terrain/heightmap.ts';
 import {
@@ -23,7 +23,7 @@ import {
   windowAround,
 } from '../../src/terrain/streamPlan.ts';
 import { TileField, nearTilesForBlock } from '../../src/terrain/tileField.ts';
-import { TILE_SIZE } from '../../src/terrain/tileMath.ts';
+import { TILE_SIZE } from '../../src/geospatial/tileMath.ts';
 
 const TX = 1000;
 const TY = 2000;

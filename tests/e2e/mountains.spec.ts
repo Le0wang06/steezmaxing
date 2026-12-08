@@ -2,7 +2,7 @@
 // never one of the five presets ridden to the finish by the autopilot, and the globe's ski-town search.
 //   STEEZ_PORT=5188 npx playwright test mountains
 import { devices, expect, test, type Page } from '@playwright/test';
-import { MOUNTAINS } from '../../src/config/mountains.ts';
+import { MOUNTAINS } from '../../src/geospatial/mountains.ts';
 
 interface RaceView {
   finished: boolean;

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { initialDiscipline, onDisciplineChange, parseDiscipline, playable } from '../../src/game/discipline.ts';
-import { createRider } from '../../src/game/physics.ts';
-import { trailStamps, TRACKS } from '../../src/game/trailStamps.ts';
-import type { TrailStamp } from '../../src/render/snowTrailsApi.ts';
+import { initialDiscipline, onDisciplineChange, parseDiscipline, playable } from '../../src/core/discipline.ts';
+import { createRider } from '../../src/physics/physics.ts';
+import { trailStamps, TRACKS } from '../../src/effects/trailStamps.ts';
+import type { TrailStamp } from '../../src/effects/snowTrailsApi.ts';
 
 function moving(heading: number, speed: number) {
   const s = createRider(10, 0, 20, heading);

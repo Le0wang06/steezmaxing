@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { decodePngTile } from '../../scripts/nodeTiles.ts';
-import { chooseSun, DEFAULT_SUN_AZIMUTH, fallLineAzimuth, SUN_ELEVATION_DEG, sunDirection, type SunGround } from '../../src/render/sunChoice.ts';
+import { decodePngTile } from '../../tools/mountain-importer/nodeTiles.ts';
+import { chooseSun, DEFAULT_SUN_AZIMUTH, fallLineAzimuth, SUN_ELEVATION_DEG, sunDirection, type SunGround } from '../../src/rendering/sunChoice.ts';
 import { Heightmap } from '../../src/terrain/heightmap.ts';
-import { findStart, findSummit } from '../../src/terrain/startPoint.ts';
+import { findStart, findSummit } from '../../src/geospatial/startPoint.ts';
 
 const DEG = Math.PI / 180;
 

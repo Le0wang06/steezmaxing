@@ -6,11 +6,11 @@ import { targetWeights, weightSum } from '../../src/character/poseWeights.ts';
 import { Rig } from '../../src/character/rig.ts';
 import { buildRider } from '../../src/character/riderBuild.ts';
 import { jointPositions, slimBody } from '../../src/character/physique.ts';
-import { Autopilot, timeToLand } from '../../src/game/autopilot.ts';
-import { createRider, crashRider, PHYS, type RiderState } from '../../src/game/physics.ts';
-import { GameSim, SIM_DT } from '../../src/game/sim.ts';
+import { Autopilot, timeToLand } from '../../src/physics/autopilot.ts';
+import { createRider, crashRider, PHYS, type RiderState } from '../../src/physics/physics.ts';
+import { GameSim, SIM_DT } from '../../src/physics/sim.ts';
 import { Heightmap } from '../../src/terrain/heightmap.ts';
-import { findStart, findSummit } from '../../src/terrain/startPoint.ts';
+import { findStart, findSummit } from '../../src/geospatial/startPoint.ts';
 import { boneWorld, boneWorldQuat, loadRiderFixture } from './riderFixture.ts';
 
 function ridge(): Heightmap {

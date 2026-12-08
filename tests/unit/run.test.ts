@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { buildCourse, COURSE, crossLine, directionAt, measureLine, pointAt, type Course, type LinePoint } from '../../src/game/course.ts';
-import { comboMultiplier, RaceRun, RULES } from '../../src/game/run.ts';
+import { buildCourse, COURSE, crossLine, directionAt, measureLine, pointAt, type Course, type LinePoint } from '../../src/gameplay/course.ts';
+import { comboMultiplier, RaceRun, RULES } from '../../src/gameplay/run.ts';
 
 /** A straight fall line heading +x, dropping `grade` metres per metre, sampled every 10 m. */
 function straightLine(lengthM: number, grade = 0.45, startY = 3000): LinePoint[] {

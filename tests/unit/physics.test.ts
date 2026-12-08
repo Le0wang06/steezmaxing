@@ -13,8 +13,8 @@ import {
   type RiderEvent,
   type RiderInput,
   type RiderState,
-} from '../../src/game/physics.ts';
-import { TrickScorer, grabPoints, spinPoints } from '../../src/game/tricks.ts';
+} from '../../src/physics/physics.ts';
+import { TrickScorer, grabPoints, spinPoints } from '../../src/gameplay/tricks.ts';
 
 const DT = 1 / 120;
 const NONE: RiderInput = { steer: 0, tuck: false, brake: false, jump: false };

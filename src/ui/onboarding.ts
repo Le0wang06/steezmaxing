@@ -2,8 +2,8 @@
 // chip fades once the player has used that control, and stays gone on later
 // visits. A one-line race tip shows until the first gate is ridden.
 
-import type { Control, Device } from '../game/devices.ts';
-import type { StorageLike } from '../game/records.ts';
+import type { Control, Device } from '../camera/devices.ts';
+import type { StorageLike } from '../gameplay/records.ts';
 
 export const ONBOARDING_KEY = 'steez:onboarding:v1';
 const CONTROLS: readonly Control[] = ['steer', 'tuck', 'brake', 'jump'];
