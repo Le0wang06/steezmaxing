@@ -652,8 +652,13 @@ window.__steez = {
       offCourse: run.offCourse,
       courseLength: run.course?.length ?? 0,
       courseDrop: run.course?.drop ?? 0,
+      tricks: run.tricks,
+      bonus: run.bonusTime,
+      kickerLandings: run.kickerLandings,
     };
   },
+  /** The race course's kickers (lip centre, direction, size). */
+  kickers: () => game?.sim.kickers.list.map((k) => ({ index: k.index, x: k.x, y: k.y, z: k.z, dirX: k.dirX, dirZ: k.dirZ, s: k.s, height: k.height, tier: k.tier })) ?? [],
   /** Test hook: ends the race where the rider is (remaining gates count as missed) and shows the results. */
   finishRace: () => session?.forceFinish(),
   /** The laid course: gate centres and the finish, with the ground under each from the streamed world and the start heightmap. */

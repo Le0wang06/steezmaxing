@@ -16,7 +16,10 @@ const LIFT_M = 0.03;
 /** The ground's normal is taken over this much each way, like the terrain's own smoothed normal. */
 const NORMAL_SPAN_M = 7.5;
 
-export const KICKER_SNOW = new Color('#f1f5fb');
+export const KICKER_SNOW = new Color('#e8ecf3');
+/** The mesh fades out where the bump is lower than this, so it melts into the terrain at its edges instead of ending in a seam, metres. */
+const FADE_FROM_M = 0.02;
+const FADE_TO_M = 0.4;
 
 function rows(k: Kicker): number[] {
   const out: number[] = [];
@@ -43,6 +46,8 @@ export function kickerGeometry(k: Kicker, ground: KickerGround): BufferGeometry 
   const only = new KickerSet([k]);
   const positions = new Float32Array(us.length * vs.length * 3);
   const normals = new Float32Array(us.length * vs.length * 3);
+  const colors = new Float32Array(us.length * vs.length * 4);
+  let c = 0;
   const n = { x: 0, y: 1, z: 0 };
   let w = 0;
   for (const u of us) {
@@ -52,8 +57,13 @@ export function kickerGeometry(k: Kicker, ground: KickerGround): BufferGeometry 
       const x = k.x + k.dirX * t - k.dirZ * v;
       const z = k.z + k.dirZ * t + k.dirX * v;
       const base = ground.heightAt(x, z);
+      const delta = kickerDelta(k, x, z);
+      const fade = Math.min(1, Math.max(0, (delta - FADE_FROM_M) / (FADE_TO_M - FADE_FROM_M)));
+      colors[c] = colors[c + 1] = colors[c + 2] = 1;
+      colors[c + 3] = fade * fade * (3 - 2 * fade);
+      c += 4;
       positions[w] = x;
-      positions[w + 1] = base + kickerDelta(k, x, z) + LIFT_M;
+      positions[w + 1] = base + delta + LIFT_M;
       positions[w + 2] = z;
       const d = NORMAL_SPAN_M;
       const dhdx = (ground.heightAt(x + d, z) - ground.heightAt(x - d, z)) / (2 * d);
@@ -84,6 +94,7 @@ export function kickerGeometry(k: Kicker, ground: KickerGround): BufferGeometry 
   const geometry = new BufferGeometry();
   geometry.setAttribute('position', new BufferAttribute(positions, 3));
   geometry.setAttribute('normal', new BufferAttribute(normals, 3));
+  geometry.setAttribute('color', new BufferAttribute(colors, 4));
   geometry.setIndex(index);
   geometry.computeBoundingSphere();
   return geometry;
@@ -99,6 +110,8 @@ export class KickerView {
     this.root.name = 'kickers';
     this.material = new MeshStandardMaterial({
       color: KICKER_SNOW,
+      vertexColors: true,
+      transparent: true,
       roughness: 0.92,
       metalness: 0,
       polygonOffset: true,
