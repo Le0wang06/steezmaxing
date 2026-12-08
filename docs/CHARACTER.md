@@ -30,24 +30,22 @@ Garments are not separate models. Each one is grown from the body surface (`src/
 
 1. **Select** the body triangles a garment covers, by bind-pose position and the region of the bones that move them (torso, upper arm, thigh and so on).
 2. **Weld** vertices that the body's UV seams split, so the shell has no cracks.
-3. **Offset** each vertex outwards along the welded normal by the garment's thickness (jacket 3 to 4 cm with a flared hem and a stand-up collar, pants 3.6 cm flaring 2 cm more at the boot, boots 3 cm with a flattened sole, gloves from a 4.4 cm gauntlet down to 1.2 cm on the fingers).
+3. **Offset** each vertex outwards along the welded normal by the garment's thickness (jacket 3 to 4 cm with a flared hem and a stand-up collar, pants 3.6 cm flaring 2 cm more at the boot, and the boot shells, which are never drawn but fix where the soles sit).
 4. **Smooth** with Taubin passes (lambda 0.5, mu -0.53), which round off the body's muscle detail without shrinking the shell, so a jacket hangs as cloth rather than shrink-wrapping a superhero chest.
 5. **Diffuse the skin weights** a few rings, so cloth creases softly at the elbows and knees instead of folding like skin.
 6. **Hem** every open edge with a rolled band folded inwards, so no edge shows a paper-thin rim.
 7. **Ambient occlusion** per vertex from the local concavity, darkening armpits, the crotch and the inside of the collar.
 8. **Hide the body** under the clothes: only the face between the neck gaiter and the goggles is drawn.
 
-Helmet and goggles are shells too, but bound rigidly to the `Head` joint so they never stretch. The garment set is boots, pants, jacket, gloves, neck gaiter, helmet and goggles.
+The grown garments are pants, jacket and neck gaiter. Everything hard or stitched (helmet, goggles, gloves, boots, bindings, board, skis and poles) is modelled in Blender instead; see **Gear** below.
 
 Because every shell shares the body's skeleton, the clothes move exactly with the body under any pose the animator makes, and there is nothing to keep in sync.
 
 **Build.** Before the clothes are grown, `src/character/physique.ts` pulls the body's vertices towards their bone segments, weighted by their skin weights. The scale factors are: clavicle 0.76, upper arm 0.74, forearm 0.86, chest 0.82 to 0.94 down the spine, neck 0.9, pelvis 0.97, thigh 0.9, calf 0.93. This turns the source's superhero build into an ordinary athletic one; the joints and the skinning are untouched. The jacket is also thinner over the shoulder caps, so it drapes rather than pads them.
 
-**Skier's outfit** (`SKI_OUTFIT`). The jacket, gloves, gaiter, helmet and goggles are the same as the boarder's. Ski boots replace the board boots: a stiff 3.6 to 4.8 cm shell up to 0.34 m, with a flat 3.4 cm sole and toe and heel welts for the binding. The pants hem drops over the boot cuff and stays clear of it.
+**Skier's outfit** (`SKI_OUTFIT`). The jacket and gaiter are the same as the boarder's. The pants hem drops over the ski boot cuff and stays clear of it.
 
-**Goggle lens.** The lens is a separate smooth patch. It is a 28 x 10 rounded-rectangle grid fitted to a quadratic surface over the goggle band, set just proud of the band, and bound rigidly to the head. Mirroring it on the faceted band itself broke the reflection into a starburst.
-
-**Draw calls for the whole rider: 8 on a board, 5 on skis.** Boots, pants, jacket, gloves and gaiter are merged into one skinned mesh with one material (a per-vertex garment id picks the look in the shader); helmet and goggle frame are one; the lens is one; the face is one; the board is three (topsheet, base, edges) and both bindings are one.
+**Draw calls for the whole rider: 7 on a board, 4 on skis** (were 8 and 5). Pants, jacket and gaiter are one skinned mesh with one material (a per-vertex garment id picks the look in the shader); the face is one; all the worn gear is one skinned mesh with one material; the lens is one. On a board, the board's topsheet and base are one each and the board's edges, sidewalls and both bindings are one more.
 
 ## Look
 
@@ -56,26 +54,32 @@ Colourway: an ember jacket (`#d4562a`) with slate (`#2b323c`) shoulder yoke, cuf
 Materials (`src/render/riderLook.ts`):
 
 - **Fabric**: `MeshPhysicalMaterial`, roughness 0.5 to 0.92 by garment, sheen 0.45 so cloth catches a soft rim of light. Panels, seams, zips, pockets, knee panels, folds behind the knees and elbows and the knit of the gaiter are drawn in the fragment shader from the garment's bind-pose position, so edges are crisp at any distance and cost no texture memory. Seams press 1.5 mm into the surface through a surface-gradient bump. The pants and jacket shell also get soft drape folds round the limbs (two octaves of noise stretched along them, about 1 cm deep), a ripstop grid up close that fades out by screen size before it can shimmer, and a little gloss where folds rub.
-- **Helmet**: matte plastic with a light clear coat.
+- **Gear** (`src/render/gearLook.ts`): one `MeshPhysicalMaterial` for every modelled piece. Colour is per vertex; roughness, metalness, clear coat and the ambient occlusion baked in Blender come from a per-vertex attribute, so the helmet lacquer, glove leather, boot rubber and pole aluminium share one draw call. The ski topsheets sample a small canvas atlas.
 - **Lens**: fully metallic ember mirror, near-zero roughness, clear coat, strong iridescence (0.85) and a bright environment (2.2) so it reads as a mirror at gameplay distance.
 - **Board**: topsheet with an original topographic-contour graphic of a made-up summit and the game's name near the tail, under a thin, broad clear coat; a satin sintered base (waxed P-tex, no coat) with an ember stripe; metallic edges. The topsheet and base used to be glossy coats, and tipped up into a grab (a method) they mirrored the sun and the bright snow horizon across their whole width, a white streak.
 - **Reflections**: a small prefiltered environment (deep sky above, pale horizon, bright snow below, a warm glow round the sun) made once per rider for the spawn's sun, so the lens, helmet and board reflect the scene's colours without touching the world's own lighting. It has no sun disc of its own: the directional light already gives every material the sun's highlight, and a disc here too lit glossy faces twice.
 
-## Board and bindings
+## Gear
 
-Modelled in code (`src/render/board.ts`): 156 cm long, 25 cm waist, sidecut radius 7.6 m over a 118 cm effective edge (the same number the physics carves with), rounded tip and tail with 5.5 cm of rise, 13 mm thick at the centre tapering to 6 mm, 2 mm edge bevel. Bindings at +-26 cm (52 cm stance), angled +15 / -6 degrees (duck), each with a baseplate, disc, heel cup, highback leaning 14 degrees, ankle and toe straps and mustard ratchets.
+Every piece of gear is original, modelled by our own Python scripts run in Blender headless (`scripts/blender/`), with no add-on and nothing downloaded. `sh scripts/build-gear.sh` rebuilds it:
 
-## Skis, bindings and poles
+1. `scripts/export-gear-reference.ts` writes the fitting reference: the slimmed body's bind-pose joints, the hand and finger bones, the boot soles the animator keeps on the bindings, the pole grips, and the board and ski numbers from the game's own constants.
+2. `scripts/blender/build_gear.py` models every piece round that reference in bind space, bakes ambient occlusion with Cycles into a second UV channel, and exports one raw glb.
+3. `scripts/build-gear-model.ts` turns each Blender material name into a colour and finish, skins the pieces to the rider's bones by name, welds and lightly simplifies, quantizes, and compresses with meshopt into `public/models/gear.glb` (318 KiB). The loader and meshopt decoder are imported dynamically, in parallel with `rider.glb`.
 
-Modelled in code (`src/render/skiGear.ts`) and drawn as a single skinned mesh with one material.
+What is modelled:
 
-Each ski is rigid on its foot bone:
+- **Helmet** (`head_gear.py`): a 22 mm shell, low at the back and over the ears, high over the brow, with a short visor, eight vents cut through with a boolean and floored with a dark grille, ear pads tucked inside, and a goggle clip at the back. Rigid on `Head`.
+- **Goggles**: a wraparound frame with a nose cut-out and a foam face, a separate toric mirror lens (its own draw, the lens material above), and a mustard strap round the back of the helmet with sliders. Rigid on `Head`.
+- **Gloves** (`hand_gear.py`): a lofted gauntlet and palm, double-walled at the cuff so it sits over the sleeve, five separate tapered fingers measured on the body's own fingers (thickened to a floor so they still read as fingers at gameplay distance), a thenar pad, a padded knuckle panel, a cinch strap with a pull tab and a wrist strap. Skinned to the hand and each finger joint.
+- **Snowboard boots** (`foot_gear.py`): lofted from superellipse slices round the animator's soles, with a two-tone outsole, rubber toe cap and heel counter, a raised tongue with criss-cross laces and eyelets, and a BOA dial.
+- **Ski boots**: a glossy two-piece shell (lower shell and cuff on a hinge rivet) with DIN toe and heel lugs and two buckles (lever, bail and catch ladder).
+- **Snowboard** (`board_gear.py`): 156 cm, 25 cm waist, 7.6 m sidecut over a 118 cm effective edge (the number the physics carves with), 5.5 cm rise, modelled as a real cross-section: base, 2 mm steel edge, sidewall and a topsheet rolled over a bevelled edge.
+- **Bindings**: baseplate, heel hoop, a highback over the back of the calf, a padded ankle strap and a toe strap, each with a ratchet. Placed at +-26 cm (52 cm stance), +15 / -6 degrees duck, on the topsheet.
+- **Skis**: 170 cm, 130 / 85 / 115 mm, 15 m sidecut, 5.5 / 2.8 cm tip and tail rise, the same cross-section as the board, and an alpine binding with toe, AFD, heel, lever, brakes and a track. Rigid on the foot bones.
+- **Poles**: cap, ridged grip and wrist strap, aluminium shaft, a basket with four spokes and a steel ferrule, built from the grips in the reference. Rigid on the hand bones.
 
-- Shape: 170 cm long, 13 / 8.5 / 11.5 cm at the tip, waist and tail, a 15 m sidecut (the number the physics carves with), 5.5 cm of tip rise and 2.8 cm of tail rise, 17 mm thick underfoot tapering to 8 mm, sampled at 72 stations.
-- Topsheet: an original graphic of a slate gradient with contour lines, an ember shovel with a chevron, mustard pinstripes, the game's name and "170 / R15".
-- Binding: a plate, toe and heel pieces, and mustard levers.
-
-Each pole is rigid on its hand bone. It is 125 cm long, with a rubber grip, an aluminium shaft, a mustard basket and a steel tip.
+The animator still keeps the boot soles at the procedural boots' `soleBind`, and `tests/unit/gear.test.ts` checks the modelled boot soles sit on it (6 mm in height), the bindings sit on the topsheet, the poles in the grip, and the helmet and lens on the head.
 
 ## Files
 
@@ -88,9 +92,11 @@ Each pole is rigid on its hand bone. It is 125 cm long, with a rubber grip, an a
 | `src/character/riderBuild.ts` | builds the outfit and finds the boot soles (no WebGL) |
 | `src/render/riderAsset.ts` | loads the glb once and builds the outfit once |
 | `src/render/riderLook.ts` | colourway, materials, reflections |
-| `src/render/board.ts` | board and bindings |
-| `src/render/skiGear.ts` | skis, bindings and poles |
-| `src/render/goggleLens.ts` | the smooth mirrored lens patch |
+| `public/models/gear.glb` | all the gear (original, see docs/ART.md) |
+| `scripts/blender/*.py`, `scripts/build-gear.sh` | model it in Blender, headless |
+| `scripts/export-gear-reference.ts`, `scripts/build-gear-model.ts` | the fitting reference in, the game's glb out |
+| `src/render/gearAsset.ts`, `gearLook.ts` | load it, and its material |
+| `src/render/board.ts` | the board's numbers and its topsheet and base textures |
 | `src/character/physique.ts` | the slimmer build |
 | `src/render/rider.ts` | `RiderModel`: meshes, merged by material, posed each frame |
 | `studio.html`, `src/studio/studio.ts` | dev-only close-up studio for stills |

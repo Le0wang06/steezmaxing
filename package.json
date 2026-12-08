@@ -25,10 +25,13 @@
   },
   "devDependencies": {
     "@gltf-transform/core": "4.5.1",
+    "@gltf-transform/extensions": "4.5.1",
+    "@gltf-transform/functions": "4.5.1",
     "@playwright/test": "1.61.0",
     "@types/node": "24.10.1",
     "@types/pngjs": "6.0.5",
     "@types/three": "0.187.0",
+    "meshoptimizer": "1.1.1",
     "pngjs": "7.0.0",
     "typescript": "7.0.2",
     "vite": "8.3.8",

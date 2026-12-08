@@ -28,6 +28,11 @@ export const SPRAY = {
   launch: 0.35,
   drag: 2.6,
   gravity: 6,
+  /** Share of the rider's velocity edge spray keeps, so it falls behind; its rise (m/s) at most. */
+  carry: 0.3,
+  lift: 1.8,
+  /** Edge spray leaves the rear of each contact: the tail and this share of the front half. */
+  frontShare: 0.35,
   /** Landing puff: particles per m/s of impact, cap, and size. */
   puffPerImpact: 10,
   puffMax: 110,
@@ -165,7 +170,10 @@ export class SnowSpray {
           );
         }
       }
-      // Edge spray: thrown off the edge in contact, outwards and back along the turn.
+      // Edge spray: the cutting edge is on the inside of the turn, where the rider leans. The base
+      // throws the snow it cuts out of the turn, the other way, low; and keeping only a little of
+      // the rider's speed it drops behind. (It used to fly inwards and up at half the rider's
+      // speed, so on hard turns it ran along with the rider and hid the body.)
       const carve = Math.min(1, Math.abs(s.carveG) / SPRAY.fullCarveG);
       const rate = (SPRAY.carveRate * carve * carve + SPRAY.skidRate * s.skid) * Math.min(1, speed / 8);
       this.carry += rate * dt;
@@ -173,20 +181,23 @@ export class SnowSpray {
         const sign = s.edge >= 0 ? 1 : -1;
         while (this.carry >= 1) {
           this.carry -= 1;
-          // Each particle leaves one contact's cutting edge, spread from its tail towards its nose.
+          // Each particle leaves one contact's cutting edge, from its tail to just ahead of its middle.
           const c = contacts[Math.min(contacts.length - 1, Math.floor(this.rand() * contacts.length))] as GearContact;
-          this.side.set(0, 0, sign).applyQuaternion(c.q);
-          this.side.y = Math.max(0.15, this.side.y);
-          const along = -c.back + this.rand() * (c.front + c.back) * 0.85;
+          // Out of the turn: across the gear away from the cutting edge, level.
+          this.side.set(0, 0, -sign).applyQuaternion(c.q);
+          this.side.y = 0;
+          if (this.side.lengthSq() < 1e-6) this.side.set(-s.vel.z, 0, s.vel.x);
+          this.side.normalize();
+          const along = -c.back + this.rand() * (c.back + c.front * SPRAY.frontShare);
           this.edge.set(along, 0.01, sign * (c.halfWidth + 0.005)).applyQuaternion(c.q).add(c.pos);
           const out = SPRAY.launch * speed * (0.4 + this.rand() * 0.8);
           this.emit(
             s.pos.x + this.edge.x,
             s.pos.y + this.edge.y,
             s.pos.z + this.edge.z,
-            this.side.x * out + s.vel.x * 0.55,
-            this.side.y * out * 0.8 + 0.6 + this.rand() * 1.4,
-            this.side.z * out + s.vel.z * 0.55,
+            this.side.x * out + s.vel.x * SPRAY.carry,
+            SPRAY.lift * (0.3 + this.rand() * 0.7),
+            this.side.z * out + s.vel.z * SPRAY.carry,
             SPRAY.size * (0.5 + this.rand() + s.skid * 0.4),
             SPRAY.life * (0.6 + this.rand() * 0.6),
           );

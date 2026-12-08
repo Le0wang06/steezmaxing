@@ -20,7 +20,11 @@ import {
   type WebGLRenderer,
 } from 'three';
 
-/** Colourway: a warm ember jacket and olive pants read against white snow and blue sky. */
+/**
+ * Colourway: a warm ember jacket and olive pants read against white snow and
+ * blue sky. The modelled gear's finishes (scripts/build-gear-model.ts) use the
+ * same slate, mustard and ember.
+ */
 export const PALETTE = {
   ember: '#d4562a',
   slate: '#2b323c',
@@ -28,23 +32,13 @@ export const PALETTE = {
   olive: '#4a5538',
   oliveDark: '#3a4430',
   scuff: '#1d1f22',
-  bootUpper: '#2e2622',
-  bootSole: '#a19c94',
-  bootLace: '#b98c55',
-  glove: '#1c1e21',
-  palm: '#4b4440',
   gaiter: '#8f949a',
-  helmet: '#30353c',
-  goggleFrame: '#23272d',
-  skiShell: '#ecebe7',
-  skiCuff: '#2b323c',
-  skiSole: '#1d1f22',
   lens: '#ef7a1c',
   skin: '#ffffff',
 } as const;
 
 /** Garment kinds in the merged soft-goods mesh (the aKind attribute). */
-export const KIND = { boots: 0, pants: 1, jacket: 2, gloves: 3, gaiter: 4, skiBoots: 5 } as const;
+export const KIND = { pants: 1, jacket: 2, gaiter: 4 } as const;
 
 function srgb(hex: string): string {
   const c = new Color(hex);
@@ -80,18 +74,7 @@ float seam(float d, float width) {
 void garment(float kind, vec3 p, out vec3 col, out float rough, out float h) {
   float ax = abs(p.x);
   h = 0.0;
-  if (kind < 0.5) {
-    // Boots: dark leather-look upper, light rubber sole, laced tongue in tan.
-    col = ${srgb(PALETTE.bootUpper)};
-    rough = 0.55;
-    float lace = step(0.04, p.z) * step(0.03, p.y) * step(abs(ax - 0.13), 0.035);
-    col = mix(col, ${srgb(PALETTE.bootLace)}, lace * (0.6 + 0.4 * step(0.5, fract(p.y * 55.0))));
-    float sole = 1.0 - smoothstep(-0.016, -0.01, p.y);
-    col = mix(col, ${srgb(PALETTE.bootSole)}, sole);
-    rough = mix(rough, 0.85, sole);
-    h -= 0.6 * seam(p.y + 0.012, 0.0015);
-    h -= 0.5 * seam(p.y - 0.2, 0.002);
-  } else if (kind < 1.5) {
+  if (kind < 1.5) {
     // Pants: olive, articulated knee panels, black scuff guard at the hem, cargo pocket.
     col = ${srgb(PALETTE.olive)};
     rough = 0.78;
@@ -133,48 +116,15 @@ void garment(float kind, vec3 p, out vec3 col, out float rough, out float h) {
     h -= seam(p.z + 0.01, 0.0018) * step(ax, 0.2) * step(p.y, 1.3);
     h += 0.3 * sin(ax * 150.0 + sNoise(p * 18.0) * 3.0) * (smoothstep(0.38, 0.45, ax) - smoothstep(0.45, 0.52, ax));
     h += 0.25 * sin(p.y * 120.0 + sNoise(p * 15.0) * 3.0) * (smoothstep(0.95, 1.02, p.y) - smoothstep(1.02, 1.1, p.y));
-  } else if (kind < 3.5) {
-    // Gloves: black shell, grey-brown leather palm, mustard cuff pull.
-    col = ${srgb(PALETTE.glove)};
-    rough = 0.5;
-    float palm = step(0.72, ax) * (1.0 - smoothstep(1.428, 1.434, p.y));
-    col = mix(col, ${srgb(PALETTE.palm)}, palm);
-    rough = mix(rough, 0.72, palm);
-    col = mix(col, ${srgb(PALETTE.mustard)}, step(abs(ax - 0.655), 0.006) * step(1.45, p.y));
-    h -= seam(ax - 0.705, 0.002);
-  } else if (kind < 4.5) {
+  } else {
     // Neck gaiter: heather knit with a slate band.
     float knit = sNoise(p * vec3(90.0, 40.0, 90.0));
     col = ${srgb(PALETTE.gaiter)} * (0.93 + 0.1 * knit);
     rough = 0.92;
     col = mix(col, ${srgb(PALETTE.slate)}, step(abs(p.y - 1.52), 0.008));
     h += 0.2 * knit;
-  } else {
-    // Ski boots: glossy off-white shell, slate cuff, black sole, mustard buckles down the outside.
-    col = ${srgb(PALETTE.skiShell)};
-    rough = 0.22;
-    float cuff = smoothstep(0.195, 0.2, p.y);
-    col = mix(col, ${srgb(PALETTE.skiCuff)}, cuff);
-    h -= seam(p.y - 0.1975, 0.0018);
-    float sole = 1.0 - smoothstep(-0.02, -0.015, p.y);
-    col = mix(col, ${srgb(PALETTE.skiSole)}, sole);
-    rough = mix(rough, 0.8, sole);
-    // Buckles: short bars on the outer side of each boot (away from the other foot), front half.
-    float outer = step(0.012, ax - 0.114) * step(-0.05, p.z);
-    float buckle = 0.0;
-    buckle += step(abs(p.y - 0.06), 0.006);
-    buckle += step(abs(p.y - 0.13), 0.006);
-    buckle += step(abs(p.y - 0.24), 0.006);
-    buckle += step(abs(p.y - 0.3), 0.006);
-    buckle = min(1.0, buckle) * outer;
-    col = mix(col, ${srgb(PALETTE.mustard)}, buckle);
-    h += 0.8 * buckle;
-    // Power strap round the top of the cuff.
-    float strap = step(0.31, p.y) * step(p.y, 0.335);
-    col = mix(col, vec3(0.03), strap);
-    rough = mix(rough, 0.7, strap);
   }
-  if (kind > 0.5 && kind < 2.5) {
+  if (kind < 2.5) {
     // Shell fabric (pants and jacket): soft drape folds running round the limbs (stretched along
     // them), and a ripstop grid that fades out before it could shimmer.
     float drape = sNoise(p * vec3(11.0, 3.2, 11.0)) + 0.5 * sNoise(p * vec3(23.0, 7.0, 23.0) + 4.1);
@@ -192,7 +142,7 @@ void garment(float kind, vec3 p, out vec3 col, out float rough, out float h) {
 `;
 
 /**
- * Soft goods (boots, pants, jacket, gloves, gaiter) in one skinned mesh and
+ * Clothes (pants, jacket, gaiter) in one skinned mesh and
  * one draw call: matte fabric with a little sheen, colour and seams from the
  * shader, ambient occlusion from the aAo attribute.
  */
@@ -239,23 +189,7 @@ export function createFabricMaterial(envMap: Texture | null): MeshPhysicalMateri
       )
       .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= mix(0.45, 1.0, vAo);');
   };
-  mat.customProgramCacheKey = () => 'rider-fabric-v2';
-  return mat;
-}
-
-/** Helmet shell and goggle frame: matte hard plastic, with a clear coat on the helmet. */
-export function createHardGoodsMaterial(envMap: Texture | null): MeshPhysicalMaterial {
-  const mat = new MeshPhysicalMaterial({
-    vertexColors: true,
-    roughness: 0.42,
-    metalness: 0,
-    clearcoat: 0.35,
-    clearcoatRoughness: 0.35,
-    envMap,
-    envMapIntensity: 0.8,
-    side: DoubleSide,
-  });
-  mat.name = 'rider-hard';
+  mat.customProgramCacheKey = () => 'rider-fabric-v3';
   return mat;
 }
 

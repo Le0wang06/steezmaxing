@@ -1,26 +1,15 @@
-// The rider on screen: the CC0 base body dressed in skinned garments, on a
-// modelled board or on skis with poles, posed every frame by that
-// discipline's procedural animator.
+// The rider on screen: the CC0 base body dressed in skinned garments and the
+// gear modelled in Blender (public/models/gear.glb), on the board or on skis
+// with poles, posed every frame by that discipline's procedural animator.
 //
-// Draw calls: skin (face) 1, soft goods 1, helmet and goggle frame 1, lens 1;
-// then board 3 and bindings 1 for the snowboarder, or skis, bindings and poles
-// 1 for the skier.
+// Draw calls: skin (face) 1, clothes 1, gear 1 (helmet, goggles, gloves and
+// boots; for the skier also the skis, bindings and poles), lens 1; then for
+// the snowboarder the board's topsheet 1, base 1, and its edges, sidewalls
+// and bindings 1.
 
-import {
-  BufferAttribute,
-  BufferGeometry,
-  Group,
-  Uint16BufferAttribute,
-  Vector3,
-  type Bone,
-  type Material,
-  type Mesh,
-  type Object3D,
-  type SkinnedMesh as SkinnedMeshType,
-  type Texture,
-  type WebGLRenderer,
-} from 'three';
+import { BufferAttribute, BufferGeometry, Group, Mesh, Uint16BufferAttribute, Vector3, type Bone, type Material, type Object3D, type SkinnedMesh as SkinnedMeshType, type Texture, type WebGLRenderer } from 'three';
 import { SkinnedMesh } from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { RiderAnimator } from '../character/animator.ts';
 import type { GearAnimator, GearContact, GroundSampler } from '../character/animatorCore.ts';
@@ -29,26 +18,23 @@ import { Rig } from '../character/rig.ts';
 import { SkiAnimator } from '../character/skiAnimator.ts';
 import type { Discipline } from '../game/discipline.ts';
 import type { RiderState } from '../game/physics.ts';
-import { buildBoard, createBoardMaterials } from './board.ts';
-import { buildLensPatch } from './goggleLens.ts';
+import { createBoardMaterials } from './board.ts';
+import type { GearAsset, GearGroup } from './gearAsset.ts';
+import { createGearAtlas, createGearMaterial } from './gearLook.ts';
 import type { RiderAsset } from './riderAsset.ts';
-import { buildSkiGear, createSkiGearMaterial } from './skiGear.ts';
-import {
-  createFabricMaterial,
-  createHardGoodsMaterial,
-  createLensMaterial,
-  createRiderEnvironment,
-  createSkinMaterial,
-  KIND,
-  PALETTE,
-} from './riderLook.ts';
-import { Color } from 'three';
+import { createFabricMaterial, createLensMaterial, createRiderEnvironment, createSkinMaterial, KIND } from './riderLook.ts';
 
-/** Soft goods merged into one draw, by discipline: everything but the boots is shared. */
-const SOFT: Readonly<Record<Discipline, readonly (keyof typeof KIND)[]>> = {
-  snowboard: ['boots', 'pants', 'jacket', 'gloves', 'gaiter'],
-  ski: ['skiBoots', 'pants', 'jacket', 'gloves', 'gaiter'],
+/** Clothes merged into one draw: the same for both disciplines (the boots and gloves are modelled gear). */
+const SOFT: readonly (keyof typeof KIND)[] = ['pants', 'jacket', 'gaiter'];
+
+/** Modelled pieces skinned to the skeleton, by discipline. */
+const GEAR: Readonly<Record<Discipline, readonly string[]>> = {
+  snowboard: ['helmet', 'goggles', 'glove_l', 'glove_r', 'boot_l', 'boot_r'],
+  ski: ['helmet', 'goggles', 'glove_l', 'glove_r', 'skiboot_l', 'skiboot_r', 'ski_l', 'ski_r', 'pole_l', 'pole_r'],
 };
+
+/** Board-frame pieces drawn with the gear material: the board's edges and sidewalls, and both bindings. */
+const BOARD_GEAR = ['board', 'binding_lead', 'binding_rear'] as const;
 
 function garment(build: readonly GarmentGeometry[], name: string): GarmentGeometry {
   const g = build.find((x) => x.name === name);
@@ -57,7 +43,7 @@ function garment(build: readonly GarmentGeometry[], name: string): GarmentGeomet
 }
 
 /** Concatenates garments into one geometry with skinning, AO and the garment kind per vertex. */
-function mergeGarments(parts: readonly GarmentGeometry[], kinds: readonly number[], colors?: (g: GarmentGeometry, i: number, out: Color) => void): BufferGeometry {
+function mergeGarments(parts: readonly GarmentGeometry[], kinds: readonly number[]): BufferGeometry {
   let vertices = 0;
   let indices = 0;
   for (const p of parts) {
@@ -70,9 +56,7 @@ function mergeGarments(parts: readonly GarmentGeometry[], kinds: readonly number
   const sw = new Float32Array(vertices * 4);
   const ao = new Float32Array(vertices);
   const kind = new Float32Array(vertices);
-  const col = colors ? new Float32Array(vertices * 3) : null;
   const idx = new Uint32Array(indices);
-  const c = new Color();
   let v = 0;
   let k = 0;
   parts.forEach((p, n) => {
@@ -83,12 +67,6 @@ function mergeGarments(parts: readonly GarmentGeometry[], kinds: readonly number
     sw.set(p.skinWeight, v * 4);
     ao.set(p.ao, v);
     kind.fill(kinds[n] ?? 0, v, v + count);
-    if (col && colors) {
-      for (let i = 0; i < count; i++) {
-        colors(p, i, c);
-        col.set([c.r, c.g, c.b], (v + i) * 3);
-      }
-    }
     for (let i = 0; i < p.index.length; i++) idx[k + i] = (p.index[i] ?? 0) + v;
     v += count;
     k += p.index.length;
@@ -100,13 +78,15 @@ function mergeGarments(parts: readonly GarmentGeometry[], kinds: readonly number
   geo.setAttribute('skinWeight', new BufferAttribute(sw, 4));
   geo.setAttribute('aAo', new BufferAttribute(ao, 1));
   geo.setAttribute('aKind', new BufferAttribute(kind, 1));
-  if (col) geo.setAttribute('color', new BufferAttribute(col, 3));
   geo.setIndex(new BufferAttribute(idx, 1));
   return geo;
 }
 
-function at(p: GarmentGeometry, i: number): { x: number; y: number; z: number } {
-  return { x: p.positions[i * 3] ?? 0, y: p.positions[i * 3 + 1] ?? 0, z: p.positions[i * 3 + 2] ?? 0 };
+/** Merges modelled pieces of one draw group into a new geometry (the asset's own stay untouched). */
+function mergePieces(gear: GearAsset, pieces: readonly string[], group: GearGroup): BufferGeometry {
+  const merged = mergeGeometries(pieces.map((p) => gear.geometry(p, group)));
+  if (!merged) throw new Error(`Could not merge ${pieces.join(', ')}`);
+  return merged;
 }
 
 export class RiderModel {
@@ -149,46 +129,43 @@ export class RiderModel {
     bodyMesh.material = skin;
     this.track(bodyMesh, skin);
 
-    // Soft goods in one draw call.
+    // Clothes in one draw call.
     const soft = mergeGarments(
-      SOFT[discipline].map((n) => garment(build.garments, n)),
-      SOFT[discipline].map((n) => KIND[n]),
+      SOFT.map((n) => garment(build.garments, n)),
+      SOFT.map((n) => KIND[n]),
     );
-    const fabric = createFabricMaterial(env);
-    this.addSkinned(soft, fabric, skeleton, bodyMesh);
+    this.addSkinned(soft, createFabricMaterial(env), skeleton, bodyMesh);
 
-    // Helmet and goggle frame in one draw; the lens is its own smooth patch over the band.
-    const helmet = garment(build.garments, 'helmet');
-    const goggles = garment(build.garments, 'goggles');
-    const shell = new Color(PALETTE.helmet);
-    const frame = new Color(PALETTE.goggleFrame);
-    const strap = new Color(PALETTE.mustard);
-    const hard = mergeGarments([helmet, goggles], [0, 1], (g, i, out) => {
-      if (g === helmet) out.copy(shell);
-      else out.copy(at(g, i).z < 0.03 ? strap : frame);
-    });
-    this.addSkinned(hard, createHardGoodsMaterial(env), skeleton, bodyMesh);
-    const rig = new Rig(bones);
-    const lens = buildLensPatch(goggles, rig.index('Head'));
-    if (lens) this.addSkinned(lens, createLensMaterial(env), skeleton, bodyMesh);
+    // The modelled gear: everything skinned in one draw, the lens in its own.
+    const atlas = createGearAtlas();
+    this.textures.push(atlas);
+    const gearMat = createGearMaterial(env, atlas);
+    this.addSkinned(mergePieces(asset.gear, GEAR[discipline], 'gear'), gearMat, skeleton, bodyMesh);
+    this.addSkinned(asset.gear.geometry('lens', 'lens').clone(), createLensMaterial(env), skeleton, bodyMesh);
 
     this.root.add(this.armature);
+    const rig = new Rig(bones);
 
     if (discipline === 'ski') {
-      const soles = { left: build.soles.lead, right: build.soles.rear };
-      const gearMat = createSkiGearMaterial(env);
-      for (const t of [gearMat.map, gearMat.roughnessMap]) if (t) this.textures.push(t);
-      this.addSkinned(buildSkiGear(rig, soles), gearMat, skeleton, bodyMesh);
-      this.animator = new SkiAnimator(rig, soles);
+      this.animator = new SkiAnimator(rig, { left: build.soles.lead, right: build.soles.rear });
     } else {
-      const boardMats = createBoardMaterials(env);
-      const board = buildBoard(boardMats);
-      board.traverse((o) => {
-        const m = o as Mesh;
-        if (m.isMesh) this.meshes.push(m);
-      });
-      this.materials.push(boardMats.top, boardMats.base, boardMats.side, boardMats.binding);
-      for (const t of [boardMats.top.map, boardMats.base.map]) if (t) this.textures.push(t);
+      const mats = createBoardMaterials(env);
+      for (const t of [mats.top.map, mats.base.map]) if (t) this.textures.push(t);
+      const board = new Group();
+      board.name = 'board';
+      const parts: Array<[BufferGeometry, Material]> = [
+        [asset.gear.geometry('board', 'boardTop').clone(), mats.top],
+        [asset.gear.geometry('board', 'boardBase').clone(), mats.base],
+        [mergePieces(asset.gear, BOARD_GEAR, 'gear'), gearMat],
+      ];
+      for (const [geo, mat] of parts) {
+        const mesh = new Mesh(geo, mat);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        board.add(mesh);
+        this.meshes.push(mesh);
+        if (mat !== gearMat) this.materials.push(mat);
+      }
       this.root.add(board);
       this.board = board;
       this.boardAnimator = new RiderAnimator(rig, build.soles);

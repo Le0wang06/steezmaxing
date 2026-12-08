@@ -135,7 +135,7 @@ Tests (`tests/unit/rider.test.ts`, on the real glb loaded in Node): over a 24 s 
 
 | Effect | Rule | Constants (`src/render/riderEffects.ts`, `trailRibbon.ts`, `src/game/trailStamps.ts`) |
 | --- | --- | --- |
-| Edge spray | thrown off the edge in contact, outwards and up, carried along with the rider; rate `carveRate x (carveG / fullCarveG)^2 + skidRate x skid`, scaled down below 8 m/s | pool 520 particles (one draw), `carveRate` 120/s, `skidRate` 240/s, `fullCarveG` 1.6, life 0.7 s, size 0.13 m, launch 0.35 x speed, drag 2.6/s, gravity 6 m/s^2 |
+| Edge spray | thrown from the rear of each contact out of the turn (away from the cutting edge, where the rider leans), low, keeping 30% of the rider's velocity so it drops behind; rate `carveRate x (carveG / fullCarveG)^2 + skidRate x skid`, scaled down below 8 m/s | pool 520 particles (one draw), `carveRate` 120/s, `skidRate` 240/s, `fullCarveG` 1.6, life 0.7 s, size 0.13 m, launch 0.35 x speed, rise 0.54 to 1.8 m/s, carry 0.3, drag 2.6/s, gravity 6 m/s^2 |
 | Landing puff | a ring of powder on touchdown with impact > 2 m/s | 10 particles per m/s (max 110), size 0.3 m |
 | Track stamps | every grounded physics step, one stamp along the board: width 0.28 m flat narrowing to 0.06 m by a 0.9 rad edge, plus 1.2 m x skid; offset to the edge in the snow; depth 0.035 m per g of load (max 0.08 m), halved by a full skid. Ski: two stamps 0.08 m wide, 0.22 m apart. None in the air | `TRACKS` |
 | Track ribbon (fallback) | implements the same `SnowTrails` interface as the terrain's pressed-in grooves; multiplies the lit snow by a soft blue groove, fades over 40 s | 4 lines x 420 points, a point every 0.35 m |

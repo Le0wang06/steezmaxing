@@ -3,7 +3,7 @@
 // production build; open /studio.html?pose=heelside&view=front in `npm run dev`,
 // or /studio.html?discipline=ski&pose=carveRight for the skier.
 
-import { Mesh, MeshStandardMaterial, PlaneGeometry, Vector3 } from 'three';
+import { Mesh, MeshStandardMaterial, PlaneGeometry, Vector3, type Material } from 'three';
 import { parseDiscipline } from '../game/discipline.ts';
 import { createRider, PHYS, SKI_PHYS, type RiderState } from '../game/physics.ts';
 import { RiderModel } from '../render/rider.ts';
@@ -319,6 +319,8 @@ async function main(): Promise<void> {
   world.scene.add(model.root);
   const spray = new SnowSpray();
   world.scene.add(spray.points);
+  // ?gear=1 shows the gear alone (turntables): the face and the clothes are hidden.
+  if (params.get('gear') === '1') showGearOnly(model);
 
   const s = createRider(0, 0, 0, 0, discipline);
   shot.state(s);
@@ -373,15 +375,53 @@ async function main(): Promise<void> {
   if (view === 'front') [cf, cu, cr] = [0, 0.6, 3.4];
   if (view === 'back') [cf, cu, cr] = [0, 0.8, -3.4];
   if (view === 'nose') [cf, cu, cr] = [3.6, 0.6, 0.3];
-  const target = new Vector3(s.pos.x, s.pos.y + (shot.target ?? (key === 'wipeout' ? 0.4 : 0.85)), s.pos.z);
+  // ?orbit=<degrees>&dist=<m>&ty=<m>&lift=<m>: a turntable camera circling the rider from its
+  // right side (0) towards its nose (90), looking at `ty` above the rider position.
+  const orbit = params.get('orbit');
+  const targetY = Number(params.get('ty') ?? NaN);
+  const target = new Vector3(s.pos.x, s.pos.y + (Number.isFinite(targetY) ? targetY : (shot.target ?? (key === 'wipeout' ? 0.4 : 0.85))), s.pos.z);
+  // ?focus=head|hands|feet aims at those bones instead (close-ups).
+  const focus = FOCUS[params.get('focus') ?? ''];
+  if (focus) {
+    model.root.updateMatrixWorld(true);
+    target.set(0, 0, 0);
+    for (const name of focus) {
+      const bone = model.root.getObjectByName(name);
+      if (!bone) throw new Error(`Rider has no bone ${name}`);
+      target.add(new Vector3().setFromMatrixPosition(bone.matrixWorld).multiplyScalar(1 / focus.length));
+    }
+  }
+  if (orbit !== null) {
+    const a = (Number(orbit) * Math.PI) / 180;
+    const dist = Number(params.get('dist') ?? 2.4);
+    [cf, cu, cr] = [Math.sin(a) * dist, Number(params.get('lift') ?? 0.35), Math.cos(a) * dist];
+  }
   world.camera.position.copy(target).addScaledVector(fwd, cf).addScaledVector(right, cr);
   world.camera.position.y += cu;
-  world.camera.fov = 40;
+  world.camera.fov = Number(params.get('fov') ?? 40);
   world.camera.updateProjectionMatrix();
   world.camera.lookAt(target);
   world.followWithShadow(target);
   world.render();
   (window as unknown as { __studio: { ready: boolean } }).__studio = { ready: true };
+}
+
+/** Bones each close-up aims at (their average). */
+const FOCUS: Readonly<Record<string, readonly string[]>> = {
+  head: ['Head'],
+  hands: ['hand_l', 'hand_r'],
+  handL: ['hand_l'],
+  feet: ['foot_l', 'foot_r'],
+};
+
+/** Hides the face and the clothes, keeping the gear (and any boot and glove shells). */
+function showGearOnly(model: RiderModel): void {
+  model.root.traverse((o) => {
+    const m = o as Mesh;
+    if (!m.isMesh) return;
+    const name = (m.material as Material).name;
+    if (name === 'rider-skin' || name === 'rider-fabric') m.visible = false;
+  });
 }
 
 main().catch((err: unknown) => {

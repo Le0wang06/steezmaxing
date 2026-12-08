@@ -1,6 +1,7 @@
 // Loads the base body (public/models/rider.glb, CC0, Quaternius Universal Base
-// Characters) once, and builds the outfit from it once. Each RiderModel clones
-// the skeleton and makes its own meshes from this shared data.
+// Characters) and the modelled gear (public/models/gear.glb) once, in
+// parallel, and builds the outfit from them once. Each RiderModel clones the
+// skeleton and makes its own meshes from this shared data.
 
 import { SRGBColorSpace, type Bone, type Group, type SkinnedMesh, type Texture } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -9,6 +10,7 @@ import { jointPositions, slimBody } from '../character/physique.ts';
 import { Rig } from '../character/rig.ts';
 import { buildRider, type RiderBuild } from '../character/riderBuild.ts';
 import type { Discipline } from '../game/discipline.ts';
+import { gearFromGltf, loadGearGltf, type GearAsset } from './gearAsset.ts';
 
 export interface RiderAsset {
   /** The glTF scene (the armature with the body mesh); clone it per model. */
@@ -16,6 +18,8 @@ export interface RiderAsset {
   /** The body slimmed to an athletic build (physique.ts); the outfit grows from it. */
   readonly body: BodyData;
   readonly skinMap: Texture | null;
+  /** Helmet, goggles, gloves, boots, board, skis and poles, skinned to this skeleton's bones. */
+  readonly gear: GearAsset;
   /** The outfit for a discipline, built on first use and kept. */
   build(discipline: Discipline): RiderBuild;
 }
@@ -43,7 +47,7 @@ function findBody(scene: Group): SkinnedMesh {
 }
 
 async function load(url: string): Promise<RiderAsset> {
-  const gltf = await new GLTFLoader().loadAsync(url);
+  const [gltf, gearGltf] = await Promise.all([new GLTFLoader().loadAsync(url), loadGearGltf()]);
   const scene = gltf.scene;
   const mesh = findBody(scene);
   const g = mesh.geometry;
@@ -79,5 +83,6 @@ async function load(url: string): Promise<RiderAsset> {
     }
     return b;
   };
-  return { scene, body, skinMap, build };
+  const gear = gearFromGltf(gearGltf, raw.boneNames);
+  return { scene, body, skinMap, gear, build };
 }
