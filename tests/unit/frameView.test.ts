@@ -62,8 +62,10 @@ function cv(values: readonly number[]): number {
 function measure(interval: (n: number) => number, frames: number, blend: boolean): Judder {
   const hm = plane(24);
   const sim = simOn(hm);
-  // Up to the capped top speed first, so the measured stretch is at constant speed.
-  for (let k = 0; k < 12 / SIM_DT; k++) sim.step(STRAIGHT);
+  // Arcade realism holds its speed cap firmly (physics v2 has no hard wall), so after the run-up the
+  // measured stretch is at constant speed and any unevenness in the drawn advance is judder.
+  sim.realism = 0;
+  for (let k = 0; k < 20 / SIM_DT; k++) sim.step(STRAIGHT);
   const view = new RiderFrame(sim.rider);
   const camera = new PerspectiveCamera(60, 16 / 9, 0.5, 5000);
   const chase = new ChaseCamera();

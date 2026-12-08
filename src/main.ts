@@ -312,10 +312,9 @@ async function startRide(target: RideTarget, mode: RunMode = chosenMode()): Prom
     session.setShowFps(settings.current.showFps);
     // The autopilot rides the race gate to gate.
     game.autopilot?.setCourse(course, kickers);
-    // Rebuild the forests the course corridor just cleared, before the first frame.
+    // Rebuild the forests the course corridor just cleared, then compile every program the ride draws
+    // (shadow casters included) and upload its buffers, before the first frame.
     world.settleStreaming();
-    // Compile shaders and upload buffers now rather than on the first ridden frame.
-    world.renderer.compile(world.scene, world.camera);
     setState('playing');
     // Fired only now: the streamed world around the start is baked, the course is laid and the rider steps from the next frame.
     // A curated mountain reports its summit (the spot the globe showed), not the terrain centre it loaded around.
@@ -627,6 +626,11 @@ window.__steez = {
       y: r.pos.y,
       z: r.pos.z,
       mode: r.mode,
+      edge: r.edge,
+      lean: r.lean,
+      skid: r.skid,
+      carveG: r.carveG,
+      surface: r.surface,
       speedKmh: game.sim.speed * 3.6,
       drop: game.sim.drop,
       score: session?.run.score ?? 0,

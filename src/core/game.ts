@@ -285,6 +285,8 @@ export class Game {
     this.sim = new GameSim(spot.terrain.near, start, spot.treeIndex);
     this.view = new RiderFrame(this.sim.rider);
     this.autopilot = autopilot ? new Autopilot() : null;
+    // The autopilot plans its speeds with the same physics tuning the sim rides on.
+    if (this.autopilot) this.autopilot.tuning = this.sim.tuning;
     this.riderAsset = rider;
     this.model = new RiderModel(rider, world.renderer, world.sunDir, this.discipline);
     // The ribbon follows whichever heightmap the rider is on (the streamed window moves with them).

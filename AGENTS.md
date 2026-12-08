@@ -33,7 +33,7 @@ Shared contracts live in `src/core/interfaces.ts`. Only agent 00 edits that file
 ## Working rules
 
 1. **One worktree per agent.** Work on your own branch in your own git worktree. Never commit to `main`, never push, never merge. The Technical Director merges, checks and pushes.
-2. **Commit early and often.** Small commits with clear messages, from the first working step. A session can end without warning, and uncommitted work is lost.
+2. **Few, meaningful commits.** Commit once per finished milestone of your work (about 3 to 5 per brief), never once per small edit. Before a long or risky step, make a checkpoint commit, because a session can end without warning and uncommitted work is lost. The Technical Director squashes each agent's branch into one commit and pushes a whole phase at once.
 3. **Use the contracts, not each other's internals.** Read other systems only through `src/core/interfaces.ts` and the exports named in INTERFACES. If another system isn't there yet, use a small mock that follows the contract.
 4. **Nothing fake.** Never report a feature as done unless it is built and tested. No placeholder results, no made-up numbers. A measurement says what was measured, on what machine, at which preset, and how many runs.
 5. **Look at what you made.** Visual work is done only after you have viewed your own stills or recording. Say what you looked at.

@@ -44,7 +44,7 @@ Vite warns above 900 kB per chunk, and the build must not warn.
 
 ## Where we are (8 December 2026, phase 1)
 
-Measured by agent 11 with `PERF=1 npx playwright test perf -g benchmark`: an autopilot race on the Matterhorn, timed from the first ridden frame. The studio machine is an Apple M5 Pro (ANGLE Metal) with a 120 Hz screen, headed Chromium. High runs at 1512x860 CSS pixels at device pixel ratio 2, the others at 1920x1080 at ratio 1. Other agents' builds and tests were running at the same time (load average 4 to 19), so treat single runs as noisy. "Before" is commit 8010911 plus the probe; "after" includes the warm-up, the bloom change and the governor change.
+Measured by agent 11 with `PERF=1 npx playwright test perf -g benchmark`: an autopilot race on the Matterhorn, timed from the first ridden frame. The studio machine is the one described above (Apple silicon, Metal through ANGLE, 120 Hz screen), headed Chromium. High runs at 1512x860 CSS pixels at device pixel ratio 2, the others at 1920x1080 at ratio 1. Other agents' builds and tests were running at the same time (load average 4 to 19), so treat single runs as noisy. "Before" is commit 8010911 plus the probe; "after" includes the warm-up, the bloom change and the governor change.
 
 | Studio machine, 60 s ride | Runs | p50 | p95 | p99 | Worst frame | Frames over 50 ms | Game speed |
 |---|---|---|---|---|---|---|---|
