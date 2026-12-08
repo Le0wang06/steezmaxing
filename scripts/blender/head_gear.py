@@ -156,10 +156,10 @@ def build_helmet():
     g.recalc_normals(visor)
     g.set_slots(visor, ['helmet_shell'])
     parts.append(visor)
-    # Ear pads: soft covers over the ears, showing below the rim.
+    # Ear pads: soft covers over the ears, tucked inside the shell, a sliver showing below the rim.
     for s in (1, -1):
         eb = g.Builder()
-        g.ellipsoid(eb, (s * 0.093, 1.640, -0.012), (0.042, 0.017, 0.040), (Vector((0, 1, 0)), Vector((s, 0, 0)), Vector((0, 0, 1))), 20, 10)
+        g.ellipsoid(eb, (s * 0.088, 1.664, -0.012), (0.031, 0.012, 0.032), (Vector((0, 1, 0)), Vector((s, 0, 0)), Vector((0, 0, 1))), 20, 10)
         ear = eb.object('helmet-ear')
         g.set_slots(ear, ['helmet_pad'])
         parts.append(ear)

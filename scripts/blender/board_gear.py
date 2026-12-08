@@ -51,7 +51,7 @@ def build_board(ref):
     shape = BoardShape(k)
     L = k['length'] / 2
     segs = 140
-    across = 14
+    across = 4
     xs = [L * 0.9995 * math.sin((i / segs - 0.5) * math.pi) for i in range(segs + 1)]
     waist2 = 2 * shape.half_width(0.0)
     b = g.Builder()
@@ -190,7 +190,7 @@ def build_ski(ref, side, boot_shape):
         return centre + Vector((-across, y, u))
 
     us = [-half + k['length'] * (0.5 - 0.5 * math.cos(math.pi * i / n)) for i in range(n + 1)]
-    across_n = 6
+    across_n = 4
     top_rows = []
     base_rows = []
     side_rows = {1: [], -1: []}

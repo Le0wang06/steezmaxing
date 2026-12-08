@@ -19,6 +19,8 @@
 
 import os
 import sys
+
+sys.dont_write_bytecode = True  # keep scripts/blender free of __pycache__
 import time
 
 import bpy
