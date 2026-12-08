@@ -8,7 +8,7 @@
 // RiderModel only merges and binds them.
 
 import { BufferAttribute, BufferGeometry, Uint16BufferAttribute, type Mesh, type Object3D } from 'three';
-import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
 /** Draw groups in the file: each piece's primitives are named by the material that draws them. */
 export type GearGroup = 'gear' | 'lens' | 'boardTop' | 'boardBase';
@@ -97,11 +97,14 @@ export function gearFromGltf(gltf: Pick<GLTF, 'scene' | 'parser'>, boneNames: re
   };
 }
 
-/** Loads gear.glb, with the meshopt decoder fetched alongside it (a separate chunk). */
+/** Loads gear.glb, fetching the file and the meshopt decoder (a separate chunk) at the same time. */
 export async function loadGearGltf(url: string = GEAR_MODEL_URL): Promise<GLTF> {
-  const [{ GLTFLoader }, { MeshoptDecoder }] = await Promise.all([
-    import('three/examples/jsm/loaders/GLTFLoader.js'),
+  const [data, { MeshoptDecoder }] = await Promise.all([
+    fetch(url).then((res) => {
+      if (!res.ok) throw new Error(`Gear model ${url}: HTTP ${res.status}`);
+      return res.arrayBuffer();
+    }),
     import('three/examples/jsm/libs/meshopt_decoder.module.js'),
   ]);
-  return new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(url);
+  return new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(data, '');
 }
