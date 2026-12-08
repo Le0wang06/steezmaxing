@@ -1,24 +1,108 @@
 // Post-processing by quality level:
 //   full: scene into a half-float target with 4x MSAA, subtle bloom on the
-//         brightest snow and the sun, then one grade pass (AgX tone mapping,
-//         a light "punchy" look, cool shade / warm light, dither) to the screen.
+//         brightest snow and the sun, then one grade pass (adds the bloom, AgX
+//         tone mapping, a light "punchy" look, cool shade / warm light, dither)
+//         to the screen.
 //   fxaa: scene into a half-float target, grade, FXAA to the screen.
 //   none: the scene straight to the screen with the renderer's AgX tone mapping.
 
-import { HalfFloatType, RawShaderMaterial, Vector2, WebGLRenderTarget, type Camera, type Scene, type WebGLRenderer } from 'three';
+import { HalfFloatType, RawShaderMaterial, Vector2, WebGLRenderTarget, type Camera, type Scene, type Texture, type WebGLRenderer } from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { FXAAPass } from 'three/addons/postprocessing/FXAAPass.js';
+import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { HIGHLIGHT_SHAPE_GLSL } from './grade.ts';
 import type { QualitySettings } from './quality.ts';
 
-function gradeMaterial(): RawShaderMaterial {
+/**
+ * UnrealBloomPass that leaves its glow in a texture (`glow`) for the grade pass to add, instead of
+ * blending it back into the scene target. On high the scene target has 4x MSAA, and that blend reopened
+ * the multisampled target and resolved it a second time: 1.9 ms of a 6.7 ms frame at device pixel
+ * ratio 2 on the studio machine, for the same sum (scene + glow, before tone mapping). Steps 1-3 are
+ * three's UnrealBloomPass.render (0.187) unchanged; only its final blend is left out.
+ */
+export class GlowPass extends UnrealBloomPass {
+  private readonly quad = new FullScreenQuad();
+  private readonly oldClear = { colour: this.clearColor.clone(), alpha: 1 };
+  private static readonly ACROSS = new Vector2(1, 0);
+  private static readonly DOWN = new Vector2(0, 1);
+
+  constructor(resolution: Vector2, strength: number, radius: number, threshold: number) {
+    super(resolution, strength, radius, threshold);
+    this.needsSwap = false;
+  }
+
+  /** The composited glow, valid after render(); the grade pass samples it. */
+  get glow(): Texture {
+    const t = this.renderTargetsHorizontal[0];
+    if (!t) throw new Error('GlowPass has no mip targets');
+    return t.texture;
+  }
+
+  override render(renderer: WebGLRenderer, _writeBuffer: WebGLRenderTarget, readBuffer: WebGLRenderTarget): void {
+    renderer.getClearColor(this.oldClear.colour);
+    this.oldClear.alpha = renderer.getClearAlpha();
+    const oldAutoClear = renderer.autoClear;
+    renderer.autoClear = false;
+    renderer.setClearColor(this.clearColor, 0);
+    // 1. The bright areas.
+    const high = this.highPassUniforms as Record<string, { value: unknown }>;
+    if (high['tDiffuse']) high['tDiffuse'].value = readBuffer.texture;
+    if (high['luminosityThreshold']) high['luminosityThreshold'].value = this.threshold;
+    this.quad.material = this.materialHighPassFilter;
+    renderer.setRenderTarget(this.renderTargetBright);
+    renderer.clear();
+    this.quad.render(renderer);
+    // 2. Blur each mip, across then down.
+    let input = this.renderTargetBright;
+    for (let i = 0; i < this.nMips; i++) {
+      const blur = this.separableBlurMaterials[i];
+      const across = this.renderTargetsHorizontal[i];
+      const down = this.renderTargetsVertical[i];
+      if (!blur || !across || !down) break;
+      const u = blur.uniforms as Record<string, { value: unknown }>;
+      this.quad.material = blur;
+      if (u['colorTexture']) u['colorTexture'].value = input.texture;
+      if (u['direction']) u['direction'].value = GlowPass.ACROSS;
+      renderer.setRenderTarget(across);
+      renderer.clear();
+      this.quad.render(renderer);
+      if (u['colorTexture']) u['colorTexture'].value = across.texture;
+      if (u['direction']) u['direction'].value = GlowPass.DOWN;
+      renderer.setRenderTarget(down);
+      renderer.clear();
+      this.quad.render(renderer);
+      input = down;
+    }
+    // 3. Composite the mips into the first horizontal target (the glow texture).
+    const c = this.compositeMaterial.uniforms as Record<string, { value: unknown }>;
+    if (c['bloomStrength']) c['bloomStrength'].value = this.strength;
+    if (c['bloomRadius']) c['bloomRadius'].value = this.radius;
+    if (c['bloomTintColors']) c['bloomTintColors'].value = this.bloomTintColors;
+    this.quad.material = this.compositeMaterial;
+    renderer.setRenderTarget(this.renderTargetsHorizontal[0] ?? null);
+    renderer.clear();
+    this.quad.render(renderer);
+    renderer.setClearColor(this.oldClear.colour, this.oldClear.alpha);
+    renderer.autoClear = oldAutoClear;
+  }
+
+  override dispose(): void {
+    this.quad.dispose();
+    super.dispose();
+  }
+}
+
+/** The grade pass; with `bloom` it adds the glow texture (`tBloom`) to the scene before tone mapping. */
+function gradeMaterial(bloom: boolean): RawShaderMaterial {
+  const defines: Record<string, string> = { AGX_TONE_MAPPING: '', SRGB_TRANSFER: '' };
+  if (bloom) defines['BLOOM'] = '';
   return new RawShaderMaterial({
     name: 'SteezGrade',
-    uniforms: { tDiffuse: { value: null }, toneMappingExposure: { value: 1 } },
-    defines: { AGX_TONE_MAPPING: '', SRGB_TRANSFER: '' },
+    uniforms: { tDiffuse: { value: null }, tBloom: { value: null }, toneMappingExposure: { value: 1 } },
+    defines,
     vertexShader: /* glsl */ `
       precision highp float;
       uniform mat4 modelViewMatrix;
@@ -33,12 +117,18 @@ function gradeMaterial(): RawShaderMaterial {
     fragmentShader: /* glsl */ `
       precision highp float;
       uniform sampler2D tDiffuse;
+      #ifdef BLOOM
+      uniform sampler2D tBloom;
+      #endif
       #include <tonemapping_pars_fragment>
       #include <colorspace_pars_fragment>
       ${HIGHLIGHT_SHAPE_GLSL}
       varying vec2 vUv;
       void main() {
         vec3 c = texture2D(tDiffuse, vUv).rgb;
+        #ifdef BLOOM
+        c += texture2D(tBloom, vUv).rgb;
+        #endif
         c = AgXToneMapping(c);
         // A light "punchy" look on top of AgX's neutral base.
         c = pow(max(c, 0.0), vec3(1.08));
@@ -106,8 +196,11 @@ export class PostPipeline {
     const p = this.pending;
     if (!composer || !p) return;
     composer.addPass(new RenderPass(scene, camera));
-    if (p.bloom) composer.addPass(new UnrealBloomPass(this.size.clone(), 0.16, 0.45, 1.25));
-    const grade = new ShaderPass(gradeMaterial());
+    const glow = p.bloom ? new GlowPass(this.size.clone(), 0.16, 0.45, 1.25) : null;
+    if (glow) composer.addPass(glow);
+    const grade = new ShaderPass(gradeMaterial(glow !== null));
+    const bloomUniform = grade.uniforms['tBloom'];
+    if (glow && bloomUniform) bloomUniform.value = glow.glow;
     this.grade = grade;
     composer.addPass(grade);
     if (p.fxaa) {
@@ -116,6 +209,14 @@ export class PostPipeline {
     }
     composer.setSize(this.size.x, this.size.y);
     this.pending = null;
+  }
+
+  /**
+   * Where the scene pass draws: the chain's half-float target, or null when the scene goes straight
+   * to the screen. Programs depend on it (colour space, tone mapping), so precompiling must use it.
+   */
+  sceneTarget(): WebGLRenderTarget | null {
+    return this.mode === 'none' || !this.composer ? null : this.composer.renderTarget1;
   }
 
   setSize(width: number, height: number): void {

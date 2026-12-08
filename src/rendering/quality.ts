@@ -4,10 +4,13 @@
 //   window.dispatchEvent(new CustomEvent('steez:quality', { detail: 'medium' }))
 //
 // 'auto' starts at 'high' (or 'low' on a software renderer), watches frame
-// times while riding and steps down one level whenever the median frame runs
-// long, then stops judging. The only thing stored is auto's own verdict, under
-// its own localStorage key, so the next visit starts where this one settled.
+// times while riding and steps down one level whenever a quarter of the frames
+// run long, then stops judging. It only ever steps down, so it cannot
+// oscillate. The only thing stored is auto's own verdict, under its own
+// localStorage key, so the next visit starts where this one settled.
 // The player's explicit choice is the settings panel's to persist, not ours.
+
+import { percentile } from '../performance/stats.ts';
 
 export type QualityLevel = 'auto' | 'low' | 'medium' | 'high';
 export type FixedLevel = Exclude<QualityLevel, 'auto'>;
@@ -95,7 +98,14 @@ export const QUALITY_PRESETS: Readonly<Record<FixedLevel, QualitySettings>> = {
 };
 
 const ORDER: readonly FixedLevel[] = ['low', 'medium', 'high'];
-/** Frames slower than this median (ms) step 'auto' down a level: under ~45 fps. */
+/** When this percentile of a window's frames is slower than AUTO_SLOW_MS, 'auto' steps down a level. */
+export const AUTO_PERCENTILE = 75;
+/**
+ * Under ~45 fps. Judged at the 75th percentile, not the median: on a 60 Hz screen a GPU a little over
+ * budget shows as frames of 16.7 and 33.3 ms, and with up to half of them at 33.3 ms the median stays
+ * 16.7 while p95 is double the 60 FPS budget. A quarter of the window still has to be slow, so a burst
+ * of loading hitches (a fifth of a window) does not cost a level.
+ */
 export const AUTO_SLOW_MS = 22;
 /** Frames gathered per judgement. */
 export const AUTO_WINDOW = 90;
@@ -122,7 +132,12 @@ export function median(values: readonly number[]): number {
 /** The level 'auto' should move to after a window of frame times, or null to stay. */
 export function autoStep(level: FixedLevel, frameMs: readonly number[]): FixedLevel | null {
   if (frameMs.length < AUTO_WINDOW) return null;
-  return median(frameMs) > AUTO_SLOW_MS ? lowerLevel(level) : null;
+  return slowShare(frameMs) > AUTO_SLOW_MS ? lowerLevel(level) : null;
+}
+
+/** The window's AUTO_PERCENTILE frame time, ms. */
+export function slowShare(frameMs: readonly number[]): number {
+  return percentile([...frameMs].sort((a, b) => a - b), AUTO_PERCENTILE);
 }
 
 /** Where 'auto' starts: a remembered verdict, else low on a software renderer, else high. */
@@ -163,7 +178,7 @@ class QualityController {
   private warmupUntil = 0;
   private ridingSince = -1;
   private lastFrame = -1;
-  readonly history: Array<{ level: FixedLevel; medianMs: number }> = [];
+  readonly history: Array<{ level: FixedLevel; medianMs: number; p75Ms: number }> = [];
 
   bind(target: QualityTarget, initial: QualityLevel): void {
     this.target = target;
@@ -204,7 +219,7 @@ class QualityController {
     this.samples.push(dt);
     if (this.samples.length < AUTO_WINDOW) return;
     const next = autoStep(this.current, this.samples);
-    this.history.push({ level: this.current, medianMs: median(this.samples) });
+    this.history.push({ level: this.current, medianMs: median(this.samples), p75Ms: slowShare(this.samples) });
     if (next) {
       this.apply(next);
     } else {
@@ -216,7 +231,7 @@ class QualityController {
     }
   }
 
-  describe(): { requested: QualityLevel; level: FixedLevel; judging: boolean; history: Array<{ level: FixedLevel; medianMs: number }> } {
+  describe(): { requested: QualityLevel; level: FixedLevel; judging: boolean; history: Array<{ level: FixedLevel; medianMs: number; p75Ms: number }> } {
     return { requested: this.requested, level: this.current, judging: this.judging, history: [...this.history] };
   }
 }

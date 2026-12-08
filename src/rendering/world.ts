@@ -13,6 +13,7 @@ import {
   HemisphereLight,
   LinearFilter,
   Mesh,
+  type Object3D,
   PCFShadowMap,
   PerspectiveCamera,
   RepeatWrapping,
@@ -42,6 +43,7 @@ import { createSnowTrails, type SnowTrailsRenderer } from '../effects/snowTrails
 import type { SnowTrails } from '../effects/snowTrailsApi.ts';
 import { TerrainStreamer, type StreamSettings } from '../terrain/terrainStreamer.ts';
 import { resetTreeCorridors, setTreeDetail, setTreeRanges } from '../environment/trees.ts';
+import { attachPerfProbe, perfRequested } from '../performance/probe.ts';
 
 export { SUN_ELEVATION_DEG };
 /** The default sun before a spot is loaded (the studio, the menu): low in the south-west sky, 15 degrees up (z is south). */
@@ -117,6 +119,8 @@ export class World {
     this.trails = createSnowTrails(this.renderer);
     this.post = new PostPipeline(this.renderer);
     this.applyQuality(this.quality);
+    // ?perf=1: the frame-time probe (src/performance/) wraps render() and registers as window.__steez.perf.
+    if (typeof window !== 'undefined' && perfRequested(window.location.search)) attachPerfProbe(this);
   }
 
   get loaded(): LoadedSpot | null {
@@ -244,6 +248,47 @@ export class World {
   settleStreaming(): void {
     const cam = this.camera.position;
     this.streamer?.update(cam.x, cam.z, true);
+    // The last load step before the ride (main.ts calls this once the rider and course are in the scene).
+    this.warmUp();
+  }
+
+  /**
+   * Pays the first-time costs of the next frame now, at load, instead of in the first ridden frame:
+   * compiles every material for the target the scene really draws into (the post chain's half-float
+   * target on medium and high, whose programs differ from the screen's; the screen on low), objects
+   * hidden by distance included, then draws one frame, which links the post programs and uploads every
+   * buffer and texture. compile() skips shadow programs and the shadow pass culls to the sun's frustum,
+   * so with shadows on it also draws the whole scene once, unculled and hidden objects included, into
+   * the off-screen post target: every caster's shadow program is linked now, not when it first comes
+   * near the rider (a 50 ms stall 100 s into a Matterhorn race on high). With parallel shader
+   * compilation the compiles overlap, so this costs about what the first frame used to.
+   */
+  warmUp(): void {
+    const hidden: Object3D[] = [];
+    const culled: Object3D[] = [];
+    this.scene.traverse((o) => {
+      if (!o.visible) {
+        hidden.push(o);
+        o.visible = true;
+      }
+      if (o.frustumCulled) {
+        culled.push(o);
+        o.frustumCulled = false;
+      }
+    });
+    const previous = this.renderer.getRenderTarget();
+    const target = this.post.sceneTarget();
+    try {
+      this.renderer.setRenderTarget(target);
+      this.renderer.compile(this.scene, this.camera);
+      // Off screen only: with no post target (low) the draw would reach the canvas, and low has no shadows.
+      if (target && this.renderer.shadowMap.enabled) this.renderer.render(this.scene, this.camera);
+    } finally {
+      for (const o of hidden) o.visible = false;
+      for (const o of culled) o.frustumCulled = true;
+      this.renderer.setRenderTarget(previous);
+    }
+    this.render();
   }
 
   /** Debug/stills: the tree nearest (x, z) as [x, groundY, z, height], or null. */

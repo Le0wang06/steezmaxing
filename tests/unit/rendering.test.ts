@@ -53,7 +53,7 @@ describe('sky model', () => {
 describe('graphics quality', () => {
   const frames = (ms: number): number[] => Array.from({ length: AUTO_WINDOW }, (_, k) => ms + (k % 3) - 1);
 
-  it('steps auto down a level when the median frame runs long, never below low', () => {
+  it('steps auto down a level when frames run long, never below low', () => {
     expect(autoStep('high', frames(AUTO_SLOW_MS + 8))).toBe('medium');
     expect(autoStep('medium', frames(AUTO_SLOW_MS + 8))).toBe('low');
     expect(autoStep('low', frames(60))).toBeNull();
@@ -65,6 +65,16 @@ describe('graphics quality', () => {
     for (let k = 0; k < 20; k++) f[k * 4] = 120;
     expect(autoStep('high', f)).toBeNull();
     expect(autoStep('high', frames(40).slice(0, 10))).toBeNull();
+  });
+
+  it('steps down when a quarter of the frames are slow even if the median is not (vsync split at 60 Hz)', () => {
+    // 35% of frames at 33.3 ms, the rest at 16.7: median 16.7, p95 33.3 (double the 60 FPS budget).
+    const split = Array.from({ length: AUTO_WINDOW }, (_, k) => (k % 20 < 7 ? 33.3 : 16.7));
+    expect(median(split)).toBeLessThan(AUTO_SLOW_MS);
+    expect(autoStep('high', split)).toBe('medium');
+    // 15% at 33.3 ms is still within what a busy moment costs: stay.
+    const few = Array.from({ length: AUTO_WINDOW }, (_, k) => (k % 20 < 3 ? 33.3 : 16.7));
+    expect(autoStep('high', few)).toBeNull();
   });
 
   it('starts software renderers on low and honours a remembered verdict', () => {
