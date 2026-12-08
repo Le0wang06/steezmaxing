@@ -1,88 +1,50 @@
-// Loads the base body (public/models/rider.glb, CC0, Quaternius Universal Base
-// Characters) and the modelled gear (public/models/gear.glb) once, in
-// parallel, and builds the outfit from them once. Each RiderModel clones the
-// skeleton and makes its own meshes from this shared data.
+// Loads the rider once: the modelled outfit, gear and skeleton
+// (public/models/gear.glb), the face texture (face.webp, cropped from the CC0
+// Quaternius base body's skin) and the clothes' fold height map
+// (fabric-height.webp), all in parallel. Each RiderModel builds its own
+// skeleton and meshes from this shared data.
+//
+// public/models/rider.glb, the base body everything is fitted to, is a build
+// input only (tools/character/); the game never downloads it.
 
-import { SRGBColorSpace, type Bone, type Group, type SkinnedMesh, type Texture } from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import type { BodyData } from './bodyData.ts';
-import { jointPositions, slimBody } from './physique.ts';
-import { Rig } from './rig.ts';
-import { buildRider, type RiderBuild } from './riderBuild.ts';
-import type { Discipline } from '../core/discipline.ts';
+import { NoColorSpace, SRGBColorSpace, TextureLoader, type Texture } from 'three';
 import { gearFromGltf, loadGearGltf, type GearAsset } from './gearAsset.ts';
 
 export interface RiderAsset {
-  /** The glTF scene (the armature with the body mesh); clone it per model. */
-  readonly scene: Group;
-  /** The body slimmed to an athletic build (physique.ts); the outfit grows from it. */
-  readonly body: BodyData;
-  readonly skinMap: Texture | null;
-  /** Helmet, goggles, gloves, boots, board, skis and poles, skinned to this skeleton's bones. */
+  /** Clothes, face, helmet, goggles, gloves, boots, board, skis and poles, and the skeleton they are skinned to. */
   readonly gear: GearAsset;
-  /** The outfit for a discipline, built on first use and kept. */
-  build(discipline: Discipline): RiderBuild;
+  /** The face's skin colour (sRGB). */
+  readonly skinMap: Texture;
+  /** The clothes' fine folds, pockets and seams as a height map on their shared atlas (linear, 0.5 = flat). */
+  readonly fabricHeight: Texture;
 }
 
-export const RIDER_MODEL_URL = `${import.meta.env.BASE_URL}models/rider.glb`;
+export const FACE_TEXTURE_URL = `${import.meta.env.BASE_URL}models/face.webp`;
+export const FABRIC_HEIGHT_URL = `${import.meta.env.BASE_URL}models/fabric-height.webp`;
 
 let pending: Promise<RiderAsset> | null = null;
 
 /** Starts loading the rider (once) and returns the shared promise. */
-export function loadRiderAsset(url: string = RIDER_MODEL_URL): Promise<RiderAsset> {
-  pending ??= load(url).catch((err: unknown) => {
+export function loadRiderAsset(): Promise<RiderAsset> {
+  pending ??= load().catch((err: unknown) => {
     pending = null;
     throw err;
   });
   return pending;
 }
 
-function findBody(scene: Group): SkinnedMesh {
-  let found: SkinnedMesh | null = null;
-  scene.traverse((o) => {
-    if (!found && (o as SkinnedMesh).isSkinnedMesh) found = o as SkinnedMesh;
-  });
-  if (!found) throw new Error('rider.glb has no skinned mesh');
-  return found;
+async function texture(url: string): Promise<Texture> {
+  try {
+    return await new TextureLoader().loadAsync(url);
+  } catch (err: unknown) {
+    throw new Error(`Rider texture ${url} failed to load`, { cause: err });
+  }
 }
 
-async function load(url: string): Promise<RiderAsset> {
-  const [gltf, gearGltf] = await Promise.all([new GLTFLoader().loadAsync(url), loadGearGltf()]);
-  const scene = gltf.scene;
-  const mesh = findBody(scene);
-  const g = mesh.geometry;
-  // GLTFLoader may hand back interleaved attributes: read element by element.
-  const attr = (name: string): number[] => {
-    const a = g.getAttribute(name);
-    if (!a) throw new Error(`rider.glb is missing ${name}`);
-    const out = new Array<number>(a.count * a.itemSize);
-    for (let i = 0; i < a.count; i++) for (let k = 0; k < a.itemSize; k++) out[i * a.itemSize + k] = a.getComponent(i, k);
-    return out;
-  };
-  const index = g.getIndex();
-  if (!index) throw new Error('rider.glb has no index');
-  const bones: Bone[] = mesh.skeleton.bones;
-  const raw: BodyData = {
-    positions: Float32Array.from(attr('position')),
-    normals: Float32Array.from(attr('normal')),
-    skinIndex: Uint16Array.from(attr('skinIndex')),
-    skinWeight: Float32Array.from(attr('skinWeight')),
-    index: Uint32Array.from(index.array as ArrayLike<number>),
-    boneNames: bones.map((b) => b.name),
-  };
-  const material = mesh.material as { map?: Texture | null };
-  const skinMap = material.map ?? null;
-  if (skinMap) skinMap.colorSpace = SRGBColorSpace;
-  const body = slimBody(raw, jointPositions(new Rig(bones).bindP));
-  const builds = new Map<Discipline, RiderBuild>();
-  const build = (d: Discipline): RiderBuild => {
-    let b = builds.get(d);
-    if (!b) {
-      b = buildRider(body, d);
-      builds.set(d, b);
-    }
-    return b;
-  };
-  const gear = gearFromGltf(gearGltf, raw.boneNames);
-  return { scene, body, skinMap, gear, build };
+async function load(): Promise<RiderAsset> {
+  const [gltf, skinMap, fabricHeight] = await Promise.all([loadGearGltf(), texture(FACE_TEXTURE_URL), texture(FABRIC_HEIGHT_URL)]);
+  skinMap.colorSpace = SRGBColorSpace;
+  fabricHeight.colorSpace = NoColorSpace;
+  fabricHeight.anisotropy = 8;
+  return { gear: gearFromGltf(gltf), skinMap, fabricHeight };
 }

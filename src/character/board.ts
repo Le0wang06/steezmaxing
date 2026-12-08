@@ -9,6 +9,7 @@
 // baseplate, heel hoop, highback and two straps with ratchets.
 
 import { CanvasTexture, LinearMipmapLinearFilter, MeshPhysicalMaterial, SRGBColorSpace, type Texture } from 'three';
+import { PHYS } from '../physics/physics.ts';
 import { PALETTE } from './riderLook.ts';
 
 export const BOARD = {
@@ -20,6 +21,13 @@ export const BOARD = {
   thickTip: 0.006,
   bevel: 0.002,
 } as const;
+
+/** Half the board's width at `x` along it (m): the sidecut's arc, held at its end value past the effective edge. */
+export function edgeHalfWidth(x: number): number {
+  const r = PHYS.sidecutRadius;
+  const ax = Math.min(Math.abs(x), BOARD.effectiveEdgeHalf);
+  return BOARD.waistHalf + r - Math.sqrt(r * r - ax * ax);
+}
 
 /** Topsheet: contour lines of a mountain over deep navy, a nod to riding real terrain. */
 function topsheetTexture(): CanvasTexture {

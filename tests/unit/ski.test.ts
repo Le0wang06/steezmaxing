@@ -274,10 +274,7 @@ describe('discipline switch', () => {
 
     const { body, bones } = await loadRiderFixture();
     const slim = slimBody(body, jointPositions(new Rig(bones).bindP));
-    const boots = (d: 'ski' | 'snowboard') => buildRider(slim, d).garments.map((g) => g.name);
-    expect(boots('ski')).toContain('skiBoots');
-    expect(boots('ski')).not.toContain('boots');
-    expect(boots('snowboard')).toContain('boots');
-    expect(boots('snowboard')).not.toContain('skiBoots');
+    expect(buildRider(slim, 'ski').boots.name).toBe('skiBoots');
+    expect(buildRider(slim, 'snowboard').boots.name).toBe('boots');
   });
 });

@@ -374,7 +374,10 @@ def band_on(obj, co, no, keep, width, thick, lift, name, mat, n=40):
 
 
 def build_binding(ref, side, boot, shape, pants):
-    """One binding round its boot, in bind space (boards.py moves it onto the board)."""
+    """One binding round its boot, in bind space (board_gear.place_binding moves it onto the
+    board), and its highback, which stays in bind space: the game skins it to the leg like the
+    boot, so it leans forward with the shin instead of standing up off the calf. `pants` are the
+    pants' vertex positions, checked to cover the highback."""
     S = shape.S
     sx = shape.sx
     parts = []
@@ -438,39 +441,32 @@ def build_binding(ref, side, boot, shape, pants):
     g.set_slots(hoop, ['binding_frame'])
     parts.append(hoop)
 
-    # Highback: a curved plate behind the calf, clear of the pants, leaning forward a little.
-    pants_pts = pants
-
-    def back_of(y):
-        band = [p for p in pants_pts if abs(p.y - y) < 0.012 and (p.x - S.x) * sx > -0.09 and (p.x - S.x) * sx < 0.06]
-        return min((p.z for p in band), default=None)
-
+    # Highback: a curved plate hugging the back of the boot, inside the pants, which drape
+    # over it as they do on the hill (only its foot shows under the hem). Skinned like the
+    # boot, it leans with the shin, so no gap opens behind the calf in a deep crouch.
     hrows = []
-    shifts = []
     for k in range(9):
         yr = g.lerp(0.06, 0.29, k / 8)
         yc = min(yr, BOARD_BOOT['top'])
-        ring = shape.slice(yc, 120, 0.008)
+        ring = shape.slice(yc, 120, 0.004)
         zmid = (shape.front(yc) + shape.back(yc)) / 2
         xm2 = shape.xmid(yc)
         ang = lambda p: math.atan2((p.x - xm2) * sx, -(p.z - zmid))
         # The back of the leg only: +-62 degrees either side of straight back.
         back_half = [p.copy() for p in ring if abs(ang(p)) < math.radians(62)]
         back_half.sort(key=ang)
-        pz = back_of(S.y + yr)
-        shift = 0.0
-        if pz is not None:
-            shift = max(-0.03, min(0.0, (pz - 0.006) - min(p.z for p in back_half)))
-        shifts.append(shift)
         for p in back_half:
             p.y = S.y + yr
         hrows.append(g.resample(back_half, 22))
-    # Shifts only grow upwards (the pants flare out behind the calf), smoothly.
-    for k in range(1, len(shifts)):
-        shifts[k] = min(shifts[k], shifts[k - 1])
-    for row, sh in zip(hrows, shifts):
-        for p in row:
-            p.z += sh
+    # The pants must cover it: their back stays behind the highback's outer face at every row.
+    clearances = []
+    for row in hrows:
+        y = row[0].y
+        band = [p for p in pants if abs(p.y - y) < 0.012 and -0.09 < (p.x - S.x) * sx < 0.06]
+        if band:
+            clearances.append(min(p.z for p in row) - 0.006 - min(p.z for p in band))
+    if clearances and min(clearances) < 0.004:
+        raise RuntimeError('highback %s pokes through the pants: clearances %s' % (side, clearances))
     hb2 = g.Builder()
     o_ids = [hb2.ring([p + Vector((0, 0, -0.006)) for p in r]) for r in hrows]
     i_ids = [hb2.ring(r) for r in hrows]
@@ -488,10 +484,11 @@ def build_binding(ref, side, boot, shape, pants):
         side_i = [r[col] for r in i_ids]
         for i in range(len(side_o) - 1):
             hb2.f.append((side_o[i], side_o[i + 1], side_i[i + 1], side_i[i]))
-    highback = hb2.object('binding-highback')
+    highback = hb2.object('highback')
     g.recalc_normals(highback)
     g.assign_by_region(highback, lambda c, n: 'binding_highback_pad' if n.z > 0.5 else 'binding_highback')
-    parts.append(highback)
+    g.shade(highback, 45)
+    print('GEAR highback %s under the pants, clearance %s' % (side, ' '.join('%.3f' % v for v in clearances)))
 
     # Ankle strap over the instep, toe strap over the toe box.
     for co, no, keep, width, thick, lift, mat, ratchet_at in (
@@ -514,4 +511,4 @@ def build_binding(ref, side, boot, shape, pants):
         parts.append(ratchet)
     binding = g.join(parts, 'binding')
     g.shade(binding, 45)
-    return binding
+    return binding, highback

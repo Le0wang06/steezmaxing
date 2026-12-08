@@ -1,23 +1,28 @@
-// Turns the raw gear Blender exports (tools/character/blender/build_gear.py) into the
-// game's public/models/gear.glb: colours and surface finish per vertex from
-// each part's material name, skin weights on the rider's own bones, then
-// quantized and meshopt-compressed.
+// Turns the raw outfit and gear Blender exports (tools/character/blender/build_gear.py)
+// into the game's public/models/gear.glb: colours and surface finish per vertex
+// from each part's material name, skin weights on the rider's own bones, the
+// skeleton and the boot soles, then quantized and meshopt-compressed.
 //
 //   node tools/character/export-gear-reference.ts /tmp/gear/reference.json
 //   Blender -b --factory-startup --python tools/character/blender/build_gear.py -- /tmp/gear/reference.json /tmp/gear/raw.glb
 //   node tools/character/build-gear-model.ts /tmp/gear/raw.glb /tmp/gear/reference.json public/models/gear.glb
 //
-// Output: one node per piece (helmet, goggles, glove_l, boot_l, skiboot_l,
-// ski_l, pole_l, board, binding_lead, ...). Each piece's mesh has a primitive
-// per draw group, named by its material: 'gear' (vertex colour, finish, AO),
-// 'lens', 'boardTop', 'boardBase' (the board's own textured materials). The
-// skinned pieces carry _JOINTS (indices into the root extras' `joints` names)
-// and _WEIGHTS; board-frame pieces (board, bindings) carry neither. Vertex
-// attributes:
+// Output: one node per piece (jacket, pants, gaiter, face, helmet, goggles,
+// glove_l, boot_l, highback_lead, skiboot_l, ski_l, pole_l, board,
+// binding_lead, ...). Each piece's mesh has a primitive per draw group, named
+// by its material: 'gear' (vertex colour, finish, AO), 'fabric' (the clothes),
+// 'skin' (the face), 'lens', 'boardTop', 'boardBase' (the board's own textured
+// materials). The skinned pieces carry _JOINTS (indices into the root extras'
+// `joints` names) and _WEIGHTS; board-frame pieces (board, bindings) carry
+// neither. Vertex attributes:
 //   COLOR_0   linear rgb (gear)
 //   _PBR      roughness, metalness, clearcoat, baked ambient occlusion (gear)
-//   TEXCOORD_0  board textures and the ski topsheet atlas (src/character/gearLook.ts),
-//               v up as three.js canvas textures expect
+//   _CLOTH    baked ambient occlusion, hem swing, hood swing, garment kind / 4 (fabric)
+//   TEXCOORD_0  board textures, the ski topsheet atlas (src/character/gearLook.ts), the
+//               clothes' height-map atlas and the face texture; v up as three.js expects
+// Root extras: `joints`, `skeleton` (every bone's name, parent index and local
+// translation and rotation, parents first) and `soles` (each discipline's boot
+// sole points, which the animators hold on the bindings).
 
 import { readFileSync, statSync } from 'node:fs';
 import { Document, NodeIO, type Accessor, type Material, type Node, type TypedArray } from '@gltf-transform/core';
@@ -35,6 +40,10 @@ if (!rawPath || !refPath || !outPath) {
 
 interface Reference {
   readonly joints: Readonly<Record<string, V3>>;
+  readonly parents: Readonly<Record<string, string | null>>;
+  readonly skeleton: ReadonlyArray<{ readonly name: string; readonly parent: number; readonly t: readonly number[]; readonly q: readonly number[] }>;
+  readonly body: { readonly positions: readonly number[]; readonly joints: readonly number[]; readonly weights: readonly number[]; readonly boneNames: readonly string[] };
+  readonly soles: Readonly<Record<string, { readonly lead: V3; readonly rear: V3 }>>;
 }
 const ref = JSON.parse(readFileSync(refPath, 'utf8')) as Reference;
 function joint(name: string): V3 {
@@ -122,7 +131,17 @@ const FINISHES: Readonly<Record<string, Finish>> = {
 };
 
 /** Material names drawn by other materials than the gear one. */
-const GROUP_OF: Readonly<Record<string, string>> = { goggle_lens: 'lens', board_top: 'boardTop', board_base: 'boardBase' };
+const GROUP_OF: Readonly<Record<string, string>> = {
+  goggle_lens: 'lens',
+  board_top: 'boardTop',
+  board_base: 'boardBase',
+  fabric_jacket: 'fabric',
+  fabric_pants: 'fabric',
+  fabric_gaiter: 'fabric',
+  skin: 'skin',
+};
+/** Garment kind per Blender part id (garments.py PART), as src/character/riderLook.ts KIND numbers them. */
+const KIND_OF_PART: Readonly<Record<number, number>> = { 1: 2, 2: 1, 3: 4 };
 /** The plain white strip of the gear atlas, for parts with no texture of their own. */
 const PLAIN_UV = [0.5, 0.06] as const;
 
@@ -211,7 +230,181 @@ const rigid =
   (bone: string): Skinner =>
   () => [[bone, 1]];
 
-/** Skinning per piece; pieces not listed are in the board frame and not skinned. */
+// ---------------------------------------------------------------- weight transfer
+
+/**
+ * Clothes and the face take their weights from the base body. Each garment
+ * vertex blends the weights of the nearest body vertices on the limbs it can
+ * belong to (so a sleeve never takes the ribs' weights, nor a trouser leg the
+ * other leg's), each bone is then moved up the skeleton until it is one the
+ * garment may follow (the hood follows the neck, not the head), and the weights
+ * are diffused across the garment so cloth bends in wider creases than skin.
+ */
+interface TransferRule {
+  /** Which body vertices (by their heaviest bone) this garment vertex may copy from; none means any. */
+  readonly candidates: (p: V3) => readonly string[][];
+  /** Bones the garment follows; null for every bone. */
+  readonly allowed: ReadonlySet<string> | null;
+  /** Diffusion passes over the garment's own surface. */
+  readonly smooth: number;
+}
+
+const TORSO = ['root', 'pelvis', 'spine_01', 'spine_02', 'spine_03', 'clavicle_l', 'clavicle_r'];
+const HEAD = ['neck_01', 'Head'];
+const ARM = (s: 'l' | 'r'): string[] =>
+  [`clavicle_${s}`, `upperarm_${s}`, `lowerarm_${s}`, `hand_${s}`].concat(
+    ['index', 'middle', 'ring', 'pinky', 'thumb'].flatMap((f) => [1, 2, 3].map((k) => `${f}_0${k}_${s}`)),
+  );
+const LEG = (s: 'l' | 'r'): string[] => [`thigh_${s}`, `calf_${s}`, `foot_${s}`, `ball_${s}`];
+
+/** Hood outline and the jacket hem (tools/character/blender/folds.py HOOD_W and JACKET_HEM). */
+const HOOD_W: ReadonlyArray<readonly [number, number]> = [
+  [1.3, 0.015],
+  [1.33, 0.06],
+  [1.38, 0.105],
+  [1.44, 0.135],
+  [1.5, 0.148],
+  [1.545, 0.135],
+];
+function hoodWidth(y: number): number {
+  const first = HOOD_W[0] as readonly [number, number];
+  const last = HOOD_W[HOOD_W.length - 1] as readonly [number, number];
+  if (y < first[0] || y > last[0]) return 0;
+  for (let k = 1; k < HOOD_W.length; k++) {
+    const [y1, w1] = HOOD_W[k] as readonly [number, number];
+    const [y0, w0] = HOOD_W[k - 1] as readonly [number, number];
+    if (y <= y1) return w0 + ((w1 - w0) * (y - y0)) / (y1 - y0);
+  }
+  return last[1];
+}
+/** How much of the hood a jacket point is: 1 inside it, 0 on the collar, the back and the sleeves. */
+function hoodWeight(p: V3): number {
+  const [x, y, z] = p;
+  return (1 - smoothstep(-0.01, 0.012, Math.abs(x) - hoodWidth(y))) * smoothstep(-0.07, -0.11, z) * smoothstep(1.28, 1.3, y) * (1 - smoothstep(1.54, 1.56, y));
+}
+const JACKET_HEM = [0.795, 0.09] as const;
+
+const TRANSFER: Readonly<Record<string, TransferRule>> = {
+  jacket: {
+    candidates: ([x, y, z]) => {
+      const s = x >= 0 ? 'l' : 'r';
+      const ax = Math.abs(x);
+      if (y > 1.28 && z < -0.07 && ax < 0.16) return [TORSO, HEAD];
+      if (ax < 0.2) return y > 1.45 ? [TORSO, HEAD] : [TORSO];
+      if (ax > 0.3) return [ARM(s)];
+      return [TORSO, ARM(s)];
+    },
+    allowed: new Set(['pelvis', 'spine_01', 'spine_02', 'spine_03', 'neck_01', 'clavicle_l', 'clavicle_r', 'upperarm_l', 'upperarm_r', 'lowerarm_l', 'lowerarm_r', 'hand_l', 'hand_r']),
+    smooth: 6,
+  },
+  pants: {
+    candidates: ([x, y]) => {
+      const legs = Math.abs(x) < 0.02 ? [LEG('l'), LEG('r')] : [LEG(x > 0 ? 'l' : 'r')];
+      return y > 0.72 ? [...legs, TORSO] : legs;
+    },
+    allowed: new Set(['pelvis', 'thigh_l', 'thigh_r', 'calf_l', 'calf_r', 'foot_l', 'foot_r']),
+    smooth: 6,
+  },
+  gaiter: { candidates: () => [TORSO, HEAD], allowed: new Set(['spine_03', 'neck_01', 'Head']), smooth: 3 },
+  face: { candidates: () => [], allowed: null, smooth: 0 },
+};
+
+const NEAREST = 6;
+const body = ref.body;
+const bodyCount = body.positions.length / 3;
+/** Each body vertex's heaviest bone. */
+const bodyMain: string[] = [];
+for (let v = 0; v < bodyCount; v++) {
+  let best = 0;
+  for (let k = 1; k < 4; k++) if ((body.weights[v * 4 + k] ?? 0) > (body.weights[v * 4 + best] ?? 0)) best = k;
+  bodyMain.push(body.boneNames[body.joints[v * 4 + best] ?? 0] ?? '?');
+}
+
+/** A bone, or its nearest ancestor the garment may follow (null if none). */
+function allowedBone(name: string, allowed: ReadonlySet<string> | null): string | null {
+  let b: string | null = name;
+  while (b && allowed && !allowed.has(b)) b = ref.parents[b] ?? null;
+  return b;
+}
+
+const keyOf = (p: V3): string => `${Math.round(p[0] * 1e5)},${Math.round(p[1] * 1e5)},${Math.round(p[2] * 1e5)}`;
+
+/** Weights for every vertex position of a piece (all its primitives), by position key. */
+function transferWeights(rule: TransferRule, positions: readonly V3[], triangles: ReadonlyArray<readonly [number, number, number]>): Map<string, Weights> {
+  const ids = new Map<string, number>();
+  const unique: V3[] = [];
+  const welded = positions.map((p) => {
+    const k = keyOf(p);
+    let i = ids.get(k);
+    if (i === undefined) {
+      i = unique.push(p) - 1;
+      ids.set(k, i);
+    }
+    return i;
+  });
+  let w: Array<Map<string, number>> = unique.map((p) => {
+    const sets = rule.candidates(p);
+    const pool = sets.length ? new Set(sets.flat()) : null;
+    // The nearest candidate body vertices, inverse-distance weighted.
+    const near: Array<[number, number]> = [];
+    for (let v = 0; v < bodyCount; v++) {
+      if (pool && !pool.has(bodyMain[v] as string)) continue;
+      const dx = (body.positions[v * 3] ?? 0) - p[0];
+      const dy = (body.positions[v * 3 + 1] ?? 0) - p[1];
+      const dz = (body.positions[v * 3 + 2] ?? 0) - p[2];
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (near.length < NEAREST || d2 < (near[near.length - 1] as [number, number])[1]) {
+        near.push([v, d2]);
+        near.sort((a, b) => a[1] - b[1]);
+        if (near.length > NEAREST) near.pop();
+      }
+    }
+    if (!near.length) throw new Error(`no body vertex to skin ${p.join(', ')} from`);
+    const out = new Map<string, number>();
+    for (const [v, d2] of near) {
+      const f = 1 / (d2 + 1e-6);
+      for (let k = 0; k < 4; k++) {
+        const wt = body.weights[v * 4 + k] ?? 0;
+        if (wt <= 0) continue;
+        const bone = allowedBone(body.boneNames[body.joints[v * 4 + k] ?? 0] ?? '', rule.allowed);
+        if (bone) out.set(bone, (out.get(bone) ?? 0) + f * wt);
+      }
+    }
+    if (!out.size) throw new Error(`no allowed bone near ${p.join(', ')}`);
+    return out;
+  });
+  const nbrs: Array<Set<number>> = unique.map(() => new Set<number>());
+  for (const [a, b, c] of triangles) {
+    const A = welded[a] as number;
+    const B = welded[b] as number;
+    const C = welded[c] as number;
+    nbrs[A]?.add(B).add(C);
+    nbrs[B]?.add(A).add(C);
+    nbrs[C]?.add(A).add(B);
+  }
+  const normalised = (m: Map<string, number>): Map<string, number> => {
+    let sum = 0;
+    for (const v of m.values()) sum += v;
+    return new Map([...m].map(([k, v]) => [k, v / sum]));
+  };
+  w = w.map(normalised);
+  for (let pass = 0; pass < rule.smooth; pass++) {
+    const prev = w;
+    w = prev.map((m, i) => {
+      const n = nbrs[i] as Set<number>;
+      if (!n.size) return m;
+      const out = new Map<string, number>();
+      for (const [k, v] of m) out.set(k, 0.5 * v);
+      for (const j of n) for (const [k, v] of prev[j] as Map<string, number>) out.set(k, (out.get(k) ?? 0) + (0.5 * v) / n.size);
+      return out;
+    });
+  }
+  const byKey = new Map<string, Weights>();
+  unique.forEach((p, i) => byKey.set(keyOf(p), [...(w[i] as Map<string, number>)]));
+  return byKey;
+}
+
+/** Skinning per piece; pieces not listed here or in TRANSFER are in the board frame and not skinned. */
 const SKIN: Readonly<Record<string, Skinner>> = {
   helmet: rigid('Head'),
   goggles: rigid('Head'),
@@ -220,6 +413,9 @@ const SKIN: Readonly<Record<string, Skinner>> = {
   glove_r: gloveSkinner('r'),
   boot_l: bootSkinner('l', 0.02, 0.13),
   boot_r: bootSkinner('r', 0.02, 0.13),
+  // The highbacks hinge on the heel cup and lean with the shin, like the boot shafts they hold.
+  highback_lead: bootSkinner('l', 0.02, 0.13),
+  highback_rear: bootSkinner('r', 0.02, 0.13),
   skiboot_l: bootSkinner('l', 0.05, 0.12),
   skiboot_r: bootSkinner('r', 0.05, 0.12),
   ski_l: rigid('foot_l'),
@@ -254,11 +450,12 @@ interface Accum {
   uv: number[];
   col: number[];
   pbr: number[];
+  cloth: number[];
   jnt: number[];
   wgt: number[];
   idx: number[];
 }
-const accum = (): Accum => ({ pos: [], nor: [], uv: [], col: [], pbr: [], jnt: [], wgt: [], idx: [] });
+const accum = (): Accum => ({ pos: [], nor: [], uv: [], col: [], pbr: [], cloth: [], jnt: [], wgt: [], idx: [] });
 
 function read(a: Accessor | null, name: string): Float32Array {
   if (!a) throw new Error(`primitive has no ${name}`);
@@ -307,7 +504,26 @@ for (const node of raw.getRoot().listNodes()) {
   if (!mesh) continue;
   const name = node.getName();
   if (!isIdentity(node)) throw new Error(`${name} has a node transform; apply it in Blender`);
-  const skin = SKIN[name];
+  const transfer = TRANSFER[name];
+  let skin = SKIN[name];
+  if (transfer) {
+    const positions: V3[] = [];
+    const triangles: Array<[number, number, number]> = [];
+    for (const prim of mesh.listPrimitives()) {
+      const pos = read(prim.getAttribute('POSITION'), 'POSITION');
+      const base = positions.length;
+      for (let i = 0; i < pos.length; i += 3) positions.push([pos[i] as number, pos[i + 1] as number, pos[i + 2] as number]);
+      const idx = prim.getIndices()?.getArray();
+      if (!idx) throw new Error(`${name} is not indexed`);
+      for (let i = 0; i < idx.length; i += 3) triangles.push([base + (idx[i] as number), base + (idx[i + 1] as number), base + (idx[i + 2] as number)]);
+    }
+    const weights = transferWeights(transfer, positions, triangles);
+    skin = (p) => {
+      const w = weights.get(keyOf(p));
+      if (!w) throw new Error(`${name} vertex ${p.join(', ')} has no transferred weights`);
+      return w;
+    };
+  }
   if (!skin && !BOARD_FRAME.has(name)) throw new Error(`no skinning rule for ${name}`);
   seen.add(name);
   const groups = new Map<string, Accum>();
@@ -336,6 +552,7 @@ for (const node of raw.getRoot().listNodes()) {
     const base = a.pos.length / 3;
     const color = finish ? linear(finish.color) : null;
     const textured = group !== 'gear' || matName === 'ski_top';
+    const fabric = group === 'fabric';
     const n = pos.length / 3;
     for (let i = 0; i < n; i++) {
       const p: V3 = [pos[i * 3] as number, pos[i * 3 + 1] as number, pos[i * 3 + 2] as number];
@@ -353,6 +570,15 @@ for (const node of raw.getRoot().listNodes()) {
       if (finish && color) {
         a.col.push(...color);
         a.pbr.push(finish.rough, finish.metal ?? 0, finish.coat ?? 0, ao);
+      }
+      if (fabric) {
+        const kind = KIND_OF_PART[partId];
+        if (kind === undefined) throw new Error(`${name} has unknown garment part ${partId}`);
+        // Swing weights for the secondary motion: the jacket's hem (not the sleeves), and the hood.
+        const jacket = partId === 1;
+        const hem = jacket ? (1 - smoothstep(0, 0.22, p[1] - (JACKET_HEM[0] + JACKET_HEM[1] * p[2]))) * (1 - smoothstep(0.2, 0.27, Math.abs(p[0]))) : 0;
+        const hood = jacket ? hoodWeight(p) * smoothstep(1.3, 1.5, p[1]) : 0;
+        a.cloth.push(ao, hem, hood, kind / 4);
       }
       if (skin) {
         const packed = pack(skin(p, partId), jointIndex);
@@ -376,6 +602,7 @@ for (const node of raw.getRoot().listNodes()) {
       prim.setAttribute('COLOR_0', acc('VEC3', new Uint16Array(a.col.map((v) => Math.round(v * 65535))), true));
       prim.setAttribute('_PBR', acc('VEC4', new Uint8Array(a.pbr.map((v) => Math.round(v * 255))), true));
     }
+    if (group === 'fabric') prim.setAttribute('_CLOTH', acc('VEC4', new Uint8Array(a.cloth.map((v) => Math.round(v * 255))), true));
     if (skin) {
       prim.setAttribute('_JOINTS', acc('VEC4', new Uint8Array(a.jnt)));
       prim.setAttribute('_WEIGHTS', acc('VEC4', new Uint8Array(a.wgt), true));
@@ -387,8 +614,8 @@ for (const node of raw.getRoot().listNodes()) {
   report.push(`${name.padEnd(13)} groups ${[...groups.keys()].join(',').padEnd(26)} AO mean ${(aoSum / Math.max(1, count)).toFixed(2)} min ${aoMin.toFixed(2)}`);
 }
 if (unknown.size) throw new Error(`no finish for materials: ${[...unknown].sort().join(', ')}`);
-for (const need of [...Object.keys(SKIN), ...BOARD_FRAME]) if (!seen.has(need)) throw new Error(`raw glb has no ${need}`);
-out.getRoot().setExtras({ joints: jointNames, source: 'tools/character/blender/build_gear.py' });
+for (const need of [...Object.keys(SKIN), ...Object.keys(TRANSFER), ...BOARD_FRAME]) if (!seen.has(need)) throw new Error(`raw glb has no ${need}`);
+out.getRoot().setExtras({ joints: jointNames, skeleton: ref.skeleton, soles: ref.soles, source: 'tools/character/blender/build_gear.py' });
 
 // Simplify only where it cannot be seen: an error under 0.04% of each mesh's size.
 const before = out.getRoot().listMeshes().reduce((n, m) => n + m.listPrimitives().reduce((k, p) => k + (p.getIndices()?.getCount() ?? 0) / 3, 0), 0);

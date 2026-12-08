@@ -38,11 +38,6 @@ class Reference:
             raise KeyError('reference has no joint ' + name)
         return self.joints[name].copy()
 
-    def garment(self, discipline, name):
-        g = self.data['garments'][discipline][name]
-        p = g['positions']
-        return [Vector((p[i], p[i + 1], p[i + 2])) for i in range(0, len(p), 3)], g['index']
-
     def sole(self, discipline, side):
         return Vector(self.data['soles'][discipline][side])
 

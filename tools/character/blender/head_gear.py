@@ -1,8 +1,8 @@
 # Helmet and goggles, fitted to the base body's head (bind space, game axes).
 #
 # Helmet: a hard shell 22 mm thick (outer shell plus foam liner), its rim low
-# at the back and over the ears and high over the brow, with a short visor,
-# eight recessed vents with a dark grille floor, soft ear pads and a goggle
+# at the back and over the ears and high over the brow (no visor: a peak over
+# the goggle frame read as a ledge), eight recessed vents with a dark grille floor, soft ear pads and a goggle
 # clip at the back.
 # Goggles: a wraparound frame (superellipse outline with a nose cut-out) with
 # a foam face, a separate toric lens set into it, and a strap round the back of
@@ -137,25 +137,6 @@ def build_helmet():
     g.boolean(shell, cutter)
 
     parts = [shell]
-    # Visor: a short peak over the brow, following the rim, angled a little down.
-    vb = g.Builder()
-    rows_v = []
-    for k in range(25):
-        a = math.radians(-55 + 110 * k / 24)
-        fall = math.cos(a * 1.6) ** 2
-        base = helmet_point(a, phi_at(a, helmet_edge(a))) + Vector((0, 0.003, 0))
-        out = Vector((math.sin(a), 0, math.cos(a)))
-        tip = base + out * (0.020 * fall) + Vector((0, -0.004 * fall, 0))
-        rows_v.append([base, tip, tip + Vector((0, 0.005, 0)), base + Vector((0, 0.012, 0)) - out * 0.002])
-    ids = [vb.ring(r) for r in rows_v]
-    for r0, r1 in zip(ids, ids[1:]):
-        vb.bridge(r1, r0)
-    vb.cap(ids[0], None, flip=True)
-    vb.cap(ids[-1], None)
-    visor = vb.object('helmet-visor')
-    g.recalc_normals(visor)
-    g.set_slots(visor, ['helmet_shell'])
-    parts.append(visor)
     # Ear pads: soft covers over the ears, tucked inside the shell, a sliver showing below the rim.
     for s in (1, -1):
         eb = g.Builder()

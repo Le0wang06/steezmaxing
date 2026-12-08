@@ -14,7 +14,7 @@ import { SUN_DIR, World } from '../rendering/world.ts';
 /** Slope of the studio hill (rad); the fall line runs towards +x. */
 const SLOPE = 0.3;
 
-type PoseKey = 'ride' | 'heelside' | 'toeside' | 'tuck' | 'charge' | 'grab' | 'method' | 'landing' | 'wipeout' | 'getup' | 'brake';
+type PoseKey = 'ride' | 'heelside' | 'toeside' | 'tuck' | 'charge' | 'grab' | 'method' | 'spin' | 'landing' | 'wipeout' | 'getup' | 'brake';
 type SkiKey =
   | 'neutral'
   | 'carveLeft'
@@ -137,6 +137,19 @@ const SHOTS: Record<PoseKey, Shot> = {
       s.grabTime = 0.6;
     },
     cam: [0.8, 0.4, 3.6],
+    timeToLand: 1,
+    lift: 1.2,
+  },
+  spin: {
+    label: 'Air: spinning',
+    state: (s) => {
+      moving(s, 0.2, 12);
+      s.mode = 'air';
+      s.airTime = 0.45;
+      s.spinRate = 9.5;
+      s.spin = 2.2;
+    },
+    cam: [0.8, 0.5, 3.4],
     timeToLand: 1,
     lift: 1.2,
   },

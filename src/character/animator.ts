@@ -28,6 +28,7 @@ import {
   curlFingers,
   fingerBones,
   gearTiltMax,
+  gripFrame,
   KneeSpring,
   legChain,
   legExcess,
@@ -42,9 +43,11 @@ import {
   type FingerBone,
   type GearAnimator,
   type GearContact,
+  type GripFrame,
   type GroundSampler,
   type LegChain,
 } from './animatorCore.ts';
+import { BOARD, edgeHalfWidth } from './board.ts';
 import { alignFrames } from './ik.ts';
 import { blendPoses, emptyPose, POSE_NAMES, zeroWeights, type BlendedPose, type PoseWeights } from './poses.ts';
 import { easeWeights, targetWeights } from './poseWeights.ts';
@@ -90,7 +93,43 @@ export const ANIM = {
   /** Lowest a hand and the pelvis may go relative to the snow (m). */
   handClearance: 0.035,
   pelvisClearance: 0.12,
+  /** Chest pitch towards the toes per metre the knees absorb (rad/m): the chest folds over a landing. */
+  absorbChest: 1.2,
+  /**
+   * Reaching a grab: the knees pull the board up towards the hand by up to
+   * grabLiftMax (m), never folding a leg shorter than grabLegMin of its
+   * length; then the spine bends towards it by up to grabSpineMax (rad).
+   */
+  grabSpineMax: 0.9,
+  grabLiftMax: 0.35,
+  grabLegMin: 0.34,
+  /** Share of a grab's extra spine bend the head takes back (it keeps looking ahead). */
+  grabHeadLift: 0.7,
 } as const;
+
+const SPINE_SHARES = [0.35, 0.7, 1] as const;
+
+/**
+ * How far a sole can move along the unit vector `dir` before its distance to
+ * the hip (`d`, sole minus hip, at no lift) leaves [minLen, maxLen]: the first
+ * root of |d + t dir|^2 = len^2. Infinite when it never leaves.
+ */
+export function liftRoom(d: Vector3, dir: Vector3, minLen: number, maxLen: number): number {
+  const a = d.dot(dir);
+  const c = d.lengthSq();
+  let room = Infinity;
+  // Folding: the distance only shrinks while moving against d, down to the line's closest point.
+  if (a < 0) {
+    if (c <= minLen * minLen) return 0;
+    const disc = a * a - (c - minLen * minLen);
+    if (disc > 0) room = -a - Math.sqrt(disc);
+  }
+  // Stretching: a sole already at full length cannot move further out; otherwise it reaches it at the positive root.
+  if (c >= maxLen * maxLen) return a >= 0 ? 0 : room;
+  return Math.min(room, -a + Math.sqrt(a * a - (c - maxLen * maxLen)));
+}
+
+const PALM = new Vector3(0, -1, 0);
 
 export interface BindingSpec {
   /** Boot sole centre in bind space (bottom of the sole). */
@@ -125,6 +164,7 @@ export class RiderAnimator implements GearAnimator {
   private readonly neck: number;
   private readonly head: number;
   private readonly fingers: FingerBone[];
+  private readonly grips: readonly [GripFrame, GripFrame];
   private readonly target = zeroWeights();
   private readonly turn = new TurnMeter();
   private readonly knee = new KneeSpring();
@@ -133,7 +173,6 @@ export class RiderAnimator implements GearAnimator {
 
   // Scratch.
   private readonly q1 = new Quaternion();
-  private readonly q2 = new Quaternion();
   private readonly q3 = new Quaternion();
   private readonly qPelvis = new Quaternion();
   private readonly qChest = new Quaternion();
@@ -148,6 +187,13 @@ export class RiderAnimator implements GearAnimator {
   private readonly knees = new Vector3();
   private readonly wrist = new Vector3();
   private readonly pole = new Vector3();
+  private readonly edgeOut = new Vector3();
+  private readonly q4 = new Quaternion();
+  private readonly qa = new Quaternion();
+  private readonly r1 = new Vector3();
+  private readonly r2 = new Vector3();
+  private readonly r3 = new Vector3();
+  private readonly spineQ = [new Quaternion(), new Quaternion(), new Quaternion()] as const;
   private readonly boardTarget = new Quaternion();
   private readonly bodyTarget = new Quaternion();
 
@@ -164,6 +210,7 @@ export class RiderAnimator implements GearAnimator {
     this.neck = rig.index('neck_01');
     this.head = rig.index('Head');
     this.fingers = fingerBones(rig);
+    this.grips = [gripFrame(rig, 'l'), gripFrame(rig, 'r')];
     this.contacts = [{ q: this.boardQ, pos: this.boardPos, halfWidth: STANCE.waistHalf, front: 0.72, back: 0.39 }];
   }
 
@@ -189,10 +236,11 @@ export class RiderAnimator implements GearAnimator {
 
     // 3. Layers.
     this.armSpring.update(s, this.bodyQ, step, this.primed);
-    const knee = this.knee.update(s, step, this.primed);
+    const knee = this.knee.update(s, smoothedNormal, step, this.primed);
     const lean = s.mode === 'ground' ? Math.max(-1, Math.min(1, turnG)) : 0;
     pose.hip[2] += ANIM.angulation * lean;
     pose.hip[1] += knee;
+    pose.chest[0] -= ANIM.absorbChest * Math.min(0, knee);
     pose.chest[1] += ANIM.windupChest * s.windup - Math.max(-0.6, Math.min(0.6, ANIM.spinLead * s.spinRate));
     pose.hipRot[1] += ANIM.windupHips * s.windup;
 
@@ -285,16 +333,79 @@ export class RiderAnimator implements GearAnimator {
     }
     rig.setModelPosition(this.pelvis, this.hipP);
     rig.setDelta(this.pelvis, this.qPelvis);
-    const shares = [0.35, 0.7, 1] as const;
     for (let k = 0; k < 3; k++) {
-      const f = shares[k] ?? 1;
+      const f = SPINE_SHARES[k] ?? 1;
       this.e.set(pose.chest[0] * f, pose.chest[1] * f, -pose.chest[2] * f, 'YXZ');
-      this.q2.copy(this.qPelvis).multiply(this.q1.setFromEuler(this.e));
-      rig.setDelta(this.spine[k] as number, this.q2);
+      const q = (this.spineQ[k] as Quaternion).copy(this.qPelvis).multiply(this.q1.setFromEuler(this.e));
+      rig.setDelta(this.spine[k] as number, q);
     }
-    this.qChest.copy(this.q2);
+    this.qChest.copy(this.spineQ[2]);
+    const reachK = pose.leadGrab >= pose.rearGrab ? 0 : 1;
+    const reachW = Math.min(1, Math.max(pose.leadGrab, pose.rearGrab));
+    // The head lifts against most of a grab's extra bend, to keep spotting the landing.
+    const bent = reachW > 0 ? this.reachForGrab(reachK, reachK === 0 ? pose.leadGrabAt : pose.rearGrabAt, reachW) : 0;
     const pitch = pose.head[0] + (s.mode === 'air' ? 0.15 : 0) - pose.chest[0] * 0.5 - pose.hipRot[0] * 0.6;
-    aimHead(rig, this.neck, this.head, s, this.qChest, pitch, pose.head[1]);
+    aimHead(rig, this.neck, this.head, s, this.qChest, pitch - ANIM.grabHeadLift * bent, pose.head[1]);
+  }
+
+  /**
+   * A grab the arm cannot reach from where the pose put the shoulder. First the
+   * knees pull the board up towards the hand, as far as the legs can fold (the
+   * knees come up to the chest); then the spine bends only as far as the hand
+   * still needs, so the back stays fairly upright and the head up. Both scale
+   * with the grab's weight, so they ease in and out with it. Returns the bend.
+   */
+  private reachForGrab(k: number, at: readonly [number, number], weight: number): number {
+    const rig = this.rig;
+    const arm = this.arms[k] as ArmChain;
+    const reach = (arm.lenA + arm.lenB) * 0.97;
+    rig.fk();
+    const shoulder = rig.modelP[arm.upper] as Vector3;
+    let target = this.grabWrist(k, at, this.q4);
+    let miss = shoulder.distanceTo(target) - reach;
+    if (miss <= 0) return 0;
+    // 1. Lift the board straight at the shoulder until a leg would fold past grabLegMin or stretch
+    //    straight: each sole moves with the board, so its distance to the hip is a quadratic in the lift.
+    const dir = this.r1.subVectors(shoulder, target).normalize();
+    let room: number = ANIM.grabLiftMax;
+    for (const leg of this.legs) {
+      const hipJoint = this.r2.subVectors(rig.bindP[leg.thigh] as Vector3, rig.bindP[this.pelvis] as Vector3).applyQuaternion(this.qPelvis).add(this.hipP);
+      const d = this.soleTarget(leg, this.r3, this.q3).sub(hipJoint);
+      room = Math.min(room, liftRoom(d, dir, ANIM.grabLegMin * (leg.lenA + leg.lenB), 0.98 * (leg.lenA + leg.lenB)));
+    }
+    const lift = Math.max(0, Math.min(miss, room)) * weight;
+    if (lift > 0) {
+      this.boardPos.addScaledVector(dir, lift);
+      target = this.grabWrist(k, at, this.q4);
+      miss = shoulder.distanceTo(target) - reach;
+      if (miss <= 0) return 0;
+    }
+    // 2. Bend the spine about the hips by the smallest angle that brings the shoulder within reach
+    //    (law of cosines on hip, shoulder and wrist target). The vertebrae share the bend, so the
+    //    shoulder swings a little less than a rigid torso would: a second pass takes up the rest.
+    let bent = 0;
+    for (let pass = 0; pass < 2 && miss > 1e-4; pass++) {
+      const fromHip = this.r1.subVectors(shoulder, this.hipP);
+      const toGrab = this.r2.subVectors(target, this.hipP);
+      const a = fromHip.length();
+      const t = toGrab.length();
+      const cosNeeded = (a * a + t * t - reach * reach) / (2 * a * t);
+      const total = fromHip.angleTo(toGrab);
+      const needed = cosNeeded >= 1 ? total : Math.max(0, total - Math.acos(Math.max(-1, cosNeeded)));
+      const angle = Math.min(ANIM.grabSpineMax * weight - bent, needed * weight);
+      const axis = fromHip.cross(toGrab);
+      if (axis.lengthSq() < 1e-10 || angle < 1e-6) break;
+      axis.normalize();
+      for (let i = 0; i < 3; i++) {
+        const q = (this.spineQ[i] as Quaternion).premultiply(this.qa.setFromAxisAngle(axis, angle * (SPINE_SHARES[i] ?? 1)));
+        rig.setDelta(this.spine[i] as number, q);
+      }
+      bent += angle;
+      rig.fk();
+      miss = shoulder.distanceTo(target) - reach;
+    }
+    this.qChest.copy(this.spineQ[2]);
+    return bent;
   }
 
   /** Binding point for a leg in model space; also returns the foot rotation in `footDelta`. */
@@ -331,17 +442,40 @@ export class RiderAnimator implements GearAnimator {
       const shoulder = rig.modelP[arm.upper] as Vector3;
       const offset = lead ? pose.lead : pose.rear;
       const target = this.v1.set(offset[0], offset[1], offset[2]).add(this.armSpring.x[k] as Vector3).applyQuaternion(this.qChest).add(shoulder);
-      const grab = lead ? pose.leadGrab : pose.rearGrab;
-      if (grab > 0) {
-        const at = lead ? pose.leadGrabAt : pose.rearGrabAt;
-        const onBoard = this.v2.set(at[0], at[1] + 0.07, at[2]).applyQuaternion(this.boardQ).add(this.boardPos);
-        target.lerp(onBoard, Math.min(1, grab));
+      const grab = Math.min(1, lead ? pose.leadGrab : pose.rearGrab);
+      if (grab > 0) target.lerp(this.grabWrist(k, lead ? pose.leadGrabAt : pose.rearGrabAt, this.q4), grab);
+      else {
+        const floor = ground.heightAt(s.pos.x + target.x, s.pos.z + target.z) - s.pos.y + ANIM.handClearance;
+        if (target.y < floor) target.y = floor;
       }
-      const floor = ground.heightAt(s.pos.x + target.x, s.pos.z + target.z) - s.pos.y + ANIM.handClearance;
-      if (target.y < floor) target.y = floor;
       this.pole.set(pose.elbow[0] * arm.side, pose.elbow[1], pose.elbow[2]).applyQuaternion(this.qChest);
       solveArm(rig, arm, target, this.pole, this.wrist);
+      if (grab > 0) {
+        // The hand turns from following the forearm to its grip on the edge.
+        rig.fk();
+        rig.deltaOf(arm.lower, this.q1).slerp(this.q4, grab);
+        rig.setDelta(arm.hand, this.q1);
+      }
     }
+  }
+
+  /**
+   * A fist closed on the board's edge at `at` = [x along the board, edge]:
+   * the hand hangs over the edge from above, palm against the sidewall, so the
+   * curled fingers wrap under the base. Writes the hand's rotation from the
+   * bind pose to `handDelta`; returns the wrist joint that puts the fist's
+   * centre on the edge (model space, in this.v2).
+   */
+  private grabWrist(k: number, at: readonly [number, number], handDelta: Quaternion): Vector3 {
+    const g = this.grips[k] as GripFrame;
+    const edge = at[1] >= 0 ? 1 : -1;
+    const down = this.v3.set(0, -1, 0).applyQuaternion(this.boardQ);
+    const inward = this.edgeOut.set(0, 0, -edge).applyQuaternion(this.boardQ);
+    alignFrames(g.finger, PALM, down, inward, handDelta);
+    const onEdge = this.v2.set(at[0], BOARD.thickCentre / 2, edge * edgeHalfWidth(at[0])).applyQuaternion(this.boardQ).add(this.boardPos);
+    // Wrist = fist centre minus the hand's own wrist-to-fist offset, turned.
+    const offset = this.v3.subVectors(g.grip, this.rig.bindP[(this.arms[k] as ArmChain).hand] as Vector3).applyQuaternion(handDelta);
+    return onEdge.sub(offset);
   }
 
   /** Whether a weight set sums to one (for tests). */

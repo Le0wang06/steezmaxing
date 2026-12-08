@@ -16,6 +16,7 @@
 // docs/MOVEMENT.md describes every pose and when it is used.
 
 export type V3 = readonly [number, number, number];
+export type V2 = readonly [number, number];
 
 export interface Pose {
   /** Pelvis joint position in the body frame. */
@@ -29,11 +30,12 @@ export interface Pose {
   /** Hand targets from each shoulder, chest frame. Lead is the left hand (towards the nose). */
   readonly lead: V3;
   readonly rear: V3;
-  /** 0..1, how much each hand goes to its board-frame grab point instead. */
+  /** 0..1, how much each hand goes to its grab on the board instead. */
   readonly leadGrab: number;
   readonly rearGrab: number;
-  readonly leadGrabAt: V3;
-  readonly rearGrabAt: V3;
+  /** Where each fist closes on the board: [x along the board (m), edge (+1 toe, -1 heel)]. */
+  readonly leadGrabAt: V2;
+  readonly rearGrabAt: V2;
   /** Elbow pole direction, chest frame (x is mirrored for the rear arm). */
   readonly elbow: V3;
   /** 0 = relaxed open hand, 1 = fist. */
@@ -76,8 +78,8 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     rear: [-0.26, -0.4, 0.16],
     leadGrab: 0,
     rearGrab: 0,
-    leadGrabAt: [0, 0, 0],
-    rearGrabAt: [0, 0, 0],
+    leadGrabAt: [0, 0],
+    rearGrabAt: [0, 0],
     elbow: ELBOW,
     fist: 0.35,
     board: [0, 0, 0],
@@ -93,8 +95,8 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     rear: [-0.16, -0.36, 0.28],
     leadGrab: 0,
     rearGrab: 0,
-    leadGrabAt: [0, 0, 0],
-    rearGrabAt: [0, 0, 0],
+    leadGrabAt: [0, 0],
+    rearGrabAt: [0, 0],
     elbow: [0.25, -0.5, -0.6],
     fist: 0.4,
     board: [0, 0, 0],
@@ -110,8 +112,8 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     rear: [-0.24, -0.4, 0.0],
     leadGrab: 0,
     rearGrab: 0,
-    leadGrabAt: [0, 0, 0],
-    rearGrabAt: [0, 0, 0],
+    leadGrabAt: [0, 0],
+    rearGrabAt: [0, 0],
     elbow: ELBOW,
     fist: 0.3,
     board: [0, 0, 0],
@@ -127,8 +129,8 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     rear: [-0.1, -0.36, 0.3],
     leadGrab: 0,
     rearGrab: 0,
-    leadGrabAt: [0, 0, 0],
-    rearGrabAt: [0, 0, 0],
+    leadGrabAt: [0, 0],
+    rearGrabAt: [0, 0],
     elbow: [0.4, -0.8, -0.4],
     fist: 0.8,
     board: [0, 0, 0],
@@ -144,8 +146,8 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     rear: [-0.3, -0.24, 0.34],
     leadGrab: 0,
     rearGrab: 0,
-    leadGrabAt: [0, 0, 0],
-    rearGrabAt: [0, 0, 0],
+    leadGrabAt: [0, 0],
+    rearGrabAt: [0, 0],
     elbow: [0.3, -0.5, -0.6],
     fist: 0.3,
     board: [0, 0, 0],
@@ -161,8 +163,8 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     rear: [-0.1, -0.42, -0.16],
     leadGrab: 0,
     rearGrab: 0,
-    leadGrabAt: [0, 0, 0],
-    rearGrabAt: [0, 0, 0],
+    leadGrabAt: [0, 0],
+    rearGrabAt: [0, 0],
     elbow: [0.2, -0.3, -1],
     fist: 0.6,
     board: [0, 0, 0],
@@ -178,8 +180,8 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     rear: [-0.26, -0.1, 0.24],
     leadGrab: 0,
     rearGrab: 0,
-    leadGrabAt: [0, 0, 0],
-    rearGrabAt: [0, 0, 0],
+    leadGrabAt: [0, 0],
+    rearGrabAt: [0, 0],
     elbow: [0.3, -0.6, -0.8],
     fist: 0.4,
     board: [0, 0, 0],
@@ -195,25 +197,27 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     rear: [-0.42, -0.2, 0.06],
     leadGrab: 0,
     rearGrab: 0,
-    leadGrabAt: [0, 0, 0],
-    rearGrabAt: [0, 0, 0],
+    leadGrabAt: [0, 0],
+    rearGrabAt: [0, 0],
     elbow: [0.3, -0.7, -0.6],
     fist: 0.35,
     board: [0, 0, 0],
     knees: 0.35,
   },
-  // Indy: rear hand on the toe edge between the feet, lead arm out for style.
+  // Indy: knees pulled up to the chest with the hips behind the board, back fairly upright, head
+  // up spotting the landing; the rear hand reaches down to the toe edge between the feet, lead arm
+  // out for style.
   indy: {
-    hip: [0.0, 0.4, 0.06],
-    hipRot: [0.75, 0.2, 0],
-    chest: [0.55, 0.05, -0.05],
-    head: [-0.2, 0.1],
+    hip: [0.0, 0.36, -0.14],
+    hipRot: [0.4, 0.2, 0],
+    chest: [0.25, 0.05, -0.05],
+    head: [-0.15, 0.1],
     lead: [0.44, 0.02, 0.18],
     rear: [-0.1, -0.5, 0.2],
     leadGrab: 0,
     rearGrab: 1,
-    leadGrabAt: [0, 0, 0],
-    rearGrabAt: [-0.04, 0.02, 0.15],
+    leadGrabAt: [0, 0],
+    rearGrabAt: [-0.04, 1],
     elbow: [0.3, -0.6, -0.7],
     fist: 1,
     board: [-0.12, 0, 0],
@@ -229,8 +233,8 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     rear: [-0.38, 0.08, 0.1],
     leadGrab: 1,
     rearGrab: 0,
-    leadGrabAt: [0.05, 0.02, -0.15],
-    rearGrabAt: [0, 0, 0],
+    leadGrabAt: [0.05, -1],
+    rearGrabAt: [0, 0],
     elbow: [0.4, -0.6, -0.6],
     fist: 1,
     board: [0.15, 0, 0],
@@ -247,8 +251,8 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     rear: [-0.32, 0.4, -0.06],
     leadGrab: 1,
     rearGrab: 0,
-    leadGrabAt: [0.04, 0.02, -0.15],
-    rearGrabAt: [0, 0, 0],
+    leadGrabAt: [0.04, -1],
+    rearGrabAt: [0, 0],
     elbow: [0.4, -0.3, -0.8],
     fist: 1,
     board: [1.3, 0.22, 0.12],
@@ -264,8 +268,8 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     rear: [-0.32, -0.3, 0.2],
     leadGrab: 0,
     rearGrab: 0,
-    leadGrabAt: [0, 0, 0],
-    rearGrabAt: [0, 0, 0],
+    leadGrabAt: [0, 0],
+    rearGrabAt: [0, 0],
     elbow: [0.3, -0.6, -0.7],
     fist: 0.5,
     board: [0, 0, 0],
@@ -281,8 +285,8 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     rear: [-0.32, -0.42, -0.25],
     leadGrab: 0,
     rearGrab: 0,
-    leadGrabAt: [0, 0, 0],
-    rearGrabAt: [0, 0, 0],
+    leadGrabAt: [0, 0],
+    rearGrabAt: [0, 0],
     elbow: [0.5, 0.2, 1],
     fist: 0.1,
     board: [-0.9, 0, 0.1],
@@ -298,8 +302,8 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     rear: [-0.2, -0.45, 0.1],
     leadGrab: 0,
     rearGrab: 0,
-    leadGrabAt: [0, 0, 0],
-    rearGrabAt: [0, 0, 0],
+    leadGrabAt: [0, 0],
+    rearGrabAt: [0, 0],
     elbow: [0.3, -0.5, -0.8],
     fist: 0.2,
     board: [0, 0, 0],
@@ -324,8 +328,8 @@ interface MutablePose {
   rear: [number, number, number];
   leadGrab: number;
   rearGrab: number;
-  leadGrabAt: [number, number, number];
-  rearGrabAt: [number, number, number];
+  leadGrabAt: [number, number];
+  rearGrabAt: [number, number];
   elbow: [number, number, number];
   fist: number;
   board: [number, number, number];
@@ -342,8 +346,8 @@ export function emptyPose(): MutablePose {
     rear: [0, 0, 0],
     leadGrab: 0,
     rearGrab: 0,
-    leadGrabAt: [0, 0, 0],
-    rearGrabAt: [0, 0, 0],
+    leadGrabAt: [0, 0],
+    rearGrabAt: [0, 0],
     elbow: [0, 0, 0],
     fist: 0,
     board: [0, 0, 0],
@@ -385,8 +389,8 @@ export function blendPoses(weights: PoseWeights, out: MutablePose = emptyPose())
     leadGrabSum += w * p.leadGrab;
     rearGrabSum += w * p.rearGrab;
   }
-  if (leadGrabSum > 0) for (let k = 0; k < 3; k++) out.leadGrabAt[k] = (out.leadGrabAt[k] ?? 0) / leadGrabSum;
-  if (rearGrabSum > 0) for (let k = 0; k < 3; k++) out.rearGrabAt[k] = (out.rearGrabAt[k] ?? 0) / rearGrabSum;
+  if (leadGrabSum > 0) for (let k = 0; k < 2; k++) out.leadGrabAt[k] = (out.leadGrabAt[k] ?? 0) / leadGrabSum;
+  if (rearGrabSum > 0) for (let k = 0; k < 2; k++) out.rearGrabAt[k] = (out.rearGrabAt[k] ?? 0) / rearGrabSum;
   return out;
 }
 

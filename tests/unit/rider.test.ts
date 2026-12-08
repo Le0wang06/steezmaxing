@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { Quaternion, Vector3 } from 'three';
 import { RiderAnimator, STANCE } from '../../src/character/animator.ts';
+import { KneeSpring, MOTION } from '../../src/character/animatorCore.ts';
+import { ClothSwing, HEM_SPRING, HOOD_SPRING } from '../../src/character/clothSwing.ts';
 import { blendPoses, POSE_NAMES, POSES, zeroWeights } from '../../src/character/poses.ts';
 import { targetWeights, weightSum } from '../../src/character/poseWeights.ts';
 import { Rig } from '../../src/character/rig.ts';
@@ -28,13 +30,12 @@ function ridge(): Heightmap {
   return new Heightmap(size, spacing, h);
 }
 
-describe('rider outfit', () => {
-  it('builds every garment as a valid skinned shell of the base body', async () => {
+describe('rider fitting reference', () => {
+  it('builds each boot shell as a valid skinned shell of the base body, and the face', async () => {
     const { body, bones } = await loadRiderFixture();
-    const build = buildRider(slimBody(body, jointPositions(new Rig(bones).bindP)));
-    const names = build.garments.map((g) => g.name);
-    expect(names).toEqual(['boots', 'pants', 'jacket', 'gaiter']);
-    for (const g of build.garments) {
+    const slim = slimBody(body, jointPositions(new Rig(bones).bindP));
+    for (const d of ['snowboard', 'ski'] as const) {
+      const g = buildRider(slim, d).boots;
       const count = g.positions.length / 3;
       expect(count, g.name).toBeGreaterThan(100);
       expect(g.index.length % 3).toBe(0);
@@ -49,6 +50,7 @@ describe('rider outfit', () => {
         expect(sum, `${g.name} vertex ${v}`).toBeCloseTo(1, 4);
       }
     }
+    const build = buildRider(slim);
     // Only the face between the gaiter and the goggles stays as bare skin.
     expect(build.skinIndex.length / 3).toBeGreaterThan(50);
     expect(build.skinIndex.length).toBeLessThan(body.index.length * 0.15);
@@ -171,5 +173,169 @@ describe('leg IK on the real skeleton', () => {
     expect(pelvis.y).toBeGreaterThan(0.7);
     expect(pelvis.y).toBeLessThan(1.0);
     expect(PHYS.maxEdge).toBeGreaterThan(0);
+  });
+});
+
+describe('jacket secondary motion', () => {
+  const still = new Quaternion();
+
+  /** Runs a ClothSwing for `seconds` at `fps` with both anchors at pos(t) and both frames at frame(t). */
+  function run(fps: number, seconds: number, pos: (t: number) => Vector3, frame: (t: number) => Quaternion = () => still): ClothSwing {
+    const swing = new ClothSwing();
+    const dt = 1 / fps;
+    const steps = Math.round(seconds * fps);
+    for (let k = 0; k <= steps; k++) swing.update(pos(k * dt), frame(k * dt), pos(k * dt), frame(k * dt), dt);
+    return swing;
+  }
+
+  it('hangs at rest while the rider stands still', () => {
+    const swing = run(60, 2, () => new Vector3(3, 2, 1));
+    expect(swing.hem.length()).toBeLessThan(1e-9);
+    expect(swing.hood.length()).toBeLessThan(1e-9);
+    expect(swing.flare).toBe(0);
+  });
+
+  it('streams back in the wind of the ride, within its reach, and floats up in freefall', () => {
+    const fast = run(60, 3, (t) => new Vector3(20 * t, 0, 0));
+    expect(fast.hem.x).toBeLessThan(-0.01);
+    expect(fast.hood.x).toBeLessThan(-0.01);
+    expect(fast.hem.length()).toBeLessThanOrEqual(HEM_SPRING.max + 1e-9);
+    expect(fast.hood.length()).toBeLessThanOrEqual(HOOD_SPRING.max + 1e-9);
+    // Falling from rest for 0.6 s (still slow, so the drag is small): the cloth lags upwards.
+    const fall = run(60, 0.6, (t) => new Vector3(0, -4.9 * t * t, 0));
+    expect(fall.hem.y).toBeGreaterThan(0.02);
+  });
+
+  it('swings the same at 30, 60 and 144 frames a second', () => {
+    // A carve: side to side at 1 Hz while moving at 12 m/s.
+    const carve = (t: number): Vector3 => new Vector3(12 * t, 0, 0.8 * Math.sin(2 * Math.PI * t));
+    const ref = run(144, 2, carve).hem.clone();
+    for (const fps of [30, 60]) expect(run(fps, 2, carve).hem.distanceTo(ref), `${fps} fps`).toBeLessThan(0.006);
+  });
+
+  it('starts at rest after a teleport and ignores empty frames', () => {
+    const swing = run(60, 1, (t) => new Vector3(15 * t, 0, 0));
+    expect(swing.hem.length()).toBeGreaterThan(0.005);
+    swing.update(new Vector3(500, 40, 0), still, new Vector3(500, 40, 0), still, 1 / 60);
+    expect(swing.hem.length()).toBe(0);
+    const before = swing.hem.clone();
+    swing.update(new Vector3(501, 40, 0), still, new Vector3(501, 40, 0), still, 0);
+    swing.update(new Vector3(502, 40, 0), still, new Vector3(502, 40, 0), still, Number.NaN);
+    expect(swing.hem.equals(before)).toBe(true);
+    // A long frame at speed is not a teleport: 3 m in a 0.1 s hitch at 30 m/s.
+    const hitch = run(60, 1, (t) => new Vector3(30 * t, 0, 0));
+    const swung = hitch.hem.length();
+    hitch.update(new Vector3(33, 0, 0), still, new Vector3(33, 0, 0), still, 0.1);
+    expect(hitch.hem.length()).toBeGreaterThan(swung * 0.5);
+  });
+
+  it('gives the swing in the bone bind frame, and flares the hem in a spin', () => {
+    // A quarter turn about +y takes the bone's +z (its front) to world +x: riding along +x it
+    // faces where it goes, so the hem streams out behind it, along its own -z.
+    const turned = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), Math.PI / 2);
+    const swing = run(60, 3, (t) => new Vector3(20 * t, 0, 0), () => turned);
+    expect(swing.hem.z).toBeLessThan(-0.01);
+    expect(Math.abs(swing.hem.x)).toBeLessThan(0.01);
+    // Spinning at 2 turns a second flares the hem out, up to its cap.
+    const spin = run(60, 1.5, () => new Vector3(), (t) => new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), 4 * Math.PI * t));
+    expect(spin.flare).toBeGreaterThan(0.03);
+    expect(spin.flare).toBeLessThanOrEqual(0.05);
+  });
+});
+
+describe('knee absorption', () => {
+  const up = new Vector3(0, 1, 0);
+
+  /** Knee value at each sample time for a landing of `impact` m/s at t = 0.1 s, run at `fps`. */
+  function landing(fps: number, impact: number, samples: readonly number[]): { at: number[]; dip: number } {
+    const spring = new KneeSpring();
+    const s = createRider(0, 0, 0, 0);
+    s.mode = 'air';
+    s.sinceLand = 5;
+    const dt = 1 / fps;
+    const at: number[] = [];
+    let dip = 0;
+    let next = 0;
+    for (let i = 0; i <= Math.round(0.8 * fps); i++) {
+      const t = i * dt;
+      if (t >= 0.1 - 1e-9) {
+        if (s.mode === 'air') {
+          s.landImpact = impact;
+          s.sinceLand = 0;
+        }
+        s.mode = 'ground';
+      }
+      if (i > 0) s.sinceLand += dt;
+      const v = spring.update(s, up, dt, i > 0);
+      dip = Math.min(dip, v);
+      while (next < samples.length && t >= (samples[next] ?? 0) - 1e-9) {
+        at.push(v);
+        next++;
+      }
+    }
+    return { at, dip };
+  }
+
+  it('folds the same at 30, 60, 120 and 150 frames a second', () => {
+    const samples = [0.2, 0.3, 0.4, 0.6, 0.8];
+    const ref = landing(120, 6, samples);
+    expect(ref.dip).toBeLessThan(-0.03);
+    for (const fps of [30, 60, 150]) {
+      const r = landing(fps, 6, samples);
+      expect(Math.abs(r.dip - ref.dip) / -ref.dip, `${fps} fps dip`).toBeLessThan(0.1);
+      r.at.forEach((v, k) => expect(Math.abs(v - (ref.at[k] ?? 0)), `${fps} fps at ${samples[k]} s`).toBeLessThan(0.012));
+    }
+  });
+
+  it('folds deeper for a harder landing, within the bump stop', () => {
+    const soft = landing(60, 2, []).dip;
+    const hard = landing(60, 8, []).dip;
+    expect(hard).toBeLessThan(soft * 2.5);
+    const huge = landing(60, 60, []).dip;
+    expect(huge).toBeGreaterThan(MOTION.kneeMin - 0.04);
+    expect(huge).toBeLessThan(hard);
+  });
+
+  it('gives one kick for a touchdown blended over two frames', () => {
+    const spring = new KneeSpring();
+    const s = createRider(0, 0, 0, 0);
+    s.mode = 'air';
+    s.sinceLand = 3;
+    spring.update(s, up, 1 / 60, false);
+    spring.update(s, up, 1 / 60, true);
+    // First frame: half-blended impact and clock; second: the step's own values.
+    s.mode = 'ground';
+    s.landImpact = 3;
+    s.sinceLand = 1.5;
+    spring.update(s, up, 1 / 60, true);
+    s.landImpact = 6;
+    s.sinceLand = 0.01;
+    spring.update(s, up, 1 / 60, true);
+    let twoFrame = 0;
+    for (let i = 0; i < 40; i++) {
+      s.sinceLand += 1 / 60;
+      twoFrame = Math.min(twoFrame, spring.update(s, up, 1 / 60, true));
+    }
+    const once = landing(60, 6, []).dip;
+    expect(Math.abs(twoFrame - once) / -once).toBeLessThan(0.15);
+  });
+
+  it('crouches through a compression and extends over a crest', () => {
+    for (const [an, sign] of [
+      [8, -1],
+      [-8, 1],
+    ] as const) {
+      const spring = new KneeSpring();
+      const s = createRider(0, 0, 0, 0);
+      s.mode = 'ground';
+      s.sinceLand = 5;
+      let v = 0;
+      for (let i = 0; i <= 30; i++) {
+        s.sinceLand += 1 / 60;
+        s.vel.y += (an * (i > 0 ? 1 : 0)) / 60;
+        v = spring.update(s, up, 1 / 60, i > 0);
+      }
+      expect(v * sign, `normal acceleration ${an}`).toBeGreaterThan(0.03);
+    }
   });
 });

@@ -34,6 +34,8 @@ import {
   curlFingers,
   fingerBones,
   gearTiltMax,
+  GRIP,
+  gripFrame,
   KneeSpring,
   legChain,
   legExcess,
@@ -54,6 +56,8 @@ import {
 import { alignFrames } from './ik.ts';
 import type { Rig } from './rig.ts';
 import { blendSkiPoses, easeSkiWeights, emptySkiPose, SKI_POSE_NAMES, targetSkiWeights, zeroSkiWeights, type MutableSkiPose, type SkiPoseWeights } from './skiPoses.ts';
+
+export { gripFrame, type GripFrame } from './animatorCore.ts';
 
 /** The skis and how they sit under the boots. */
 export const SKI = {
@@ -91,8 +95,8 @@ export const POLE = {
   /** Grip centre to tip (m); the rest of the length is the grip above the hand. */
   gripToTip: 1.17,
   /** Grip centre: along the fingers from the wrist joint, and out of the palm (m). */
-  gripAlong: 0.075,
-  gripPalm: 0.028,
+  gripAlong: GRIP.along,
+  gripPalm: GRIP.palm,
 } as const;
 
 export const SKI_ANIM = {
@@ -122,28 +126,9 @@ export const SKI_ANIM = {
   handClearance: 0.04,
   tipClearance: 0.03,
   pelvisClearance: 0.12,
+  /** Chest pitch forward per metre the knees absorb (rad/m), as for the board. */
+  absorbChest: 1.2,
 } as const;
-
-/** A pole's grip in the bind pose: where it is, which way the shaft runs to the tip, and the fingers' direction. */
-export interface GripFrame {
-  readonly grip: Vector3;
-  readonly shaft: Vector3;
-  readonly finger: Vector3;
-}
-
-/** The grip frame of one hand in the bind pose (palms down in the T-pose). */
-export function gripFrame(rig: Rig, s: 'l' | 'r'): GripFrame {
-  const hand = rig.bindP[rig.index(`hand_${s}`)] as Vector3;
-  const index = rig.bindP[rig.index(`index_01_${s}`)] as Vector3;
-  const middle = rig.bindP[rig.index(`middle_01_${s}`)] as Vector3;
-  const pinky = rig.bindP[rig.index(`pinky_01_${s}`)] as Vector3;
-  const finger = new Vector3().subVectors(middle, hand).normalize();
-  // The shaft leaves the fist on the little-finger side.
-  const shaft = new Vector3().subVectors(pinky, index);
-  shaft.addScaledVector(finger, -shaft.dot(finger)).normalize();
-  const grip = hand.clone().addScaledVector(finger, POLE.gripAlong).addScaledVector(Y, -POLE.gripPalm);
-  return { grip, shaft, finger };
-}
 
 export interface SkiBinding {
   /** Boot sole centre in bind space (bottom of the sole). */
@@ -264,11 +249,12 @@ export class SkiAnimator implements GearAnimator {
     this.computeSkis(s, smoothedNormal, step, pose);
 
     this.armSpring.update(s, this.bodyQ, step, this.primed);
-    const knee = this.knee.update(s, step, this.primed);
+    const knee = this.knee.update(s, smoothedNormal, step, this.primed);
     const lean = s.mode === 'ground' ? Math.max(-1, Math.min(1, turnG)) : 0;
     // Angulation follows the turn actually made, on top of the pose's own.
     pose.hip[0] = (pose.hip[0] ?? 0) - 0.03 * lean;
     pose.hip[1] = (pose.hip[1] ?? 0) + knee;
+    pose.chest[0] = (pose.chest[0] ?? 0) - SKI_ANIM.absorbChest * Math.min(0, knee);
     const faceTarget = s.mode === 'ground' ? this.fallLineYaw(s, smoothedNormal) : 0;
     this.face = this.primed ? this.face + (faceTarget - this.face) * (1 - Math.exp(-SKI_ANIM.faceRate * step)) : faceTarget;
     pose.chest[1] = (pose.chest[1] ?? 0) + this.face * SKI_ANIM.faceChest + SKI_ANIM.windupChest * s.windup - Math.max(-0.6, Math.min(0.6, SKI_ANIM.spinLead * s.spinRate));

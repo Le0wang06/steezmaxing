@@ -1,6 +1,8 @@
-// Writes the fitting reference the Blender gear scripts model against: the
-// slimmed base body and the garment shells in bind space, the bind-pose joint
-// positions, the boot soles, and the board, ski and stance numbers.
+// Writes the fitting reference the Blender scripts model against: the slimmed
+// base body in bind space (with its UVs and skin weights, which the garments
+// and the face take over), the skeleton, the bind-pose joint positions, the
+// boot soles, and the board, ski and stance numbers. Next to it, skin.jpg: the
+// base body's skin texture, which the Blender build crops to the face.
 //
 //   node tools/character/export-gear-reference.ts <out.json>
 //
@@ -8,13 +10,17 @@
 // The Blender scripts (tools/character/blender/) convert it to Blender's z-up axes.
 
 import { writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { NodeIO } from '@gltf-transform/core';
 import { Vector3 } from 'three';
 import { STANCE } from '../../src/character/animator.ts';
 import { BOARD } from '../../src/character/board.ts';
+import { exposedBodyIndex } from '../../src/character/outfit.ts';
 import { jointPositions, slimBody } from '../../src/character/physique.ts';
 import { Rig } from '../../src/character/rig.ts';
 import { buildRider } from '../../src/character/riderBuild.ts';
 import { gripFrame, POLE, SKI } from '../../src/character/skiAnimator.ts';
+import { skinVisible } from '../../src/character/wardrobe.ts';
 import { PHYS, SKI_PHYS } from '../../src/physics/physics.ts';
 import { loadRiderFixture } from '../../tests/unit/riderFixture.ts';
 
@@ -24,8 +30,23 @@ if (!out) {
   process.exit(2);
 }
 
-const round = (a: ArrayLike<number>): number[] => Array.from(a, (v) => Math.round(v * 1e5) / 1e5);
+const round = (a: ArrayLike<number>, scale = 1e5): number[] => Array.from(a, (v) => Math.round(v * scale) / scale);
 const vec = (v: Vector3): number[] => round([v.x, v.y, v.z]);
+
+const RIDER_GLB = join(import.meta.dirname, '..', '..', 'public', 'models', 'rider.glb');
+const doc = await new NodeIO().read(RIDER_GLB);
+const skin = doc.getRoot().listSkins()[0];
+if (!skin) throw new Error('rider.glb has no skin');
+// The game rebuilds the skeleton from translations and rotations alone.
+for (const j of skin.listJoints()) {
+  if (j.getScale().some((s) => Math.abs(s - 1) > 1e-6)) throw new Error(`rider.glb joint ${j.getName()} is scaled`);
+}
+const prim = doc.getRoot().listMeshes()[0]?.listPrimitives()[0];
+const uv = prim?.getAttribute('TEXCOORD_0')?.getArray();
+const image = prim?.getMaterial()?.getBaseColorTexture();
+if (!uv || !image?.getImage() || image.getMimeType() !== 'image/jpeg') throw new Error('rider.glb has no UVs or JPEG skin texture');
+const skinPath = join(dirname(out), 'skin.jpg');
+writeFileSync(skinPath, image.getImage() as Uint8Array);
 
 const { body: raw, bones } = await loadRiderFixture();
 bones[0]?.updateMatrixWorld(true);
@@ -36,12 +57,9 @@ rig.bones.forEach((b, i) => {
   joints[b.name] = vec(rig.bindP[i] as Vector3);
 });
 
-const garments: Record<string, Record<string, { positions: number[]; index: number[] }>> = {};
 const soles: Record<string, { lead: number[]; rear: number[] }> = {};
 for (const d of ['snowboard', 'ski'] as const) {
   const build = buildRider(body, d);
-  garments[d] = {};
-  for (const g of build.garments) garments[d][g.name] = { positions: round(g.positions), index: Array.from(g.index) };
   soles[d] = { lead: vec(build.soles.lead.soleBind), rear: vec(build.soles.rear.soleBind) };
 }
 
@@ -55,8 +73,20 @@ const reference = {
   note: 'Bind space: metres, y up, facing +z, left hand +x. Built by tools/character/export-gear-reference.ts.',
   joints,
   parents: Object.fromEntries(rig.bones.map((b, i) => [b.name, rig.bones[rig.parent[i] ?? -1]?.name ?? null])),
-  body: { positions: round(body.positions), index: Array.from(body.index) },
-  garments,
+  // The bones as the game rebuilds them: local translation and rotation, parents first.
+  skeleton: rig.bones.map((b, i) => ({ name: b.name, parent: rig.parent[i] ?? -1, t: round(b.position.toArray(), 1e7), q: round(b.quaternion.toArray(), 1e7) })),
+  body: {
+    positions: round(body.positions),
+    index: Array.from(body.index),
+    uv: round(uv),
+    // Joint indices into boneNames, four per vertex.
+    joints: Array.from(body.skinIndex),
+    weights: round(body.skinWeight, 1e4),
+    boneNames: body.boneNames,
+  },
+  // The body triangles left uncovered: the face between the gaiter and the goggles.
+  face: Array.from(exposedBodyIndex(body, skinVisible)),
+  skinTexture: 'skin.jpg',
   soles,
   grips,
   stance: STANCE,
@@ -65,4 +95,4 @@ const reference = {
   pole: POLE,
 };
 writeFileSync(out, JSON.stringify(reference));
-console.log(`wrote ${out}: ${Object.keys(joints).length} joints, ${body.positions.length / 3} body vertices`);
+console.log(`wrote ${out}: ${Object.keys(joints).length} joints, ${body.positions.length / 3} body vertices, ${reference.face.length / 3} face triangles; ${skinPath}`);

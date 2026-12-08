@@ -14,19 +14,26 @@ export const Z = new Vector3(0, 0, 1);
 
 /** Secondary-motion and look constants shared by both disciplines. docs/MOVEMENT.md lists them. */
 export const MOTION = {
-  /** Knee spring (1/s^2) and damping ratio; landing kick per m/s of impact (m/s), capped. */
+  /**
+   * Knee spring (1/s^2) and damping ratio; landing kick per m/s of impact
+   * (m/s), its cap, and how long after touchdown a blended impact may still
+   * top the kick up (s).
+   */
   kneeStiffness: 140,
   kneeDamping: 0.75,
-  landKick: 0.12,
+  landKick: 0.22,
   maxLandKick: 2.2,
-  /** Knee response to the gear's vertical acceleration (s^2), and the spring's range (m). */
+  landWindow: 0.05,
+  /** Knee response to the gear's vertical acceleration (s^2), the spring's range (m) and its bump stop's stiffness (x the spring's). */
   terrainAbsorb: 0.012,
   kneeMin: -0.26,
   kneeMax: 0.06,
-  /** Arm spring (1/s^2), damping ratio, response to body acceleration (s^2), and reach (m). */
+  kneeStop: 12,
+  /** Arm spring (1/s^2), damping ratio, response to the body's velocity change (s^2), the largest change felt in one frame (m/s), and reach (m). */
   armStiffness: 55,
   armDamping: 0.32,
   armInertia: 0.02,
+  armKickMax: 2.5,
   armMax: 0.18,
   /** Smoothing of the turn meter (1/s). */
   turnRate: 6,
@@ -45,6 +52,30 @@ export const MOTION = {
   tiltMax: 1.2,
   bendRate: 10,
 } as const;
+
+/** Centre of a closed fist (where a pole or a board edge runs through it): along the fingers from the wrist joint, and out of the palm (m). */
+export const GRIP = { along: 0.075, palm: 0.028 } as const;
+
+/** A fist's grip in the bind pose: its centre, which way a held shaft runs through it, and the fingers' direction. */
+export interface GripFrame {
+  readonly grip: Vector3;
+  readonly shaft: Vector3;
+  readonly finger: Vector3;
+}
+
+/** The grip frame of one hand in the bind pose (palms down in the T-pose). */
+export function gripFrame(rig: Rig, s: 'l' | 'r'): GripFrame {
+  const hand = rig.bindP[rig.index(`hand_${s}`)] as Vector3;
+  const index = rig.bindP[rig.index(`index_01_${s}`)] as Vector3;
+  const middle = rig.bindP[rig.index(`middle_01_${s}`)] as Vector3;
+  const pinky = rig.bindP[rig.index(`pinky_01_${s}`)] as Vector3;
+  const finger = new Vector3().subVectors(middle, hand).normalize();
+  // The shaft leaves the fist on the little-finger side.
+  const shaft = new Vector3().subVectors(pinky, index);
+  shaft.addScaledVector(finger, -shaft.dot(finger)).normalize();
+  const grip = hand.clone().addScaledVector(finger, GRIP.along).addScaledVector(Y, -GRIP.palm);
+  return { grip, shaft, finger };
+}
 
 /** Bend of a knee or elbow: 0 straight, pi folded flat (rad). */
 export function jointBend(root: Vector3, mid: Vector3, end: Vector3): number {
@@ -197,59 +228,125 @@ export class TurnMeter {
   }
 }
 
+/** The springs' fixed integration step (s): the same motion at 30, 60 or 144 frames a second. */
+export const SPRING_STEP = 1 / 240;
+
+/** How many fixed steps cover a frame of `dt` seconds. */
+export function springSteps(dt: number): number {
+  return Math.max(1, Math.ceil(dt / SPRING_STEP - 1e-9));
+}
+
 /**
- * Knees: a spring-damper on hip height, kicked by landings and pushed by the
- * gear's vertical acceleration over bumps and rolls.
+ * Knees: a spring-damper on hip height. A landing kicks it down by the speed
+ * the gear hit the snow with (`landImpact`), so a big drop folds the rider deep
+ * and a hop barely dips. Between landings the gear's acceleration along the
+ * snow's normal pushes it: crouch through a compression, extend over a crest.
+ * Past its range a stiff bump stop catches it, so it never stops dead.
+ *
+ * The state may be a blend of two physics steps, so a touchdown can show up
+ * over two frames with a part-blended impact. The kick is topped up to the
+ * full impact for a short window after touchdown instead of given once.
  */
 export class KneeSpring {
   value = 0;
   private vel = 0;
-  private lastY = 0;
-  private lastVy = 0;
+  private readonly lastVel = new Vector3();
   private wasAir = false;
+  private lastSinceLand = 0;
+  /** Seconds left in which the landing kick may still grow, and the kick given so far. */
+  private landing = 0;
+  private kicked = 0;
 
-  update(s: RiderState, dt: number, primed: boolean): number {
-    const vy = (s.pos.y - this.lastY) / dt;
-    const ay = primed && s.mode === 'ground' && !this.wasAir ? (vy - this.lastVy) / dt : 0;
+  update(s: RiderState, normal: Vector3, dt: number, primed: boolean): number {
     if (!primed) {
       this.value = 0;
       this.vel = 0;
+      this.landing = 0;
+      this.lastVel.set(s.vel.x, s.vel.y, s.vel.z);
+      this.wasAir = s.mode === 'air';
+      this.lastSinceLand = s.sinceLand;
+      return this.value;
     }
-    if (primed && this.wasAir && s.mode === 'ground') this.vel -= Math.min(MOTION.maxLandKick, s.landImpact * MOTION.landKick);
+    const dvx = s.vel.x - this.lastVel.x;
+    const dvy = s.vel.y - this.lastVel.y;
+    const dvz = s.vel.z - this.lastVel.z;
+    this.lastVel.set(s.vel.x, s.vel.y, s.vel.z);
+    // A touchdown: the mode turned to ground, or a whole hop fell between two frames.
+    const touchdown = s.mode === 'ground' && (this.wasAir || s.sinceLand < this.lastSinceLand - 1e-6);
+    if (touchdown && this.landing <= 0) {
+      this.landing = MOTION.landWindow;
+      this.kicked = 0;
+    }
+    this.wasAir = s.mode === 'air';
+    this.lastSinceLand = s.sinceLand;
+    let an = 0;
+    if (s.mode === 'ground' && this.landing > 0) {
+      const kick = Math.max(0, Math.min(MOTION.maxLandKick, s.landImpact * MOTION.landKick) - this.kicked);
+      this.vel -= kick;
+      this.kicked += kick;
+      this.landing -= dt;
+    } else if (s.mode === 'ground') {
+      an = Math.max(-30, Math.min(30, (dvx * normal.x + dvy * normal.y + dvz * normal.z) / dt));
+    } else {
+      this.landing = 0;
+    }
+
     const k = MOTION.kneeStiffness;
     const c = 2 * Math.sqrt(k) * MOTION.kneeDamping;
-    const force = -k * this.value - c * this.vel - Math.max(-30, Math.min(30, ay)) * MOTION.terrainAbsorb * k;
-    this.vel += force * dt;
-    this.value = Math.max(MOTION.kneeMin, Math.min(MOTION.kneeMax, this.value + this.vel * dt));
-    this.lastVy = vy;
-    this.lastY = s.pos.y;
-    this.wasAir = s.mode === 'air';
+    const push = -an * MOTION.terrainAbsorb * k;
+    const n = springSteps(dt);
+    const h = dt / n;
+    for (let i = 0; i < n; i++) {
+      const over = this.value < MOTION.kneeMin ? this.value - MOTION.kneeMin : this.value > MOTION.kneeMax ? this.value - MOTION.kneeMax : 0;
+      const stop = over === 0 ? 0 : -MOTION.kneeStop * k * over - 2 * c * this.vel;
+      this.vel += h * (-k * this.value - c * this.vel + push + stop);
+      this.value += h * this.vel;
+    }
     return this.value;
   }
 }
 
-/** A spring per hand, swung by the body's acceleration seen in the body frame. */
+/**
+ * A spring per hand, swung by what the body does: a change in the body's
+ * velocity (a landing, an edge change, gravity in the air) kicks each hand the
+ * other way in the body frame, then it settles back. The kick is the velocity
+ * change itself, capped per frame, so the swing is the same at any frame rate.
+ */
 export class ArmSprings {
   readonly x: readonly [Vector3, Vector3] = [new Vector3(), new Vector3()];
   private readonly v: readonly [Vector3, Vector3] = [new Vector3(), new Vector3()];
   private readonly lastVel = new Vector3();
-  private readonly accel = new Vector3();
+  private readonly kick = new Vector3();
   private readonly inv = new Quaternion();
 
   update(s: RiderState, bodyQ: Quaternion, dt: number, primed: boolean): void {
-    if (!primed) this.lastVel.set(s.vel.x, s.vel.y, s.vel.z);
-    this.accel.set(s.vel.x - this.lastVel.x, s.vel.y - this.lastVel.y, s.vel.z - this.lastVel.z).divideScalar(dt);
-    if (this.accel.length() > 60) this.accel.setLength(60);
+    if (!primed) {
+      this.lastVel.set(s.vel.x, s.vel.y, s.vel.z);
+      for (const x of this.x) x.set(0, 0, 0);
+      for (const v of this.v) v.set(0, 0, 0);
+    }
+    this.kick.set(s.vel.x - this.lastVel.x, s.vel.y - this.lastVel.y, s.vel.z - this.lastVel.z).clampLength(0, MOTION.armKickMax);
     this.lastVel.set(s.vel.x, s.vel.y, s.vel.z);
-    const local = this.accel.applyQuaternion(this.inv.copy(bodyQ).invert());
+    const local = this.kick.applyQuaternion(this.inv.copy(bodyQ).invert());
     const ka = MOTION.armStiffness;
     const ca = 2 * Math.sqrt(ka) * MOTION.armDamping;
+    const n = springSteps(dt);
+    const h = dt / n;
     for (let k = 0; k < 2; k++) {
       const x = this.x[k] as Vector3;
       const v = this.v[k] as Vector3;
-      v.addScaledVector(x, -ka * dt).addScaledVector(v, -ca * dt).addScaledVector(local, -MOTION.armInertia * ka * dt);
-      x.addScaledVector(v, dt);
-      if (x.length() > MOTION.armMax) x.setLength(MOTION.armMax);
+      v.addScaledVector(local, -MOTION.armInertia * ka);
+      for (let i = 0; i < n; i++) {
+        v.addScaledVector(x, -ka * h).addScaledVector(v, -ca * h);
+        x.addScaledVector(v, h);
+        const len = x.length();
+        if (len > MOTION.armMax) {
+          x.multiplyScalar(MOTION.armMax / len);
+          // At full reach the hand stops moving further out, so it does not stick there.
+          const out = v.dot(x) / (MOTION.armMax * MOTION.armMax);
+          if (out > 0) v.addScaledVector(x, -out);
+        }
+      }
     }
   }
 }
@@ -290,10 +387,43 @@ const FINGER_CURL = [0.95, 1.2, 0.85] as const;
 export interface FingerBone {
   readonly index: number;
   readonly axis: Vector3;
+  /** Bend at a fist, radians. */
   readonly curl: number;
+  /** Bend of the relaxed open hand, radians. */
+  readonly rest: number;
   /** +1 left hand, -1 right. */
   readonly side: 1 | -1;
+  /** How much faster than the fist value this bone closes (1 for fingers, THUMB_LEAD for the thumb). */
+  readonly lead: number;
+  /**
+   * Thumb base only: its turns in the bone's bind frame when relaxed and at a
+   * full fist; the bone slerps between them as the hand closes (`axis`, `curl`
+   * and `rest` are unused).
+   */
+  readonly turn?: { readonly relaxed: Quaternion; readonly fist: Quaternion };
 }
+
+/**
+ * The thumb. The base body's bind pose has it splayed out of the palm, and its
+ * root sits 8 cm behind the knuckles, so a thumb that swings under the palm
+ * ends up below the fingers instead of across them. Each end of its motion is
+ * a direction for the whole thumb in the hand's frame (along the fingers,
+ * towards the little finger, out of the palm): relaxed, it lies along the side
+ * of the index finger at the palm; at a fist it runs forward just in front of
+ * the curled fingers and its two outer joints wrap across their middle
+ * phalanges, so a glove closes round a pole or a board edge with the thumb
+ * over the fingers. It closes faster than the fingers curl (`THUMB_LEAD`), so
+ * even a loose grip reads as a closed hand.
+ */
+const THUMB_RELAXED = { along: 1, across: -0.15, palm: -0.04 } as const;
+const THUMB_FIST = { along: 1, across: 0.15, palm: 0.85 } as const;
+const THUMB_CURL = [
+  { rest: 0.45, fist: 0.5 },
+  { rest: 0.6, fist: 0.75 },
+] as const;
+/** How much faster the thumb closes than the fingers: it is fully closed at a fist of 1 / THUMB_LEAD. */
+const THUMB_LEAD = 1.3;
+const PALM = new Vector3(0, -1, 0);
 
 /** Finger and thumb joints with their curl axes, both hands. */
 export function fingerBones(rig: Rig): FingerBone[] {
@@ -307,21 +437,51 @@ export function fingerBones(rig: Rig): FingerBone[] {
     for (const f of FINGERS) {
       for (let k = 1; k <= 3; k++) {
         const idx = rig.index(`${f}_0${k}_${s}`);
-        out.push({ index: idx, axis: localAxis(rig, idx, axisModel), curl: FINGER_CURL[k - 1] ?? 1, side });
+        out.push({ index: idx, axis: localAxis(rig, idx, axisModel), curl: FINGER_CURL[k - 1] ?? 1, rest: 0, side, lead: 1 });
       }
     }
+    // The thumb's outer joints bend towards the little finger, across the knuckles; its base
+    // turns the bind thumb (root to tip) onto THUMB_RELAXED or THUMB_FIST in the hand's frame.
+    const towardPinky = bonePos(rig, `pinky_01_${s}`).sub(bonePos(rig, `index_01_${s}`)).normalize();
+    const base = rig.index(`thumb_01_${s}`);
+    const along = bonePos(rig, `middle_01_${s}`).sub(bonePos(rig, `hand_${s}`)).normalize();
+    const across = towardPinky.clone().addScaledVector(along, -towardPinky.dot(along)).normalize();
+    const outOfPalm = along.clone().cross(across).normalize();
+    if (outOfPalm.dot(PALM) < 0) outOfPalm.negate();
+    const toLocal = (rig.bindQ[base] as Quaternion).clone().invert();
+    const bindDir = bonePos(rig, `thumb_04_leaf_${s}`)
+      .sub(rig.bindP[base] as Vector3)
+      .normalize()
+      .applyQuaternion(toLocal);
+    const turnTo = (d: { readonly along: number; readonly across: number; readonly palm: number }): Quaternion =>
+      new Quaternion().setFromUnitVectors(
+        bindDir,
+        along.clone().multiplyScalar(d.along).addScaledVector(across, d.across).addScaledVector(outOfPalm, d.palm).normalize().applyQuaternion(toLocal),
+      );
+    const turn = { relaxed: turnTo(THUMB_RELAXED), fist: turnTo(THUMB_FIST) };
+    out.push({ index: base, axis: new Vector3(1, 0, 0), curl: 0, rest: 0, side, lead: THUMB_LEAD, turn });
     for (let k = 2; k <= 3; k++) {
       const idx = rig.index(`thumb_0${k}_${s}`);
-      out.push({ index: idx, axis: localAxis(rig, idx, axisModel), curl: 0.45, side });
+      const dir = bonePos(rig, k === 3 ? `thumb_04_leaf_${s}` : `thumb_0${k + 1}_${s}`).sub(rig.bindP[idx] as Vector3).normalize();
+      const bend = THUMB_CURL[k - 2] ?? THUMB_CURL[0];
+      out.push({ index: idx, axis: localAxis(rig, idx, dir.cross(towardPinky).normalize()), curl: bend.fist, rest: bend.rest, side, lead: THUMB_LEAD });
     }
   }
   return out;
 }
 
+/** A copy of a bone's bind position in model space. */
+function bonePos(rig: Rig, name: string): Vector3 {
+  return (rig.bindP[rig.index(name)] as Vector3).clone();
+}
+
 export function curlFingers(rig: Rig, bones: readonly FingerBone[], fistLeft: number, fistRight: number = fistLeft): void {
   for (const b of bones) {
-    const f = Math.max(0, Math.min(1, b.side === 1 ? fistLeft : fistRight));
-    rig.extraLocal[b.index]?.setFromAxisAngle(b.axis, b.curl * f);
+    const f = Math.max(0, Math.min(1, (b.side === 1 ? fistLeft : fistRight) * b.lead));
+    const q = rig.extraLocal[b.index];
+    if (!q) continue;
+    if (b.turn) q.slerpQuaternions(b.turn.relaxed, b.turn.fist, f);
+    else q.setFromAxisAngle(b.axis, b.rest + (b.curl - b.rest) * f);
   }
 }
 
