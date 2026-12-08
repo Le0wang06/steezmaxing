@@ -11,7 +11,7 @@
 # (lever, bail and catch ladder) over the instep.
 #
 # Bindings are built round the boot they hold, then moved into the board's
-# frame by boards.py: baseplate, heel hoop, highback, a padded ankle strap and
+# frame by board_gear.py: baseplate, heel hoop, highback, a padded ankle strap and
 # a toe strap, each strap with a ratchet on the outside of the foot.
 
 import math
