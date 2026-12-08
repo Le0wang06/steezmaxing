@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SUN_WHITE_BALANCE, sunLightColour } from '../../src/render/atmosphere.ts';
-import { SHAPE_AMOUNT, SHAPE_PIVOT, highlightShape } from '../../src/render/grade.ts';
+import { SHAPE_LIFT, SHAPE_PIVOT, highlightShape } from '../../src/render/grade.ts';
 
 const encode = (c: number): number => (c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055);
 const decode = (y: number): number => (y <= 0.04045 ? y / 12.92 : Math.pow((y + 0.055) / 1.055, 2.4));
@@ -22,15 +22,24 @@ describe('highlightShape', () => {
       expect(out).toBeLessThanOrEqual(1);
       prev = out;
     }
-    expect(SHAPE_AMOUNT * 0.446).toBeLessThan(1);
   });
 
-  it('stretches the sunlit-snow band: a slope 6 levels darker than the pivot comes out about 11 darker', () => {
+  it('stretches the sunlit-snow band: two slopes 6 levels apart about the pivot come out about 11 apart', () => {
     const at = (y: number) => encode(highlightShape(decode(y))) * 255;
-    expect(at(SHAPE_PIVOT)).toBeCloseTo(SHAPE_PIVOT * 255, 3);
-    const d = SHAPE_PIVOT * 255 - at(SHAPE_PIVOT - 6 / 255);
+    expect(at(SHAPE_PIVOT) - SHAPE_PIVOT * 255).toBeCloseTo(SHAPE_LIFT * 255, 3);
+    const d = at(SHAPE_PIVOT + 3 / 255) - at(SHAPE_PIVOT - 3 / 255);
     expect(d).toBeGreaterThan(10);
     expect(d).toBeLessThan(12);
+  });
+
+  it('keeps the band about where it was: averaged over sRGB 170 to 250 it moves by under 4 levels', () => {
+    let sum = 0;
+    let n = 0;
+    for (let v = 170; v <= 250; v++) {
+      sum += encode(highlightShape(decode(v / 255))) * 255 - v;
+      n++;
+    }
+    expect(Math.abs(sum / n)).toBeLessThan(4);
   });
 });
 
