@@ -46,6 +46,55 @@ Measured on the presets: Whistler's whole line is the course (4,620 m long,
 peaks drop more than 2,000 m, so their courses stop at the 2,000 m mark. Par on
 Whistler works out to 4:00 (4,620 m at 19.5 m/s, rounded up to 5 s).
 
+## Kickers (`src/game/kickers.ts`, `KICKER`)
+
+Every race course has two to four snow kickers on the line the autopilot rides, each between two gates. A
+kicker is part of the ground: the physics height and normal are the terrain's plus a formula
+(`KickerSet.deltaAt`, `tiltNormal`), so the rider really leaves the snow at the lip and lands on the tail.
+The terrain grid is 13 to 19 m per pixel, too coarse for a 9 m ramp, which is why the jump is a formula on
+top of it and not an edit of the grid. `src/render/kickers.ts` draws the same formula as a snow mesh a few
+centimetres above the terrain; it meets the terrain along its edges, where the bump is zero.
+
+| Part | Value |
+|---|---|
+| Ramp | 9 m long, a cubic that curls up towards the lip (the ramp's pitch at the lip is within 4 degrees of the approach slope, or steeper) |
+| Lip height | 0.9 to 1.2 m by kicker number, scaled down on steeper ground (down to 0.85x) |
+| Backside | a step down of 45% of the lip height right behind the lip (so any rider carrying the ramp's direction leaves the snow in the very step that crosses it), then the bump eases to the ground over a 38 m tail |
+| Width | 10 m (5 m either side), flat across the middle 6 m |
+| Count | one per 1,100 m of course, at least 2 and at most 4, at least 300 m apart, first lip 280 m down the line |
+
+Placement is deterministic (no randomness): it tries a lip every 10 m along the ridden line and keeps the
+spots that pass every check, taking the best one in each stretch of the course. The checks, loosened in
+three tiers only if a mountain has no spot that passes the strict ones (the check prints each mountain's
+worst tier used):
+
+- the natural slope over the 30 m before the ramp is 12 to 28 degrees (9 to 32, then 7 to 34);
+- the landing window, 10 to 38 m past the lip (28 m long, with the kicker in place), is steeper than the
+  approach by at least 1.5 degrees (0.5, then -1), no steeper than 38 degrees (40, 42), and falls on every
+  4 m piece (at least 5, 3, 1 degrees), so there is no bench or counter-slope to land on;
+- the approach is within 1.2 m of a straight line (2.0, 3.0), and the ground is within 14 degrees of level
+  across the kicker (18, 22);
+- every point of the footprint, from the ramp's start to the end of the tail, is within 19 m of the course
+  line (the forest is cleared 22 m either side) and clear of every tree the course's tree index reports;
+- no gate stands within 30 m before the ramp or 15 m after the tail.
+
+Riding it: a rider carrying about 11 m/s or more leaves at the lip with 1.4 to 3 s of air at race speeds
+(20 to 25 m/s) and lands 25 to 55 m past it. A slower rider rolls over it. Any trick scores through the
+combo exactly as anywhere else.
+
+**Kicker bonus (`src/game/run.ts`, `RULES`).** A clean landing after a take-off from a kicker that stayed in
+the air at least 0.6 s takes 0.5 s off the final time (at most 2 s on a course of four). A sketchy landing
+or a wipeout earns nothing, and free ride has no bonus. A banner shows "Clean kicker landing -0.5 s", and
+the results line says how many landings were taken off, next to any missed-gate penalty. Final time =
+clock + 5 s x missed gates - 0.5 s x clean kicker landings.
+
+**Autopilot.** With the course's kickers it lines up on a ramp's axis from 45 m out (no braking, a tuck if it is
+under 17 m/s), takes it straight and does the air its kicker calls for, picked from the kicker's number and
+place so the same mountain always gets the same ones: an indy, a method, a melon, or a 360 with one of
+those grabs (it never does a half turn, which would land it backwards). `npm run check:mountains` prints
+the kicker count, the airs taken, the tricks scored and the longest air for both disciplines, and fails a
+mountain if the autopilot does not take every kicker and land a trick off each.
+
 ## Race rules (`src/game/run.ts`, `RULES`)
 
 A gate is a line across the slope. Each physics step checks whether the rider's
@@ -62,7 +111,7 @@ path crossed the next gate line from uphill to downhill.
   the flags, or restart." The next-gate arrow keeps pointing at the gate. There
   is no forced reset.
 
-Final time = clock + 5 s x missed gates. Results show both parts.
+Final time = clock + 5 s x missed gates - the kicker bonus (below). Results show the parts.
 
 ## Tricks and the combo (`src/game/run.ts`)
 

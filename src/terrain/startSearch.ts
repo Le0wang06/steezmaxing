@@ -29,6 +29,13 @@ export const STEEP_DEG = 40;
 export const MAX_LINE_CLIFF_M = 40;
 /** A start whose race line drops less than this is not offered. */
 export const MIN_START_VERTICAL_M = 600;
+/**
+ * A strong start: the rider is on a real slope from the first second, not on a plateau that rolls over later.
+ * The first 120 m of the line average at least this slope, and the line has dropped at least these metres
+ * after 120 m and 250 m of it. The search insists on all three first and relaxes them only for a mountain
+ * with no start that meets them.
+ */
+export const STRONG_START = { openingDeg: 16, dropAt120M: 40, dropAt250M: 80 } as const;
 /** Gates and the finish must stand on ground gentler than this. */
 export const MAX_GATE_SLOPE_DEG = 46;
 
@@ -52,6 +59,23 @@ export interface SearchOptions {
   readonly maxBelowM?: number;
   /** Lowest start slope, degrees (a start must roll off by itself). */
   readonly minSlopeDeg?: number;
+  /** Also require a strong start (STRONG_START). Default true. */
+  readonly strong?: boolean;
+}
+
+/** Vertical metres the line has dropped after `lengthM` metres of it (the whole drop if it is shorter). */
+export function dropAfter(line: FallLine, lengthM: number): number {
+  const pts = line.points;
+  const first = pts[0];
+  if (!first) return 0;
+  let run = 0;
+  let prev = first;
+  for (const p of pts) {
+    run += Math.hypot(p.x - prev.x, p.z - prev.z);
+    if (run >= lengthM) return first.y - p.y;
+    prev = p;
+  }
+  return first.y - prev.y;
 }
 
 export function assessFallLine(hm: Heightmap, line: FallLine): LineQuality {
@@ -122,7 +146,7 @@ export function startAt(hm: Heightmap, x: number, z: number): StartSpot {
   };
 }
 
-function evaluate(hm: Heightmap, summit: Summit, x: number, z: number, minGates: number): StartPick | null {
+function evaluate(hm: Heightmap, summit: Summit, x: number, z: number, minGates: number, strong: boolean): StartPick | null {
   const y = hm.heightAt(x, z);
   if (y < 5) return null;
   const spot = startAt(hm, x, z);
@@ -131,6 +155,7 @@ function evaluate(hm: Heightmap, summit: Summit, x: number, z: number, minGates:
   if (!end || end.y < 1) return null;
   const quality = assessFallLine(hm, line);
   if (quality.openingSlopeDeg < 8 || quality.cliffM > MAX_LINE_CLIFF_M) return null;
+  if (strong && (quality.openingSlopeDeg < STRONG_START.openingDeg || dropAfter(line, 120) < STRONG_START.dropAt120M || dropAfter(line, 250) < STRONG_START.dropAt250M)) return null;
   const course = buildCourse(line.points);
   if (!course || course.gates.length < minGates) return null;
   for (const g of [...course.gates, course.finish]) {
@@ -178,7 +203,7 @@ export function searchStart(hm: Heightmap, summit: Summit, options: SearchOption
     const below = summit.height - hm.heightAt(x, z);
     if (below < -40 || below > maxBelow) return;
     if (!startable(hm, x, z, minSlope)) return;
-    const pick = evaluate(hm, summit, x, z, 3);
+    const pick = evaluate(hm, summit, x, z, 3, options.strong ?? true);
     if (pick && (!best || pick.score > best.score)) best = pick;
   };
   for (let j = cj - r; j <= cj + r; j += step) for (let i = ci - r; i <= ci + r; i += step) consider(i, j);
@@ -202,11 +227,11 @@ const WOBBLE_M = 2.5;
  * itself and four neighbours WOBBLE_M away; the best of those wins. Null when no
  * point nearby has a line that holds up.
  */
-export function refineStart(hm: Heightmap, summit: Summit, x: number, z: number): StartPick | null {
-  return settle(hm, summit, x, z, 12, 3) ?? settle(hm, summit, x, z, 45, 5) ?? settle(hm, summit, x, z, 120, 8);
+export function refineStart(hm: Heightmap, summit: Summit, x: number, z: number, strong = true): StartPick | null {
+  return settle(hm, summit, x, z, 12, 3, strong) ?? settle(hm, summit, x, z, 45, 5, strong) ?? settle(hm, summit, x, z, 120, 8, strong);
 }
 
-function settle(hm: Heightmap, summit: Summit, x: number, z: number, reachM: number, stepM: number): StartPick | null {
+function settle(hm: Heightmap, summit: Summit, x: number, z: number, reachM: number, stepM: number, strong: boolean): StartPick | null {
   let best: { robust: number; pick: StartPick } | null = null;
   const n = Math.floor(reachM / stepM);
   for (let j = -n; j <= n; j++) {
@@ -214,7 +239,7 @@ function settle(hm: Heightmap, summit: Summit, x: number, z: number, reachM: num
       const cx = x + i * stepM;
       const cz = z + j * stepM;
       if (!startable(hm, cx, cz, 10)) continue;
-      const here = evaluate(hm, summit, cx, cz, 3);
+      const here = evaluate(hm, summit, cx, cz, 3, strong);
       if (!here) continue;
       let robust = here.score;
       for (const [dx, dz] of [
@@ -223,7 +248,7 @@ function settle(hm: Heightmap, summit: Summit, x: number, z: number, reachM: num
         [0, WOBBLE_M],
         [0, -WOBBLE_M],
       ] as const) {
-        const near = evaluate(hm, summit, cx + dx, cz + dz, 3);
+        const near = evaluate(hm, summit, cx + dx, cz + dz, 3, strong);
         robust = Math.min(robust, near ? near.score : -Infinity);
       }
       if (Number.isFinite(robust) && (!best || robust > best.robust)) best = { robust, pick: here };

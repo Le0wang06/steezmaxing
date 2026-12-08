@@ -13,6 +13,9 @@ export type GateState = 'pending' | 'passed' | 'missed';
 export const RULES = {
   /** Seconds added to the race time for each missed gate. */
   missPenaltyS: 5,
+  /** Seconds taken off the race time for each clean landing of a kicker jump that stayed in the air at least kickerMinAirS. */
+  kickerBonusS: 0.5,
+  kickerMinAirS: 0.6,
   /** Each trick landed in a chain adds this much to the multiplier. */
   comboStep: 0.5,
   maxMultiplier: 4,
@@ -43,7 +46,9 @@ export interface RunResult {
   /** Seconds on the clock, without penalties. */
   readonly rawTime: number;
   readonly penaltyTime: number;
-  /** rawTime + penaltyTime: the time that ranks. */
+  /** Seconds taken off for clean kicker landings (0 without any). */
+  readonly bonusTime: number;
+  /** rawTime + penaltyTime - bonusTime: the time that ranks. */
   readonly time: number;
   readonly score: number;
   readonly gatesPassed: number;
@@ -80,6 +85,10 @@ export class RaceRun {
   topSpeed = 0;
   airTime = 0;
   biggestSpin = 0;
+  /** Seconds off the final time for clean kicker landings. */
+  bonusTime = 0;
+  /** Clean kicker landings that earned the bonus. */
+  kickerLandings = 0;
   bestTrick: { name: string; points: number } | null = null;
   /** Seconds left before the chain ends; 0 when there is no chain. */
   comboLeft = 0;
@@ -107,6 +116,8 @@ export class RaceRun {
     this.topSpeed = 0;
     this.airTime = 0;
     this.biggestSpin = 0;
+    this.bonusTime = 0;
+    this.kickerLandings = 0;
     this.bestTrick = null;
     this.comboLeft = 0;
     this.finished = false;
@@ -195,6 +206,17 @@ export class RaceRun {
   }
 
   /**
+   * A landing after a jump off a kicker: a clean one that stayed in the air long enough takes
+   * RULES.kickerBonusS off the final time. Returns the seconds taken off (0 when it earns none).
+   */
+  kickerLanding(clean: boolean, airTime: number): number {
+    if (this.finished || this.mode !== 'race' || !clean || !(airTime >= RULES.kickerMinAirS)) return 0;
+    this.bonusTime += RULES.kickerBonusS;
+    this.kickerLandings += 1;
+    return RULES.kickerBonusS;
+  }
+
+  /**
    * Scores a landed trick worth `base` points through the combo; `name` feeds
    * the best-trick stat. Returns what was awarded.
    */
@@ -229,7 +251,8 @@ export class RaceRun {
       mode: this.mode,
       rawTime: this.time,
       penaltyTime: this.penaltyTime,
-      time: this.time + this.penaltyTime,
+      bonusTime: this.bonusTime,
+      time: this.time + this.penaltyTime - this.bonusTime,
       score: this.score,
       gatesPassed: this.gatesPassed,
       gatesMissed: this.gatesMissed,

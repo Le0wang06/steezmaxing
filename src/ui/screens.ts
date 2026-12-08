@@ -46,10 +46,13 @@ export class ResultsScreen {
     this.title.textContent = u?.newBestTime && u.previous?.time != null ? 'New best time' : u?.newBestTime ? 'First finish' : 'Finished';
 
     this.time.textContent = formatTime(r.time);
-    this.timeDetail.textContent =
+    const detail =
       r.gatesMissed > 0
         ? `${formatTime(r.rawTime)} on the clock + ${r.gatesMissed} missed ${r.gatesMissed === 1 ? 'gate' : 'gates'} x ${RULES.missPenaltyS} s`
         : 'Every gate, no penalties';
+    const bonuses = Math.round(r.bonusTime / RULES.kickerBonusS);
+    this.timeDetail.textContent =
+      bonuses > 0 ? `${detail}, ${bonuses} clean ${bonuses === 1 ? 'landing' : 'landings'} off kickers - ${r.bonusTime.toFixed(1)} s` : detail;
     this.score.textContent = r.score.toLocaleString('en-US');
     this.scoreDetail.textContent = r.tricks === 0 ? 'No tricks landed' : `${r.tricks} ${r.tricks === 1 ? 'trick' : 'tricks'}, best combo ${r.bestChain}`;
 

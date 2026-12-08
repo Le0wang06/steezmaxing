@@ -26,7 +26,7 @@ class BrokenStorage implements StorageLike {
 }
 
 function race(time: number, score: number): RunResult {
-  return { mode: 'race', rawTime: time, penaltyTime: 0, time, score, gatesPassed: 5, gatesMissed: 0, gateCount: 5, bestChain: 1, tricks: 1, topSpeed: 20, airTime: 1, biggestSpin: 0, bestTrick: null };
+  return { mode: 'race', rawTime: time, penaltyTime: 0, bonusTime: 0, time, score, gatesPassed: 5, gatesMissed: 0, gateCount: 5, bestChain: 1, tricks: 1, topSpeed: 20, airTime: 1, biggestSpin: 0, bestTrick: null };
 }
 
 describe('personal bests', () => {

@@ -7,10 +7,13 @@
 //
 // With a race course (setCourse) it rides the race instead: gate to gate, aiming
 // at the middle of each opening, then through the finish. Free ride keeps the
-// demo above.
+// demo above. Given the course's kickers it lines up on each one, takes it straight,
+// does the air its number calls for (a grab, or a spin and a grab) and lands it.
 
 import type { Vec3Like } from '../terrain/heightmap.ts';
-import { directionAt, type Course, type CourseLine } from './course.ts';
+import type { Course, CourseLine } from './course.ts';
+import { NO_KICKERS, type Kicker, type KickerSet } from './kickers.ts';
+import { ridePath } from './ridePath.ts';
 import { PHYS, type Ground, type RiderInput, type RiderState } from './physics.ts';
 
 export interface AutopilotPlan {
@@ -92,41 +95,47 @@ export const COURSE_RIDE = {
   previewDistM: 90,
 } as const;
 
-/**
- * The line to ride: the course's centre line, each point moved sideways by the
- * offset the openings ask for there (interpolated between openings, back to the
- * middle at the finish). It passes through every opening and stays inside the
- * cleared forest corridor, where a straight chord between openings would not on a bend.
- */
-export function ridePath(course: Course): Array<{ x: number; z: number }> {
-  const gates = course.gates;
-  const out: Array<{ x: number; z: number }> = [];
-  for (const p of course.line) {
-    let offset = 0;
-    const first = gates[0];
-    const last = gates[gates.length - 1];
-    if (first && last) {
-      if (p.s <= first.s) offset = first.offset;
-      else if (p.s >= last.s) {
-        const t = course.length > last.s ? Math.min(1, (p.s - last.s) / (course.length - last.s)) : 1;
-        offset = last.offset * (1 - t);
-      } else {
-        for (let k = 1; k < gates.length; k++) {
-          const a = gates[k - 1];
-          const b = gates[k];
-          if (a && b && p.s <= b.s) {
-            offset = a.offset + ((b.offset - a.offset) * (p.s - a.s)) / (b.s - a.s);
-            break;
-          }
-        }
-      }
-    }
-    const { dx, dz } = directionAt(course.line, p.s);
-    // Right of travel is (-dz, dx), as in buildCourse.
-    out.push({ x: p.x - dz * offset, z: p.z + dx * offset });
-  }
-  return out;
+export { ridePath };
+
+/** What the autopilot does in the air off a kicker. */
+export interface AirTrick {
+  readonly name: string;
+  /** Degrees of spin: 0, or 360 (a half turn would land backwards, and the autopilot does not ride switch). */
+  readonly spinDeg: number;
+  /** Which grab: an indy (plain), a method (tuck held) or a melon (brake held). */
+  readonly grab: 'indy' | 'method' | 'melon';
 }
+
+export const AIR_TRICKS: readonly AirTrick[] = [
+  { name: 'indy', spinDeg: 0, grab: 'indy' },
+  { name: 'melon 360', spinDeg: 360, grab: 'melon' },
+  { name: 'method', spinDeg: 0, grab: 'method' },
+  { name: 'indy 360', spinDeg: 360, grab: 'indy' },
+  { name: 'melon', spinDeg: 0, grab: 'melon' },
+  { name: 'method 360', spinDeg: 360, grab: 'method' },
+];
+
+/** The trick for a kicker: its place on the mountain picks one from the list, the same one every run. */
+export function trickFor(k: Kicker): AirTrick {
+  const pick = (k.index * 5 + Math.round(k.s / 10)) % AIR_TRICKS.length;
+  return AIR_TRICKS[pick] ?? AIR_TRICKS[0]!;
+}
+
+/** Tuning for the approach to a kicker. */
+export const KICKER_RIDE = {
+  /** Lining up on the kicker's axis starts this far before its ramp, metres. */
+  alignFromM: 45,
+  /** The aim point on the axis sits this far ahead of the rider's own position along it, metres. */
+  aimAheadM: 14,
+  /** Tuck below this speed on the way in (m/s); a jump needs speed. */
+  tuckBelowMps: 17,
+  /** The back-up pop: hold the ollie from this far before the lip, let go this far past it (metres), and not later than popToM. */
+  popFromM: 1.2,
+  releaseAtM: 0.35,
+  popToM: 6,
+  /** Air time a spin needs before it is tried, by degrees, seconds (estimated at take-off). */
+  airNeeded: { 360: 1.5 } as Record<number, number>,
+} as const;
 
 export class Autopilot {
   readonly plan: AutopilotPlan;
@@ -137,6 +146,12 @@ export class Autopilot {
   private cursor = 0;
   /** Index of the gate being aimed at; gates.length means the finish. */
   private target = 0;
+  private kickers: KickerSet = NO_KICKERS;
+  /** Mode on the last call, to see the moment of take-off. */
+  private lastMode: RiderState['mode'] = 'ground';
+  /** The trick being done in the air off a kicker, or null (unplanned air: keep the board straight). */
+  private airTrick: AirTrick | null = null;
+  private airKicker: Kicker | null = null;
   private phase: Phase = 'straight';
   private phaseStart = 0;
   private spinAim = 0;
@@ -148,8 +163,12 @@ export class Autopilot {
   }
 
   /** Rides this race course gate to gate from now on (null: the free-ride demo). */
-  setCourse(course: Course | null): void {
+  setCourse(course: Course | null, kickers: KickerSet | null = null): void {
     this.course = course;
+    this.kickers = course && kickers ? kickers : NO_KICKERS;
+    this.airTrick = null;
+    this.airKicker = null;
+    this.lastMode = 'ground';
     this.target = 0;
     this.cursor = 0;
     this.path = course ? ridePath(course) : [];
@@ -161,6 +180,9 @@ export class Autopilot {
   }
 
   reset(): void {
+    this.airTrick = null;
+    this.airKicker = null;
+    this.lastMode = 'ground';
     this.target = 0;
     this.cursor = 0;
     this.phase = 'straight';
@@ -197,9 +219,16 @@ export class Autopilot {
   }
 
   /** One step of racing: aim at the next opening, tuck when lined up, carve when not. */
-  private readCourse(s: RiderState, course: Course): RiderInput {
+  private readCourse(s: RiderState, course: Course, ground: Ground): RiderInput {
     const input: RiderInput = { steer: 0, tuck: false, brake: false, jump: false, grab: false };
-    if (s.mode === 'crashed' || s.mode === 'air') return input;
+    const was = this.lastMode;
+    this.lastMode = s.mode;
+    if (s.mode === 'air') {
+      if (was !== 'air') this.beginKickerAir(s, ground);
+      if (this.airTrick) this.readKickerAir(s, ground, input);
+      return input;
+    }
+    if (s.mode === 'crashed') return input;
     const gates = course.gates;
     // A line is behind the rider once they are on its downhill side.
     const behind = (l: CourseLine): boolean => (s.pos.x - l.x) * l.dirX + (s.pos.z - l.z) * l.dirZ >= 0;
@@ -243,11 +272,70 @@ export class Autopilot {
       input.brake = true;
       input.tuck = false;
     }
+    this.lineUpOnKicker(s, input, speed);
     return input;
   }
 
+  /** Near a kicker's ramp: steer along its axis (no braking), and tuck if there is not speed enough to jump. */
+  private lineUpOnKicker(s: RiderState, input: RiderInput, speed: number): void {
+    const ahead = this.kickers.ahead(s.pos.x, s.pos.z, KICKER_RIDE.alignFromM);
+    if (!ahead) return;
+    const k = ahead.kicker;
+    // Aim at the point on the axis a little further along than the rider's own place on it.
+    const lipU = ahead.u - k.rampLen;
+    const along = lipU + KICKER_RIDE.aimAheadM;
+    const aimX = k.x + k.dirX * along;
+    const aimZ = k.z + k.dirZ * along;
+    const err = wrapAngle(Math.atan2(aimZ - s.pos.z, aimX - s.pos.x) - s.heading);
+    input.steer = Math.max(-1, Math.min(1, err * COURSE_RIDE.steerGain));
+    input.brake = false;
+    input.tuck = speed < KICKER_RIDE.tuckBelowMps;
+    // Back-up pop: a rider still on the snow just past the lip (the ramp's curve did not launch them) pops an ollie.
+    // Hold Space for the last metre of the ramp and let go a moment past the lip; it does nothing in the air.
+    if (lipU > -KICKER_RIDE.popFromM && lipU < KICKER_RIDE.popToM && speed > 8) input.jump = lipU < KICKER_RIDE.releaseAtM;
+  }
+
+  /** The moment the rider leaves the snow: off a kicker, pick its trick and aim the spin so the board ends on the travel line. */
+  private beginKickerAir(s: RiderState, ground: Ground): void {
+    this.airTrick = null;
+    this.airKicker = this.kickers.takeoffAt(s.pos.x, s.pos.z);
+    const k = this.airKicker;
+    if (!k) return;
+    let trick = trickFor(k);
+    // A spin needs air for the spin and the grab; with less than that, the grab alone.
+    const air = timeToLand(s, ground);
+    const need = KICKER_RIDE.airNeeded[trick.spinDeg] ?? 0;
+    if (trick.spinDeg > 0 && air < need) trick = AIR_TRICKS.find((t) => t.spinDeg === 0 && t.grab === trick.grab) ?? AIR_TRICKS[0]!;
+    this.airTrick = trick;
+    this.spinAim = wrapAngle(Math.atan2(s.vel.z, s.vel.x) - (s.heading - s.spin));
+  }
+
+  /** One step of the air off a kicker. */
+  private readKickerAir(s: RiderState, ground: Ground, input: RiderInput): void {
+    const trick = this.airTrick;
+    if (!trick) return;
+    const toLand = timeToLand(s, ground);
+    const holdGrab = (on: boolean): void => {
+      input.grab = on;
+      if (on && trick.grab === 'method') input.tuck = true;
+      if (on && trick.grab === 'melon') input.brake = true;
+    };
+    if (trick.spinDeg === 0) {
+      holdGrab(s.airTime > 0.2 && toLand > 0.3);
+      return;
+    }
+    // Spin to the right until the remaining yaw is what the spin will coast through; check it with the opposite
+    // steer if it is running long. The grab goes in early, while there is plenty of spin left to do.
+    const target = (trick.spinDeg * Math.PI) / 180;
+    const remaining = target + this.spinAim - s.spin;
+    const coast = Math.max(0, s.spinRate) / PHYS.spinDecay;
+    const grabbing = s.airTime > 0.15 && s.airTime < 0.5 && toLand > 0.45 && remaining > 1.2;
+    holdGrab(grabbing);
+    if (!grabbing) input.steer = remaining > coast + 0.03 ? 1 : remaining < coast - 0.12 ? -1 : 0;
+  }
+
   read(s: RiderState, ground: Ground): RiderInput {
-    if (this.course) return this.readCourse(s, this.course);
+    if (this.course) return this.readCourse(s, this.course, ground);
     const t = s.time;
     const p = this.plan;
     const input: RiderInput = { steer: 0, tuck: false, brake: false, jump: false, grab: false };

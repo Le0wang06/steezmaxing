@@ -23,7 +23,7 @@ import { courseEnd, courseVertical, refineStart, searchStart, startAt, assessFal
 import { findSummit } from '../src/terrain/startPoint.ts';
 import { lonLatToWorld, worldToLonLat } from '../src/terrain/terrainSpec.ts';
 import { loadTerrainNode } from './nodeTiles.ts';
-import { SEEDS, type Seed } from './mountain-seeds.ts';
+import { LEFT_OUT, SEEDS, type Seed } from './mountain-seeds.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = join(ROOT, 'src', 'config', 'mountainData.ts');
@@ -130,7 +130,11 @@ async function curate(seed: Seed, hit: WdHit): Promise<Outcome> {
   const summit = snapped ? found : findSummit(t1.near, t1.layout.spotX, t1.layout.spotZ, 300);
   const summitPos = worldToLonLat(t1.layout, summit.x, summit.z);
   const snapM = Math.hypot(summit.x - t1.layout.spotX, summit.z - t1.layout.spotZ);
-  const pick = searchStart(t1.near, summit, { radiusM: 2500 });
+  // A strong start (STRONG_START) first; a mountain with none keeps the best start it has.
+  const strongPick = searchStart(t1.near, summit, { radiusM: 2500 });
+  const strong = strongPick !== null;
+  const pick = strongPick ?? searchStart(t1.near, summit, { radiusM: 2500, strong: false });
+  if (!strong) process.stdout.write('[no strong start, relaxed] ');
   if (!pick) return { seed, data: null, reason: 'no start with a long enough fall line and room for gates' };
   const here = pick.spot;
   let startLonLat = worldToLonLat(t1.layout, here.x, here.z);
@@ -148,7 +152,7 @@ async function curate(seed: Seed, hit: WdHit): Promise<Outcome> {
     const at = lonLatToWorld(t.layout, startLonLat.lon, startLonLat.lat);
     if (!t.near.contains(at.x, at.z, 200)) return { seed, data: null, reason: 'start fell outside the recentred window' };
     // Settle on a start in this window whose race line survives a few metres of nudging.
-    const settled = refineStart(t.near, { x: at.x, z: at.z, height: summit.height }, at.x, at.z);
+    const settled = refineStart(t.near, { x: at.x, z: at.z, height: summit.height }, at.x, at.z, strong) ?? (strong ? refineStart(t.near, { x: at.x, z: at.z, height: summit.height }, at.x, at.z, false) : null);
     if (!settled) return { seed, data: null, reason: 'no stable start in the recentred window' };
     const moved = worldToLonLat(t.layout, settled.spot.x, settled.spot.z);
     startLonLat = { lon: round5(moved.lon), lat: round5(moved.lat) };
@@ -194,7 +198,7 @@ async function curate(seed: Seed, hit: WdHit): Promise<Outcome> {
 }
 
 const only = new Set(process.argv.slice(2));
-const seeds = SEEDS.filter((s) => only.size === 0 || only.has(s.id));
+const seeds = SEEDS.filter((s) => (only.size === 0 && !(s.id in LEFT_OUT)) || only.has(s.id));
 const cache = await readCache();
 await mkdir(dirname(WD_CACHE), { recursive: true });
 const outcomes: Outcome[] = [];

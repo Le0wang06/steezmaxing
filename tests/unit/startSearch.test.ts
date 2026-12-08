@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { compassDeg } from '../../src/config/mountainTypes.ts';
 import { Heightmap } from '../../src/terrain/heightmap.ts';
 import { findSummit } from '../../src/terrain/startPoint.ts';
-import { CLIFF_DEG, assessFallLine, courseEnd, courseVertical, searchStart, startAt } from '../../src/terrain/startSearch.ts';
+import { CLIFF_DEG, STRONG_START, assessFallLine, courseEnd, courseVertical, dropAfter, searchStart, startAt } from '../../src/terrain/startSearch.ts';
 import { layoutFor, lonLatToWorld, worldToLonLat } from '../../src/terrain/terrainSpec.ts';
 
 const SIZE = 321;
@@ -25,6 +25,47 @@ function lopsided(): Heightmap {
     return 3200 - east * tan(24) - west * tan(70) - Math.abs(z) * 0.1 * tan(20);
   });
 }
+
+describe('a strong start', () => {
+  /** A shelf: a 12 degree plateau for the first 600 m east of the summit, then 28 degrees. */
+  function shelf(): Heightmap {
+    return build((x) => {
+      const east = Math.max(0, x);
+      return 3200 - Math.min(east, 600) * tan(12) - Math.max(0, east - 600) * tan(28);
+    });
+  }
+
+  it('measures the drop after a length of line', () => {
+    const hm = shelf();
+    const line = startAt(hm, 100, 0).fallLine;
+    expect(dropAfter(line, 120)).toBeCloseTo(120 * tan(12), 0);
+    expect(dropAfter(line, 120)).toBeLessThan(STRONG_START.dropAt120M);
+    expect(dropAfter(line, 250)).toBeLessThan(STRONG_START.dropAt250M);
+  });
+
+  it('keeps a start off a shelf that rolls over later when the slope below is as good, and falls back to the shelf when it must', () => {
+    const hm = shelf();
+    const summit = findSummit(hm, 0, 0, 300);
+    const strong = searchStart(hm, summit, { radiusM: 1800 });
+    expect(strong).not.toBeNull();
+    if (strong) {
+      expect(dropAfter(strong.spot.fallLine, 120)).toBeGreaterThanOrEqual(STRONG_START.dropAt120M);
+      expect(dropAfter(strong.spot.fallLine, 250)).toBeGreaterThanOrEqual(STRONG_START.dropAt250M);
+      expect(strong.quality.openingSlopeDeg).toBeGreaterThanOrEqual(STRONG_START.openingDeg);
+      // It starts on the steep part, past the shelf, not on the plateau.
+      expect(strong.spot.x).toBeGreaterThan(450);
+    }
+    const lenient = searchStart(hm, summit, { radiusM: 1800, strong: false });
+    expect(lenient).not.toBeNull();
+    expect(lenient && strong ? lenient.score >= strong.score : true).toBe(true);
+  });
+
+  it('is not offered on a mountain that is gentle all the way down', () => {
+    const hm = build((x) => 3200 - Math.max(0, x) * tan(13));
+    const summit = findSummit(hm, 0, 0, 300);
+    expect(searchStart(hm, summit, { radiusM: 1800 })).toBeNull();
+  });
+});
 
 describe('searchStart', () => {
   it('starts on the rideable side of a lopsided summit and finds the long run', () => {

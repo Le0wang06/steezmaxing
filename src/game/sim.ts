@@ -7,6 +7,7 @@ import type { Heightmap } from '../terrain/heightmap.ts';
 import { EDGE_MARGIN_M, type StartSpot } from '../terrain/startPoint.ts';
 import { createRider, crashRider, speedOf, stepRider, type Ground, type RiderEvent, type RiderInput, type RiderState } from './physics.ts';
 import type { Discipline } from './discipline.ts';
+import { NO_KICKERS, type KickerSet } from './kickers.ts';
 import { TrickScorer, type Callout } from './tricks.ts';
 
 export const SIM_DT = 1 / 120;
@@ -20,6 +21,8 @@ export class GameSim {
   /** Snowboard or skis for the next restart. */
   discipline: Discipline = 'snowboard';
   private readonly trees: TreeIndex | null;
+  /** The jumps of the race course: part of the ground the rider rides (heights and normals), laid after the terrain loads. */
+  private kickerSet: KickerSet = NO_KICKERS;
   private readonly events: RiderEvent[] = [];
   /** Callouts produced by the last step (reused array). */
   readonly callouts: Callout[] = [];
@@ -30,11 +33,36 @@ export class GameSim {
     this.start = start;
     this.trees = trees;
     this.ground = {
-      heightAt: (x, z) => this.nearMap.heightAt(x, z),
-      normalAt: (x, z, out) => this.nearMap.normalAt(x, z, out),
+      heightAt: (x, z) => this.nearMap.heightAt(x, z) + this.kickerSet.deltaAt(x, z),
+      normalAt: (x, z, out) => {
+        if (this.kickerSet.inZone(x, z)) {
+          // Around a kicker the normal is that of the real surface (a metre either side), so the rider's line and
+          // the ground agree to the millimetre and the lip launches them every time.
+          const d = 0.5;
+          const hx = (this.nearMap.heightAt(x + d, z) - this.nearMap.heightAt(x - d, z)) / (2 * d);
+          const hz = (this.nearMap.heightAt(x, z + d) - this.nearMap.heightAt(x, z - d)) / (2 * d);
+          const len = Math.hypot(hx, 1, hz);
+          out.x = -hx / len;
+          out.y = 1 / len;
+          out.z = -hz / len;
+        } else {
+          this.nearMap.normalAt(x, z, out);
+        }
+        this.kickerSet.tiltNormal(x, z, out);
+        return out;
+      },
       inBounds: (x, z) => this.nearMap.contains(x, z, EDGE_MARGIN_M),
     };
     this.rider = this.freshRider();
+  }
+
+  /** The jumps on the course. */
+  get kickers(): KickerSet {
+    return this.kickerSet;
+  }
+
+  setKickers(set: KickerSet | null): void {
+    this.kickerSet = set ?? NO_KICKERS;
   }
 
   /** The heightmap the rider is on. */

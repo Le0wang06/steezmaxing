@@ -3,8 +3,9 @@
 
 import { Autopilot } from '../src/game/autopilot.ts';
 import { buildCourse, type Course } from '../src/game/course.ts';
+import { NO_KICKERS, type KickerSet } from '../src/game/kickers.ts';
 import type { Discipline } from '../src/game/discipline.ts';
-import { speedOf } from '../src/game/physics.ts';
+import { PHYS, speedOf } from '../src/game/physics.ts';
 import { RaceRun } from '../src/game/run.ts';
 import { GameSim, SIM_DT } from '../src/game/sim.ts';
 import { TREE_STRIDE, TreeIndex, type Forest } from '../src/terrain/forest.ts';
@@ -39,6 +40,18 @@ export interface RideResult {
   topKmh: number;
   why: string;
   gates: GateLog[];
+  /** Kickers on the course, and what the ride did off them. */
+  kickers: number;
+  /** Take-offs from a kicker. */
+  airs: number;
+  /** Of those, landed clean. */
+  cleanAirs: number;
+  /** Kicker landings that scored trick points. */
+  tricks: number;
+  /** Longest kicker air, seconds. */
+  bestAir: number;
+  /** Seconds taken off by clean kicker landings. */
+  bonus: number;
 }
 
 /** The course exactly as main.ts lays it: the forest cleared along the centre line, then gates slid clear of trunks. */
@@ -66,18 +79,24 @@ export function layCourse(fall: readonly { x: number; z: number; y: number }[], 
 }
 
 /** Rides the course with the autopilot until the finish line, a long stand-still or the time limit. */
-export function ride(discipline: Discipline, near: Heightmap, start: StartSpot, index: TreeIndex, course: Course): RideResult {
+export function ride(discipline: Discipline, near: Heightmap, start: StartSpot, index: TreeIndex, course: Course, kickers: KickerSet = NO_KICKERS): RideResult {
   const sim = new GameSim(near, start, index);
+  sim.setKickers(kickers);
   sim.discipline = discipline;
   sim.restart();
   const pilot = new Autopilot();
-  pilot.setCourse(course);
+  pilot.setCourse(course, kickers);
   const run = new RaceRun('race', course);
   const gates: GateLog[] = [];
   let crashes = 0;
   const crashReasons: Record<string, number> = {};
   const crashAt: Array<{ x: number; z: number; time: number }> = [];
   let top = 0;
+  let airs = 0;
+  let cleanAirs = 0;
+  let tricks = 0;
+  let bestAir = 0;
+  let kickerAir = false;
   let stillFor = 0;
   let why = '';
   const steps = Math.round(RIDE_LIMIT_S / SIM_DT);
@@ -87,7 +106,20 @@ export function ride(discipline: Discipline, near: Heightmap, start: StartSpot, 
     const pz = r.pos.z;
     const events = sim.step(pilot.read(r, sim.ground));
     for (const e of events) {
+      if (e.type === 'takeoff') kickerAir = kickers.takeoffAt(r.pos.x, r.pos.z) !== null;
+      // A hop of a few steps on the ramp is not an air: it counts from PHYS.minTrickAir (0.35 s).
+      if (e.type === 'land' && kickerAir) {
+        kickerAir = false;
+        if (e.airTime >= PHYS.minTrickAir) {
+          airs++;
+          if (e.clean) cleanAirs++;
+          bestAir = Math.max(bestAir, e.airTime);
+          run.kickerLanding(e.clean, e.airTime);
+          if (sim.callouts.some((c) => c.points > 0)) tricks++;
+        }
+      }
       if (e.type !== 'crash') continue;
+      kickerAir = false;
       crashes++;
       crashAt.push({ x: r.pos.x, z: r.pos.z, time: r.time });
       crashReasons[e.reason] = (crashReasons[e.reason] ?? 0) + 1;
@@ -104,5 +136,5 @@ export function ride(discipline: Discipline, near: Heightmap, start: StartSpot, 
     }
   }
   if (!run.finished && !why) why = `not finished after ${RIDE_LIMIT_S} s (gate ${run.nextGate + 1} of ${course.gates.length})`;
-  return { finished: run.finished, time: run.time, gatesPassed: run.gatesPassed, gateCount: course.gates.length, crashes, crashReasons, crashAt, topKmh: top * 3.6, why, gates };
+  return { finished: run.finished, time: run.time, gatesPassed: run.gatesPassed, gateCount: course.gates.length, crashes, crashReasons, crashAt, topKmh: top * 3.6, why, gates, kickers: kickers.count, airs, cleanAirs, tricks, bestAir, bonus: run.bonusTime };
 }
