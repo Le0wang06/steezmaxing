@@ -10,6 +10,7 @@
 import { writeFileSync } from 'node:fs';
 import { Vector3 } from 'three';
 import { STANCE } from '../src/character/animator.ts';
+import { BOARD } from '../src/render/board.ts';
 import { jointPositions, slimBody } from '../src/character/physique.ts';
 import { Rig } from '../src/character/rig.ts';
 import { buildRider } from '../src/character/riderBuild.ts';
@@ -59,7 +60,7 @@ const reference = {
   soles,
   grips,
   stance: STANCE,
-  board: { sidecutRadius: PHYS.sidecutRadius },
+  board: { ...BOARD, sidecutRadius: PHYS.sidecutRadius },
   ski: { ...SKI, sidecut: SKI_PHYS.sidecutRadius },
   pole: POLE,
 };
