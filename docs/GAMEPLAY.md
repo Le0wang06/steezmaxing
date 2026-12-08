@@ -174,6 +174,7 @@ Free rides and autopilot runs are not recorded.
 | Brake (on skis: snowplough below 9 m/s, hockey stop above) | S or down | stick down, LT or d-pad down | Brake |
 | Ollie | hold Space, release to pop | hold A | hold Ollie |
 | Grab (in the air) | E or Shift (with W a method, with S a melon; on skis a safety, with W a tail, with S a mute) | B or X | Grab |
+| Camera: chase or first-person | C | right stick press | View button (once the HUD has one) |
 | Restart | R | Y or Back | pause, then Restart |
 | Pause | Esc or P | Start | pause button |
 | Ride again (results) | Enter | A or Start | Ride again |
@@ -187,6 +188,53 @@ Touch: phones and tablets in landscape get a steering pad under the left thumb
 (how far you slide sets how hard you carve, full at 70% of the half-width) and
 hold buttons under the right. Portrait shows "Turn your phone sideways" and
 holds the game paused.
+
+### Steering feel (`src/camera/devices.ts`, `STEER`)
+
+Input is read once per physics step (120 Hz), so everything below is measured
+in steps.
+
+| Device | What happens to steer | Numbers |
+|---|---|---|
+| Keys, d-pad | ramps: the first step of a press steers at the floor, full lock follows; release and reversal are instant | floor 0.55, full after 0.12 s |
+| Stick | radial dead zone on the stick's length (a push up to tuck doesn't move the carve), an outer dead zone so worn sticks reach full lock, then a response curve for fine carving near the centre | dead zone 0.15, full at 0.95, curve x^1.6 |
+| Touch pad | dead zone around the centre (steer starts from 0 beyond it, no jump), then smoothed; lifting the finger releases at once | dead zone 8%, time constant 35 ms |
+
+The physics builds the edge at its own rate (`edgeRate`), slower than the key
+ramp rises, so a carve starts on the step that reads the key and builds exactly
+as it would from a snapped key: input-to-edge latency is one physics step, plus
+the wait for the next step after the key event (at most one frame). The ramp
+softens what reads steer directly: pivoting at walking pace, air spins and the
+spin wind-up. `tests/unit/devices.test.ts` checks the edge step by step against a
+snapped key, on a board and on skis, tucked and not.
+
+Steer reaches the physics rounded to hundredths, the resolution of the ghost
+tape, so a recorded run replays exactly.
+
+### Camera (`src/camera/camera.ts`, `CAMERA`)
+
+- **Chase view** (default): behind the direction of travel, further back and
+  higher with speed. The field of view opens from 60 to 69 degrees by
+  100 km/h and goes no further. The view banks a little with a carve.
+- **In the air** it follows the arc and, from 1.2 s before touchdown, pitches
+  towards where the rider will land, keeping the rider in the frame.
+- **In a crash** it holds the line it had, eases back 1.6 m and up 0.8 m, and
+  turns no faster than 0.9 rad/s, however the rider tumbles.
+- **Terrain:** the camera keeps 1 m from the snow under and around it (0.9 m
+  in first person, 0.8 m at the peak of a shake), more than the 0.5 m near
+  plane needs, and rises to keep the rider in sight over a ridge.
+- **First-person** (C): at head height over the board, looking down the
+  travel line; it rolls with the lean and looks to the landing in the air.
+- **Shake** on hard landings and crashes. It has a 0 to 1 scale, and it's off
+  when the system asks for reduced motion, which also halves the roll and the
+  speed widening. Settings set these through `setCameraOptions({ view, shake,
+  reducedMotion })`; until reduced motion is set there, it follows the system
+  preference.
+
+Every camera motion is a critically damped spring solved exactly per frame,
+so the camera moves the same at 30, 60, 120 or 144 Hz and never overshoots.
+It reads the frame view of the rider (docs/INTERFACES.md), the last two
+physics steps blended, so the rider moves evenly on any display.
 
 ## First-run hints (`src/ui/onboarding.ts`)
 

@@ -1,7 +1,9 @@
-// Keyboard state. Movement keys are read every physics step; R and Escape are
-// edge-triggered actions.
+// Keyboard state. Movement keys are read every physics step; R, C and Escape
+// are edge-triggered actions. Steering here is raw (-1, 0 or +1): devices.ts
+// ramps it, the same as the d-pad.
 
 import type { RiderInput } from '../physics/physics.ts';
+import { toggleCameraView } from './camera.ts';
 
 const GAME_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space', 'KeyA', 'KeyD', 'KeyW', 'KeyS', 'KeyE', 'ShiftLeft', 'ShiftRight']);
 
@@ -34,6 +36,10 @@ export class KeyboardInput {
     } else if (e.code === 'KeyR' && !e.repeat && !e.metaKey && !e.ctrlKey) {
       e.preventDefault();
       this.onAction('restart');
+    } else if (e.code === 'KeyC' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      // Chase or first-person view.
+      e.preventDefault();
+      toggleCameraView();
     }
   }
 

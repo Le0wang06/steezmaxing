@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Controls, readPad, shapeAxis, type PadAction, type TouchState } from '../../src/camera/devices.ts';
+import { cameraOptions, setCameraOptions } from '../../src/camera/camera.ts';
+import { Controls, quantizeSteer, readPad, shapeAxis, shapeStickX, STEER, SteerRamp, SteerSmoother, type PadAction, type TouchState } from '../../src/camera/devices.ts';
 import type { InputSource } from '../../src/core/game.ts';
 import { InputTape } from '../../src/gameplay/ghost.ts';
 import type { RiderInput } from '../../src/physics/physics.ts';
+import { GameSim, SIM_DT } from '../../src/physics/sim.ts';
+import type { StartSpot } from '../../src/geospatial/startPoint.ts';
+import { Heightmap } from '../../src/terrain/heightmap.ts';
+import type { Discipline } from '../../src/core/discipline.ts';
 
 const NONE: RiderInput = { steer: 0, tuck: false, brake: false, jump: false };
 const NO_TOUCH: TouchState = { steer: 0, tuck: false, brake: false, jump: false, grab: false };
@@ -31,13 +36,34 @@ class FakeKeyboard implements InputSource {
 }
 
 describe('gamepad reading', () => {
-  it('shapes stick axes with a deadzone and full tilt at the edge', () => {
+  it('shapes stick axes with a dead zone, an outer dead zone and a response curve', () => {
     expect(shapeAxis(0.1)).toBe(0);
-    expect(shapeAxis(-0.18)).toBe(0);
+    expect(shapeAxis(-0.15)).toBe(-0);
     expect(shapeAxis(1)).toBe(1);
     expect(shapeAxis(-1)).toBe(-1);
-    expect(shapeAxis(0.59)).toBeCloseTo(0.5, 2);
+    // Worn sticks that stop short of 1 still reach full lock.
+    expect(shapeAxis(0.95)).toBe(1);
+    // Half way through the live range gives a third: fine control near the centre.
+    expect(shapeAxis(0.55)).toBeCloseTo(0.5 ** STEER.stickCurve, 9);
     expect(shapeAxis(Number.NaN)).toBe(0);
+    // Monotonic and continuous from the dead zone out.
+    let last = 0;
+    for (let v = 0.15; v <= 1; v += 0.01) {
+      const out = shapeAxis(v);
+      expect(out).toBeGreaterThanOrEqual(last);
+      expect(out - last).toBeLessThan(0.05);
+      last = out;
+    }
+  });
+
+  it('uses a radial dead zone: a tuck push does not change the carve and a resting stick is dead', () => {
+    expect(shapeStickX(0.1, 0.1)).toBe(0);
+    // Full forward with a little sideways: a gentle carve, not zero (a per-axis dead zone would kill it).
+    const x = shapeStickX(0.14, -0.95);
+    expect(x).toBeGreaterThan(0.1);
+    expect(x).toBeLessThan(0.2);
+    expect(shapeStickX(1, 0)).toBe(1);
+    expect(shapeStickX(Number.NaN, 0)).toBe(0);
   });
 
   it('maps the standard layout: stick carves, up tucks, down brakes, A ollies, B or X grabs', () => {
@@ -77,6 +103,7 @@ describe('Controls', () => {
     const c = new Controls(kb);
     const touch = { state: { ...NO_TOUCH, steer: 0.4, brake: true } };
     c.setTouch(touch);
+    for (let k = 0; k < 30; k++) c.read();
     expect(c.read()).toMatchObject({ steer: 0.4, brake: true, tuck: false });
 
     pads = [pad({ axes: [-1, 0], pressed: [0] })];
@@ -84,15 +111,16 @@ describe('Controls', () => {
     expect(c.read()).toMatchObject({ steer: -1, jump: true, brake: true });
 
     kb.input = { ...NONE, steer: 1, tuck: true };
-    expect(c.read()).toMatchObject({ steer: 1, tuck: true, jump: true });
+    expect(c.read()).toMatchObject({ steer: STEER.rampFloor, tuck: true, jump: true });
   });
 
   it('inverts steering when the setting is on', () => {
     const kb = new FakeKeyboard();
-    kb.input = { ...NONE, steer: 0.6 };
+    kb.input = { ...NONE, steer: 1 };
     const c = new Controls(kb);
     c.invertSteer = true;
-    expect(c.read().steer).toBeCloseTo(-0.6);
+    for (let k = 0; k < 30; k++) c.read();
+    expect(c.read().steer).toBe(-1);
   });
 
   it('coasts on a brake after the finish, whatever is held, without teaching the brake', () => {
@@ -172,5 +200,148 @@ describe('Controls', () => {
     kb.input = { ...NONE, jump: true };
     c.read();
     expect(c.tape.length).toBe(3);
+  });
+});
+
+describe('steering feel', () => {
+  it('ramps a key press from the floor to full lock over rampTime, releases and reverses at once', () => {
+    const ramp = new SteerRamp();
+    expect(ramp.next(1, SIM_DT)).toBe(STEER.rampFloor);
+    let v = 0;
+    const steps = Math.ceil(STEER.rampTime / SIM_DT);
+    for (let k = 0; k < steps; k++) v = ramp.next(1, SIM_DT);
+    expect(v).toBe(1);
+    expect(ramp.next(-1, SIM_DT)).toBe(-STEER.rampFloor);
+    expect(ramp.next(0, SIM_DT)).toBe(0);
+    // A fraction is capped by the ramp, never raised.
+    expect(ramp.next(0.3, SIM_DT)).toBe(0.3);
+  });
+
+  it('smooths the touch pad and releases at once when the finger lifts', () => {
+    const smooth = new SteerSmoother();
+    const first = smooth.next(0.8, SIM_DT);
+    expect(first).toBeGreaterThan(0.1);
+    expect(first).toBeLessThan(0.8);
+    let v = first;
+    for (let k = 0; k < Math.round(0.25 / SIM_DT); k++) v = smooth.next(0.8, SIM_DT);
+    expect(v).toBeCloseTo(0.8, 2);
+    expect(smooth.next(0, SIM_DT)).toBe(0);
+  });
+
+  it('quantises steer to the tape resolution, never to -0', () => {
+    expect(quantizeSteer(0.123456)).toBe(0.12);
+    expect(quantizeSteer(-0.004)).toBe(0);
+    expect(Object.is(quantizeSteer(-0.004), 0)).toBe(true);
+    expect(quantizeSteer(7)).toBe(1);
+    expect(quantizeSteer(Number.NaN)).toBe(0);
+  });
+});
+
+/** A plane falling towards +x at 20 degrees. */
+function slope(): Heightmap {
+  const size = 401;
+  const spacing = 10;
+  const half = ((size - 1) * spacing) / 2;
+  const tan = Math.tan((20 * Math.PI) / 180);
+  const h = new Float32Array(size * size);
+  for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) h[j * size + i] = 3000 - (i * spacing - half) * tan;
+  return new Heightmap(size, spacing, h, -half, -half);
+}
+
+/** Rides straight to `speed`, then presses right for 0.4 s; returns the edge after every step of the press. */
+function edgeAfterPress(discipline: Discipline, tuck: boolean, steerFor: (k: number) => number): number[] {
+  const hm = slope();
+  const start = { x: -1500, z: 0, y: hm.heightAt(-1500, 0), heading: 0, slopeDeg: 20, fallLine: { points: [], drop: 0, length: 0 } } satisfies StartSpot;
+  const sim = new GameSim(hm, start, null);
+  sim.discipline = discipline;
+  sim.restart();
+  for (let k = 0; k < Math.round(2 / SIM_DT); k++) sim.step({ steer: 0, tuck, brake: false, jump: false });
+  const edges: number[] = [];
+  for (let k = 0; k < Math.round(0.4 / SIM_DT); k++) {
+    sim.step({ steer: steerFor(k), tuck, brake: false, jump: false });
+    edges.push(sim.rider.edge);
+  }
+  return edges;
+}
+
+describe('input to edge latency', () => {
+  beforeEach(() => {
+    vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal('navigator', { getGamepads: () => [] });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  for (const discipline of ['snowboard', 'ski'] as const) {
+    for (const tuck of [false, true]) {
+      it(`starts the carve on the first step and builds the same edge as a snapped key (${discipline}${tuck ? ', tucked' : ''})`, () => {
+        const kb = new FakeKeyboard();
+        kb.input = { ...NONE, steer: 1 };
+        const c = new Controls(kb);
+        const ramped = edgeAfterPress(discipline, tuck, () => c.read().steer);
+        const snapped = edgeAfterPress(discipline, tuck, () => 1);
+        // Latency: the edge moves on the step that reads the key, the first step of the press.
+        expect(ramped[0]).toBeGreaterThan(0);
+        expect(snapped[0]).toBeGreaterThan(0);
+        // The physics edge builds slower than the ramp rises, so the carve is identical, step for step.
+        for (let k = 0; k < ramped.length; k++) expect(ramped[k]).toBeCloseTo(snapped[k] as number, 9);
+      });
+    }
+  }
+});
+
+describe('ghost tapes', () => {
+  beforeEach(() => {
+    vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal('navigator', { getGamepads: () => [] });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('replay exactly the steer the physics saw: ramped keys, smoothed touch', () => {
+    const kb = new FakeKeyboard();
+    const c = new Controls(kb);
+    const touch = { state: { ...NO_TOUCH } };
+    c.setTouch(touch);
+    c.tape = new InputTape();
+    const seen: number[] = [];
+    for (let k = 0; k < 600; k++) {
+      kb.input = { ...NONE, steer: k % 200 < 60 ? 1 : k % 200 < 90 ? -1 : 0 };
+      touch.state = { ...NO_TOUCH, steer: k % 200 >= 100 ? Math.sin(k * 0.05) * 0.9 : 0 };
+      seen.push(c.read().steer);
+    }
+    const replay = InputTape.expand(c.tape.toStored()).map((i) => i.steer);
+    expect(replay).toEqual(seen);
+    // There really were fractions to keep.
+    expect(seen.some((v) => v !== 0 && Math.abs(v) !== 1)).toBe(true);
+  });
+});
+
+describe('view switching', () => {
+  let pads: (FakePad | null)[] = [];
+  beforeEach(() => {
+    pads = [];
+    vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal('navigator', { getGamepads: () => pads });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    setCameraOptions({ view: 'chase' });
+  });
+
+  it('switches on a right stick press while riding, not in the menus', () => {
+    const c = new Controls(new FakeKeyboard());
+    pads = [pad({ pressed: [11] })];
+    c.poll(1 / 60, true);
+    expect(cameraOptions().view).toBe('first');
+    c.poll(1 / 60, true);
+    expect(cameraOptions().view).toBe('first');
+    pads = [pad()];
+    c.poll(1 / 60, false);
+    pads = [pad({ pressed: [11] })];
+    c.poll(1 / 60, false);
+    expect(cameraOptions().view).toBe('first');
   });
 });

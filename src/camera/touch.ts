@@ -4,6 +4,7 @@
 // Pointer events with capture, so several fingers work at once and a finger
 // sliding off a button still releases it.
 
+import { toggleCameraView } from './camera.ts';
 import type { TouchSource, TouchState } from './devices.ts';
 
 function el<T extends HTMLElement>(id: string): T {
@@ -27,6 +28,8 @@ function capture(node: HTMLElement, pointerId: number): void {
 
 /** Share of the pad's half-width that counts as a full carve. */
 const FULL_STEER = 0.7;
+/** Share of full steer around the centre that counts as none; beyond it steer starts from 0, not with a jump. */
+const STEER_DEADZONE = 0.08;
 
 type HoldKey = 'tuck' | 'brake' | 'jump' | 'grab';
 
@@ -67,6 +70,8 @@ export class TouchControls implements TouchSource {
     this.bindHold('touch-brake', 'brake');
     this.bindHold('touch-grab', 'grab');
     el<HTMLButtonElement>('touch-pause').addEventListener('click', () => onPause());
+    // The view button is optional markup (#touch-view): bound when the page has it.
+    document.getElementById('touch-view')?.addEventListener('click', () => toggleCameraView());
     // No long-press menus or text selection on the controls.
     this.root.addEventListener('contextmenu', (e) => e.preventDefault());
   }
@@ -96,7 +101,8 @@ export class TouchControls implements TouchSource {
   }
 
   private setSteer(v: number): void {
-    this.steer = Math.abs(v) < 0.08 ? 0 : v;
+    const a = Math.abs(v);
+    this.steer = a <= STEER_DEADZONE ? 0 : (Math.sign(v) * (a - STEER_DEADZONE)) / (1 - STEER_DEADZONE);
     const travel = this.pad.clientWidth * 0.5 * FULL_STEER;
     this.knob.style.transform = `translateX(${(this.steer * travel).toFixed(1)}px)`;
     this.pad.dataset['dir'] = this.steer < 0 ? 'left' : this.steer > 0 ? 'right' : '';

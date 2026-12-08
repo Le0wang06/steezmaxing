@@ -6,11 +6,29 @@
 //   left stick x or d-pad: carve / spin    left stick up or RT: tuck
 //   left stick down or LT: brake           A (0): hold to charge, release to ollie
 //   B (1) or X (2): grab                   Start (9): pause    Back (8) or Y (3): restart
+//   right stick press (11): chase or first-person view
 // Outside a run the d-pad and stick move focus, A clicks, B goes back.
+//
+// Steering feel, per physics step (read() runs once a step):
+// - Digital steering (keys, d-pad) ramps: the first step of a press steers at
+//   STEER.rampFloor and full lock follows over STEER.rampTime. The physics edge
+//   builds at its own rate (edgeRate), slower than the ramp, so a carve starts
+//   on the very next step exactly as before; what the ramp softens is what
+//   reads steer directly: pivoting at walking pace, the air spin and wind-up.
+//   Release and reversal are instant.
+// - The stick has a radial dead zone (both axes together, so pushing up to
+//   tuck does not wobble the carve), an outer dead zone so worn sticks still
+//   reach full lock, and a response curve for fine carving near the centre.
+// - The touch pad's steer is smoothed over STEER.touchSmoothing seconds; lifting
+//   the finger releases at once.
+// - Steer is quantised to the ghost tape's 1/100, so the physics sees exactly
+//   what a tape replays (src/gameplay/ghost.ts packs steer to -100..100).
 
 import type { InputSource } from '../core/game.ts';
 import type { InputTape } from '../gameplay/ghost.ts';
 import type { RiderInput } from '../physics/physics.ts';
+import { SIM_DT } from '../physics/sim.ts';
+import { toggleCameraView } from './camera.ts';
 
 export type Device = 'keyboard' | 'gamepad' | 'touch';
 export type Control = 'steer' | 'tuck' | 'brake' | 'jump';
@@ -32,15 +50,44 @@ export interface TouchSource {
   readonly state: TouchState;
 }
 
-const STICK_DEADZONE = 0.18;
+export const STEER = {
+  /** Digital steering: share of full lock on the first step of a press, and seconds to full lock. */
+  rampFloor: 0.55,
+  rampTime: 0.12,
+  /** Touch pad: smoothing time constant (s). */
+  touchSmoothing: 0.035,
+  /** Stick: radial dead zone, outer dead zone (tilt that already counts as full) and response exponent. */
+  stickDeadzone: 0.15,
+  stickOuter: 0.95,
+  stickCurve: 1.6,
+} as const;
+
 const STICK_PRESS = 0.55;
 const NAV_REPEAT_S = 0.28;
+/** Right stick press: switch the camera view. */
+const VIEW_BUTTON = 11;
 
-/** Rescales a stick axis so the deadzone maps to 0 and full tilt to ±1. */
-export function shapeAxis(v: number, deadzone = STICK_DEADZONE): number {
-  const a = Math.abs(v);
-  if (!Number.isFinite(v) || a <= deadzone) return 0;
-  return Math.sign(v) * Math.min(1, (a - deadzone) / (1 - deadzone));
+/** Rescales a stick tilt (0..1) through the dead zones and the response curve. */
+function shapeTilt(a: number): number {
+  const t = Math.min(1, Math.max(0, (a - STEER.stickDeadzone) / (STEER.stickOuter - STEER.stickDeadzone)));
+  return t ** STEER.stickCurve;
+}
+
+/** One stick axis on its own: dead zones and response curve, -1..1. */
+export function shapeAxis(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  return Math.sign(v) * shapeTilt(Math.abs(v));
+}
+
+/**
+ * The stick's x after a radial dead zone (on the length of (x, y)) and the response curve on that
+ * length, so a diagonal keeps its direction and a push up to tuck does not change the carve.
+ */
+export function shapeStickX(x: number, y: number): number {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return 0;
+  const len = Math.hypot(x, y);
+  if (len <= STEER.stickDeadzone) return 0;
+  return (x / len) * shapeTilt(len);
 }
 
 /** Reads one standard-mapping gamepad into rider input. */
@@ -48,7 +95,7 @@ export function readPad(pad: Pick<Gamepad, 'axes' | 'buttons'>): DeviceInput {
   const pressed = (i: number): boolean => pad.buttons[i]?.pressed === true;
   const value = (i: number): number => pad.buttons[i]?.value ?? 0;
   const dpad = (pressed(15) ? 1 : 0) - (pressed(14) ? 1 : 0);
-  const stickX = shapeAxis(pad.axes[0] ?? 0);
+  const stickX = shapeStickX(pad.axes[0] ?? 0, pad.axes[1] ?? 0);
   const stickY = pad.axes[1] ?? 0;
   return {
     steer: dpad !== 0 ? dpad : stickX,
@@ -63,10 +110,69 @@ function idle(input: DeviceInput): boolean {
   return input.steer === 0 && !input.tuck && !input.brake && !input.jump && input.grab !== true;
 }
 
+/** Digital steering (-1, 0, +1) to a ramped steer: the floor at once, full lock after rampTime. A fraction is capped, never raised. */
+export class SteerRamp {
+  private side = 0;
+  private held = 0;
+
+  next(raw: number, dt: number): number {
+    const side = Math.sign(raw);
+    if (side === 0 || !Number.isFinite(raw)) {
+      this.side = 0;
+      this.held = 0;
+      return 0;
+    }
+    if (side !== this.side) {
+      // A new press or a reversal starts at the floor on the new side.
+      this.side = side;
+      this.held = 0;
+    } else {
+      this.held += dt;
+    }
+    // A cap that rises from the floor to full lock: a fractional source is never pushed above itself.
+    const cap = STEER.rampFloor + (1 - STEER.rampFloor) * Math.min(1, this.held / STEER.rampTime);
+    return side * Math.min(Math.abs(raw), cap);
+  }
+
+  reset(): void {
+    this.side = 0;
+    this.held = 0;
+  }
+}
+
+/** Touch pad steer, smoothed; a lifted finger (raw exactly 0) releases at once. */
+export class SteerSmoother {
+  private value = 0;
+
+  next(raw: number, dt: number): number {
+    if (raw === 0 || !Number.isFinite(raw)) {
+      this.value = 0;
+      return 0;
+    }
+    this.value = raw + (this.value - raw) * Math.exp(-dt / STEER.touchSmoothing);
+    return this.value;
+  }
+
+  reset(): void {
+    this.value = 0;
+  }
+}
+
+/** Rounds steer to the tape's resolution, so a replay feeds physics the same number (and never -0). */
+export function quantizeSteer(v: number): number {
+  // The same arithmetic as the tape: an integer count of hundredths over 100.
+  const r = Number.isFinite(v) ? Math.round(Math.max(-1, Math.min(1, v)) * 100) / 100 : 0;
+  return r === 0 ? 0 : r;
+}
+
 export class Controls implements InputSource {
   private readonly keyboard: InputSource;
   private touch: TouchSource | null = null;
   private pad: DeviceInput = { steer: 0, tuck: false, brake: false, jump: false, grab: false };
+  /** The pad's steer this frame is the d-pad (digital), not the stick. */
+  private padDigital = false;
+  private readonly ramp = new SteerRamp();
+  private readonly touchSteer = new SteerSmoother();
   private prevButtons: boolean[] = [];
   private navHeld: PadAction | null = null;
   private navTimer = 0;
@@ -91,6 +197,7 @@ export class Controls implements InputSource {
     window.addEventListener('gamepaddisconnected', (e) => {
       if (this.padIndex === e.gamepad.index) this.padIndex = null;
       this.pad = { steer: 0, tuck: false, brake: false, jump: false, grab: false };
+      this.padDigital = false;
     });
   }
 
@@ -134,6 +241,7 @@ export class Controls implements InputSource {
     }
     this.padIndex = pad.index;
     this.pad = readPad(pad);
+    this.padDigital = pad.buttons[14]?.pressed === true || pad.buttons[15]?.pressed === true;
     const now = pad.buttons.map((b) => b.pressed);
     const edge = (i: number): boolean => now[i] === true && this.prevButtons[i] !== true;
     const anyEdge = now.some((p, i) => p && this.prevButtons[i] !== true);
@@ -143,6 +251,7 @@ export class Controls implements InputSource {
     if (edge(9)) this.emit('pause');
     if (riding) {
       if (edge(8) || edge(3)) this.emit('restart');
+      if (edge(VIEW_BUTTON)) toggleCameraView();
     } else {
       if (edge(0)) this.emit('confirm');
       if (edge(1)) this.emit('back');
@@ -158,9 +267,15 @@ export class Controls implements InputSource {
     const p = this.pad;
     if (!idle(kb)) this.noteDevice('keyboard');
     if (t && (t.steer !== 0 || t.tuck || t.brake || t.jump || t.grab)) this.noteDevice('touch');
-    let steer = kb.steer !== 0 ? kb.steer : p.steer !== 0 ? p.steer : (t?.steer ?? 0);
+    // One source steers, keyboard first: digital sources ramp, the stick is already shaped, touch is smoothed.
+    // The ramp and the smoother advance every step, so each releases cleanly when its source lets go.
+    const digital = kb.steer !== 0 ? kb.steer : this.padDigital ? p.steer : 0;
+    const ramped = this.ramp.next(digital, SIM_DT);
+    const touched = this.touchSteer.next(t?.steer ?? 0, SIM_DT);
+    let steer = digital !== 0 ? ramped : p.steer !== 0 ? p.steer : touched;
     steer = Math.max(-1, Math.min(1, steer));
     if (this.invertSteer) steer = -steer;
+    steer = quantizeSteer(steer);
     const out: DeviceInput = {
       ...kb,
       steer,
