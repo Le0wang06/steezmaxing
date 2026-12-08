@@ -110,9 +110,12 @@
         </div>
         <p id="mode-help" class="sr-only">Pick a mode, then a mountain.</p>
 
-        <section aria-labelledby="peaks-heading">
-          <h2 id="peaks-heading">Pick a mountain <span class="kbd-hint">or press 1 to 5</span></h2>
-          <ul id="peaks" class="peaks"></ul>
+        <section class="picker" aria-labelledby="peaks-heading">
+          <h2 id="peaks-heading">Pick a mountain <span class="kbd-hint">or press 1 to 5</span> <span id="peaks-count" class="kbd-hint picker-total"></span></h2>
+          <label class="sr-only" for="peak-search">Search mountains, ski towns and ranges</label>
+          <input id="peak-search" class="picker-search" type="search" inputmode="search" enterkeyhint="go" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Search a mountain, ski town or range" />
+          <div id="peaks" class="picker-list" tabindex="-1"></div>
+          <p id="peaks-empty" class="picker-empty" role="status" hidden></p>
         </section>
 
         <section aria-labelledby="spot-heading">

@@ -45,7 +45,8 @@ test('pick a preset, ride it, and the mountain renders without errors', async ({
   await expect(page.getByRole('heading', { name: 'steezmaxing' })).toBeVisible();
   await expect(page.locator('.credits')).toContainText('Terrain Tiles');
   await expect(page.locator('.credits')).toContainText('Mapzen');
-  await expect(page.locator('#peaks button')).toHaveCount(5);
+  // The picker lists every curated mountain (button.peak); the search box is not one of them.
+  expect(await page.locator('#peaks button.peak').count()).toBeGreaterThanOrEqual(45);
 
   await page.getByRole('button', { name: /Mount Hood/ }).click();
   await expect(page.locator('#status')).toBeVisible();

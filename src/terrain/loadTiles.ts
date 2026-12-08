@@ -7,6 +7,7 @@ import { buildTerrain, layoutFor, tilesForLayout, type Terrain } from './terrain
 import { TileField } from './tileField.ts';
 import { tileKey } from './tileMath.ts';
 import { TerrainService } from './terrainService.ts';
+import { claimTiles } from './prefetch.ts';
 
 export interface LoadProgress {
   readonly loaded: number;
@@ -33,6 +34,8 @@ export async function loadTerrain(
   const layout = layoutFor(lon, lat);
   const requests = tilesForLayout(layout);
   const total = requests.length;
+  // Tiles a prefetch already warmed are this ride's now: the prefetcher must not evict them.
+  claimTiles(requests);
   let loaded = 0;
   onProgress({ loaded, total });
   const queue = [...requests];

@@ -12,6 +12,9 @@
     "test": "vitest run",
     "test:e2e": "playwright test",
     "check:peaks": "node scripts/check-peaks.ts",
+    "check:mountains": "node scripts/check-mountains.ts",
+    "curate:mountains": "node scripts/curate-mountains.ts",
+    "build:mountains": "node scripts/build-mountains.ts",
     "sim:autopilot": "node scripts/sim-autopilot.ts"
   },
   "engines": {

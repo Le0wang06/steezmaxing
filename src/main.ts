@@ -7,7 +7,7 @@
 
 import './styles.css';
 import { AudioEngine } from './audio/audio.ts';
-import { PEAKS, findPeak } from './config/peaks.ts';
+import { MOUNTAINS, findMountain, startForMountain, type Mountain } from './config/mountains.ts';
 import { buildCourse, type Course, type LinePoint } from './game/course.ts';
 import { Controls, type PadAction } from './game/devices.ts';
 import { parseDiscipline, type Discipline } from './game/discipline.ts';
@@ -22,12 +22,14 @@ import { clearTreesAlong } from './render/trees.ts';
 import { World, type LoadedSpot } from './render/world.ts';
 import { loadRiderAsset } from './render/riderAsset.ts';
 import { loadTerrain, type LoadProgress } from './terrain/loadTiles.ts';
+import { prefetchSpot, prefetchStats } from './terrain/prefetch.ts';
 import { findStart, findSummit } from './terrain/startPoint.ts';
 import { validateLonLat } from './terrain/terrainSpec.ts';
 import { moveFocus, trapTab } from './ui/focus.ts';
 import { Hud } from './ui/hud.ts';
 import { Onboarding } from './ui/onboarding.ts';
-import { fillCardBest, ResultsScreen, SettingsPanel } from './ui/screens.ts';
+import { MountainPicker } from './ui/picker.ts';
+import { ResultsScreen, SettingsPanel } from './ui/screens.ts';
 import { isTouchDevice, TouchControls } from './ui/touch.ts';
 import './globe/entry.ts';
 
@@ -38,6 +40,13 @@ interface RideTarget {
   readonly lon: number;
   readonly lat: number;
   readonly presetId?: string;
+  /** A curated mountain: lon/lat above is its terrain centre and the start comes from the list. */
+  readonly mountain?: Mountain;
+}
+
+/** The ride for a curated mountain: terrain around its centre, the stored start. */
+function targetFor(m: Mountain): RideTarget {
+  return { name: m.name, lon: m.center.lon, lat: m.center.lat, presetId: m.id, mountain: m };
 }
 
 function el<T extends HTMLElement>(id: string): T {
@@ -51,7 +60,7 @@ const menu = el<HTMLElement>('menu');
 const pause = el<HTMLElement>('pause');
 const results = el<HTMLElement>('results');
 const rotate = el<HTMLElement>('rotate');
-const peakList = el<HTMLUListElement>('peaks');
+const peakList = el<HTMLElement>('peaks');
 const spotForm = el<HTMLFormElement>('spot-form');
 const spotLat = el<HTMLInputElement>('spot-lat');
 const spotLon = el<HTMLInputElement>('spot-lon');
@@ -163,7 +172,7 @@ function setState(next: AppState, focus = true): void {
   updateRotate();
   if (next === 'menu') refreshCards();
   if (!focus) return;
-  if (next === 'menu') peakList.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
+  if (next === 'menu') picker.focusFirst();
   if (next === 'paused') el<HTMLButtonElement>('pause-resume').focus({ preventScroll: true });
   if (next === 'results') el<HTMLButtonElement>('results-again').focus({ preventScroll: true });
 }
@@ -265,8 +274,10 @@ async function startRide(target: RideTarget, mode: RunMode = chosenMode()): Prom
     statusText.textContent = 'Shaping the mountain';
     await nextFrame();
     if (abort.signal.aborted) return;
-    const summit = findSummit(terrain.near, terrain.layout.spotX, terrain.layout.spotZ, 300);
-    const start = findStart(terrain.near, summit);
+    // A curated mountain starts where its stored start says; any other spot searches near the summit.
+    const start = target.mountain
+      ? startForMountain(terrain, target.mountain)
+      : findStart(terrain.near, findSummit(terrain.near, terrain.layout.spotX, terrain.layout.spotZ, 300));
     const rider = await loadRiderAsset();
     if (abort.signal.aborted) return;
     session?.dispose();
@@ -295,13 +306,17 @@ async function startRide(target: RideTarget, mode: RunMode = chosenMode()): Prom
       course,
     );
     session.setShowFps(settings.current.showFps);
+    // The autopilot rides the race gate to gate.
+    game.autopilot?.setCourse(course);
     // Rebuild the forests the course corridor just cleared, before the first frame.
     world.settleStreaming();
     // Compile shaders and upload buffers now rather than on the first ridden frame.
     world.renderer.compile(world.scene, world.camera);
     setState('playing');
     // Fired only now: the streamed world around the start is baked, the course is laid and the rider steps from the next frame.
-    window.dispatchEvent(new CustomEvent('steez:ride-ready', { detail: { lat: target.lat, lon: target.lon, name: target.name } }));
+    // A curated mountain reports its summit (the spot the globe showed), not the terrain centre it loaded around.
+    const where = target.mountain ? target.mountain.summit : target;
+    window.dispatchEvent(new CustomEvent('steez:ride-ready', { detail: { lat: where.lat, lon: where.lon, name: target.name } }));
     if (mode === 'race' && !course) hud.showBanner('no-course', 'Too flat here for a race course. Free ride instead.', 'info', 6);
   } catch (err) {
     if (abort.signal.aborted) return;
@@ -336,38 +351,14 @@ for (const input of modeInputs) {
   });
 }
 
-// Menu: presets, with each mountain's best and a number key.
-const cardBests = new Map<string, HTMLElement>();
-PEAKS.forEach((peak, i) => {
-  const li = document.createElement('li');
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'peak';
-  button.dataset['peak'] = peak.id;
-  const name = document.createElement('span');
-  name.className = 'peak-name';
-  name.textContent = peak.name;
-  const key = document.createElement('kbd');
-  key.className = 'peak-key';
-  key.textContent = String(i + 1);
-  key.setAttribute('aria-hidden', 'true');
-  const height = document.createElement('span');
-  height.className = 'peak-height';
-  height.textContent = `${peak.summitM.toLocaleString('en-US')} m`;
-  const region = document.createElement('span');
-  region.className = 'peak-region';
-  region.textContent = peak.region;
-  const best = document.createElement('span');
-  best.className = 'peak-best';
-  cardBests.set(peak.id, best);
-  button.append(name, height, key, region, best);
-  button.addEventListener('click', () => void startRide({ name: peak.name, lon: peak.lon, lat: peak.lat, presetId: peak.id }));
-  li.append(button);
-  peakList.append(li);
+// Menu: the mountain picker (grouped, searchable, best times, number keys 1 to 5).
+const picker = new MountainPicker(peakList, el<HTMLInputElement>('peak-search'), el<HTMLElement>('peaks-empty'), el<HTMLElement>('peaks-count'), {
+  onPick: (m) => void startRide(targetFor(m)),
+  onPreview: (m) => prefetchSpot(m.center.lon, m.center.lat),
 });
 
 function refreshCards(): void {
-  for (const [id, node] of cardBests) fillCardBest(node, bests.get(bestsKey(id, rideDiscipline())), settings.current.mode);
+  picker.refresh((id, discipline) => bests.get(bestsKey(id, discipline)), settings.current.mode);
 }
 
 // Menu: snowboard or ski.
@@ -420,11 +411,22 @@ function setGlobePhase(next: GlobePhase): void {
 
 /** Opens the world map, over the current mountain when a ride is loaded. */
 function openGlobe(): void {
-  const detail = game && lastTarget ? { lat: lastTarget.lat, lon: lastTarget.lon } : {};
+  // A curated mountain shows on the globe at its summit, not at the terrain centre it loaded around.
+  const at = lastTarget?.mountain?.summit ?? lastTarget;
+  const detail = game && at ? { lat: at.lat, lon: at.lon } : {};
   window.dispatchEvent(new CustomEvent('steez:open-globe', { detail }));
 }
 
 window.addEventListener('steez:open-globe', () => setGlobePhase('opening'));
+// The globe has a mountain selected: start loading its tiles while the player looks at the card.
+window.addEventListener('steez:prefetch', (e) => {
+  const d: unknown = (e as CustomEvent<unknown>).detail;
+  if (typeof d !== 'object' || d === null) return;
+  const { lat, lon, id } = d as { lat?: unknown; lon?: unknown; id?: unknown };
+  const curated = typeof id === 'string' ? findMountain(id) : undefined;
+  if (curated) prefetchSpot(curated.center.lon, curated.center.lat);
+  else if (typeof lat === 'number' && typeof lon === 'number' && !validateLonLat(lon, lat)) prefetchSpot(lon, lat);
+});
 window.addEventListener('steez:globe-closed', () => {
   setGlobePhase('closed');
   // Back out of the globe: to where it was opened from. A ride still building under
@@ -451,8 +453,14 @@ function trackGlobe(): void {
 window.addEventListener('steez:spawn', (e) => {
   const d: unknown = (e as CustomEvent<unknown>).detail;
   if (typeof d !== 'object' || d === null) return;
-  const { lat, lon, name } = d as { lat?: unknown; lon?: unknown; name?: unknown };
+  const { lat, lon, name, id } = d as { lat?: unknown; lon?: unknown; name?: unknown; id?: unknown };
   if (typeof lat !== 'number' || typeof lon !== 'number' || validateLonLat(lon, lat)) return;
+  // A featured mountain picked on the globe rides from its curated start.
+  const curated = typeof id === 'string' ? findMountain(id) : undefined;
+  if (curated) {
+    void startRide(targetFor(curated));
+    return;
+  }
   const label = typeof name === 'string' && name.trim() !== '' ? name.trim().slice(0, 60) : `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
   void startRide({ name: label, lon, lat });
 });
@@ -508,7 +516,7 @@ window.addEventListener('keydown', (e) => {
   const overlay = topOverlay();
   if (overlay && overlay !== status) trapTab(overlay, e);
   if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
-  const typing = e.target instanceof HTMLInputElement && (e.target.type === 'text' || e.target.inputMode === 'decimal');
+  const typing = e.target instanceof HTMLInputElement && (e.target.type === 'text' || e.target.type === 'search' || e.target.inputMode === 'decimal');
   if (e.code === 'KeyP' && (state === 'playing' || state === 'paused') && !settingsPanel.open) {
     e.preventDefault();
     togglePause();
@@ -519,10 +527,10 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     restartRun();
   } else if (state === 'menu' && !typing && !settingsPanel.open && /^Digit[1-9]$/.test(e.code)) {
-    const peak = PEAKS[Number(e.code.slice(5)) - 1];
+    const peak = picker.forKey(Number(e.code.slice(5)));
     if (peak) {
       e.preventDefault();
-      void startRide({ name: peak.name, lon: peak.lon, lat: peak.lat, presetId: peak.id });
+      void startRide(targetFor(peak));
     }
   }
 });
@@ -690,6 +698,8 @@ window.__steez = {
   nearestTree: (x: number, z: number) => world.nearestTree(x, z),
   quality: () => qualityController.describe(),
   stream: () => world.stats(),
+  prefetch: () => prefetchStats(),
+  mountains: () => MOUNTAINS.length,
   /** Press scripted tracks into the snow (tests and stills). */
   stampTrail: (s: { x: number; z: number; dirX: number; dirZ: number; width: number; depth: number }) => world.trails.stamp(s),
   followTrail: (x: number, z: number) => world.trails.follow(x, z),
@@ -718,8 +728,8 @@ const latParam = params.get('lat');
 const lonParam = params.get('lon');
 const modeParam: RunMode | undefined = params.get('mode') === 'free' ? 'free' : params.get('mode') === 'race' ? 'race' : undefined;
 if (presetParam) {
-  const peak = findPeak(presetParam);
-  if (peak) void startRide({ name: peak.name, lon: peak.lon, lat: peak.lat, presetId: peak.id }, modeParam);
+  const peak = findMountain(presetParam);
+  if (peak) void startRide(targetFor(peak), modeParam);
 } else if (latParam !== null && lonParam !== null) {
   const lat = parseCoord(latParam);
   const lon = parseCoord(lonParam);

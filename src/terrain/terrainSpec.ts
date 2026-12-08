@@ -5,6 +5,7 @@ import { Heightmap } from './heightmap.ts';
 import type { TileField } from './tileField.ts';
 import {
   TILE_SIZE,
+  globalPixelToLonLat,
   lonLatToGlobalPixel,
   metersPerPixel,
   tileKey,
@@ -105,6 +106,17 @@ export function layoutFor(lon: number, lat: number): TerrainLayout {
     centerPx,
     centerPy,
   };
+}
+
+/** World position (metres, x east, z south, origin at the centre sample) of a lon/lat inside a layout's near window. */
+export function lonLatToWorld(layout: TerrainLayout, lon: number, lat: number): { x: number; z: number } {
+  const px = lonLatToGlobalPixel(lon, lat, NEAR_ZOOM);
+  return { x: (px.px - (layout.centerPx + 0.5)) * layout.nearSpacing, z: (px.py - (layout.centerPy + 0.5)) * layout.nearSpacing };
+}
+
+/** The lon/lat of a world position in a layout's near window (the inverse of lonLatToWorld). */
+export function worldToLonLat(layout: TerrainLayout, x: number, z: number): { lon: number; lat: number } {
+  return globalPixelToLonLat(x / layout.nearSpacing + layout.centerPx + 0.5, z / layout.nearSpacing + layout.centerPy + 0.5, NEAR_ZOOM);
 }
 
 export function tilesForLayout(layout: TerrainLayout): TileRequest[] {
