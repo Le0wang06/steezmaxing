@@ -63,16 +63,16 @@ test('turntables of the gear alone', async ({ page }) => {
     for (let a = 0; a < 360; a += 45) {
       await studio(page, `discipline=${discipline}&pose=${pose}&gear=1&orbit=${a}&dist=2.6&ty=0.85&lift=0.3`, `turn-${discipline}-${String(a).padStart(3, '0')}`);
     }
-    // Close-ups: head, hands and feet, three-quarter front.
-    // Close-ups of the gear alone, then dressed to check the fit against the clothes.
+    // Close-ups of the gear alone, then dressed to check the fit against the clothes. Head and hand
+    // close-ups use a long lens from 1.6 m: the game camera's 0.5 m near plane cut into them from closer.
     for (const [gear, prefix] of [
       ['&gear=1', 'turn'],
       ['', 'fit'],
     ] as const) {
       const at = `discipline=${discipline}&pose=${pose}${gear}`;
-      await studio(page, `${at}&focus=head&orbit=70&dist=0.6&lift=0.05`, `${prefix}-${discipline}-head`);
-      await studio(page, `${at}&focus=head&orbit=200&dist=0.6&lift=0.1`, `${prefix}-${discipline}-head-back`);
-      await studio(page, `${at}&focus=handL&orbit=40&dist=0.55&lift=0.15`, `${prefix}-${discipline}-hand`);
+      await studio(page, `${at}&focus=head&orbit=70&dist=1.6&lift=0.13&fov=15`, `${prefix}-${discipline}-head`);
+      await studio(page, `${at}&focus=head&orbit=200&dist=1.6&lift=0.27&fov=15`, `${prefix}-${discipline}-head-back`);
+      await studio(page, `${at}&focus=handL&orbit=40&dist=1.6&lift=0.44&fov=14`, `${prefix}-${discipline}-hand`);
       await studio(page, `${at}&focus=hands&orbit=100&dist=1.6&lift=0.2`, `${prefix}-${discipline}-hands`);
       await studio(page, `${at}&focus=feet&orbit=45&dist=1.1&lift=0.4`, `${prefix}-${discipline}-feet`);
       await studio(page, `${at}&focus=feet&orbit=160&dist=1.1&lift=0.3`, `${prefix}-${discipline}-feet-back`);

@@ -36,19 +36,12 @@ export const LANDMARKS = {
   collarTop: 1.545,
   gaiterBottom: 1.47,
   gaiterTop: 1.646,
-  goggleBottom: 1.655,
-  goggleTop: 1.75,
   /** Ski boot cuff top (under the pants) and the pants hem that covers it. */
   skiBootTop: 0.34,
   skiPantsHem: 0.12,
 } as const;
 
 const L = LANDMARKS;
-
-/** Lowest point of the helmet shell: low at the back and over the ears, high over the brow. */
-export function helmetEdge(p: Vec3): number {
-  return 1.668 + 0.6 * p.z;
-}
 
 const isHead = (p: Vec3): boolean => p.y > 1.45 && Math.abs(p.x) < 0.14;
 
@@ -157,20 +150,6 @@ export const SKI_PANTS: GarmentSpec = {
   hem: 0.02,
 };
 
-export const GLOVES: GarmentSpec = {
-  name: 'gloves',
-  include: (p, w) => Math.abs(p.x) > L.cuffX - 0.06 && p.y > 1.2 && (w.hand + w.foreArm > 0.5),
-  offset: (p) => {
-    const ax = Math.abs(p.x);
-    // Gauntlet over the sleeve cuff, then an insulated hand.
-    const gauntlet = 1 - smoothstep(0.7, 0.74, ax);
-    return lerp(0.012, 0.044, gauntlet);
-  },
-  smooth: 4,
-  weightSmooth: 1,
-  hem: 0.012,
-};
-
 export const GAITER: GarmentSpec = {
   name: 'gaiter',
   include: (p) => isHead(p) && p.y > L.gaiterBottom && p.y < L.gaiterTop,
@@ -180,36 +159,16 @@ export const GAITER: GarmentSpec = {
   hem: 0.008,
 };
 
-export const HELMET: GarmentSpec = {
-  name: 'helmet',
-  include: (p) => isHead(p) && p.y > helmetEdge(p),
-  offset: () => 0.034,
-  smooth: 40,
-  weightSmooth: 0,
-  rigidJoint: 'Head',
-  hem: 0.022,
-};
-
-export const GOGGLES: GarmentSpec = {
-  name: 'goggles',
-  include: (p) => isHead(p) && p.y > L.goggleBottom && p.y < L.goggleTop,
-  offset: (p) => {
-    // Out over the brow and nose at the front; a strap snug on the helmet at the back.
-    const front = smoothstep(-0.03, 0.04, p.z);
-    // A big spherical lens bulging out in front of the eyes.
-    const lens = front * Math.max(0, 1 - (p.x / 0.1) ** 2);
-    return lerp(0.04, 0.044, front) + 0.008 * front + 0.008 * lens;
-  },
-  smooth: 30,
-  weightSmooth: 0,
-  rigidJoint: 'Head',
-  hem: 0.012,
-};
-
-export const OUTFIT: readonly GarmentSpec[] = [BOOTS, PANTS, JACKET, GLOVES, GAITER, HELMET, GOGGLES];
+/**
+ * The snowboarder's outfit. The boot shells are never drawn (the boots are
+ * modelled gear, public/models/gear.glb): they fix where each sole sits, which
+ * the animator and the Blender gear scripts both build on. Helmet, goggles and
+ * gloves are modelled gear too.
+ */
+export const OUTFIT: readonly GarmentSpec[] = [BOOTS, PANTS, JACKET, GAITER];
 
 /** The skier's outfit: the same clothes over ski boots, the pants dropped over the boot cuffs. */
-export const SKI_OUTFIT: readonly GarmentSpec[] = [SKI_BOOTS, SKI_PANTS, JACKET, GLOVES, GAITER, HELMET, GOGGLES];
+export const SKI_OUTFIT: readonly GarmentSpec[] = [SKI_BOOTS, SKI_PANTS, JACKET, GAITER];
 
 /** Body skin left visible: the face between gaiter and goggles (everything else is covered). */
 export function skinVisible(p: Vec3): boolean {

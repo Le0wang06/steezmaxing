@@ -3,7 +3,7 @@
 // production build; open /studio.html?pose=heelside&view=front in `npm run dev`,
 // or /studio.html?discipline=ski&pose=carveRight for the skier.
 
-import { BufferAttribute, Mesh, MeshStandardMaterial, PlaneGeometry, Vector3, type Material } from 'three';
+import { Mesh, MeshStandardMaterial, PlaneGeometry, Vector3, type Material } from 'three';
 import { parseDiscipline } from '../game/discipline.ts';
 import { createRider, PHYS, SKI_PHYS, type RiderState } from '../game/physics.ts';
 import { RiderModel } from '../render/rider.ts';
@@ -319,8 +319,7 @@ async function main(): Promise<void> {
   world.scene.add(model.root);
   const spray = new SnowSpray();
   world.scene.add(spray.points);
-  // ?gear=1 shows the gear alone (turntables): the face and the clothes are hidden, and from a
-  // merged soft-goods mesh only its boot and glove triangles (aKind 0, 3, 5) are kept.
+  // ?gear=1 shows the gear alone (turntables): the face and the clothes are hidden.
   if (params.get('gear') === '1') showGearOnly(model);
 
   const s = createRider(0, 0, 0, 0, discipline);
@@ -417,23 +416,11 @@ const FOCUS: Readonly<Record<string, readonly string[]>> = {
 
 /** Hides the face and the clothes, keeping the gear (and any boot and glove shells). */
 function showGearOnly(model: RiderModel): void {
-  const keep = new Set([0, 3, 5]);
   model.root.traverse((o) => {
     const m = o as Mesh;
     if (!m.isMesh) return;
     const name = (m.material as Material).name;
-    if (name === 'rider-skin') m.visible = false;
-    if (name !== 'rider-fabric') return;
-    const kind = m.geometry.getAttribute('aKind');
-    const index = m.geometry.getIndex();
-    if (!kind || !index) return;
-    const kept: number[] = [];
-    for (let i = 0; i < index.count; i += 3) {
-      const a = index.getX(i);
-      if (keep.has(Math.round(kind.getX(a)))) kept.push(a, index.getX(i + 1), index.getX(i + 2));
-    }
-    if (kept.length === 0) m.visible = false;
-    else m.geometry.setIndex(new BufferAttribute(Uint32Array.from(kept), 1));
+    if (name === 'rider-skin' || name === 'rider-fabric') m.visible = false;
   });
 }
 

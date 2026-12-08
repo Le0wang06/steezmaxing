@@ -33,8 +33,7 @@ describe('rider outfit', () => {
     const { body, bones } = await loadRiderFixture();
     const build = buildRider(slimBody(body, jointPositions(new Rig(bones).bindP)));
     const names = build.garments.map((g) => g.name);
-    expect(names).toEqual(['boots', 'pants', 'jacket', 'gloves', 'gaiter', 'helmet', 'goggles']);
-    const head = body.boneNames.indexOf('Head');
+    expect(names).toEqual(['boots', 'pants', 'jacket', 'gaiter']);
     for (const g of build.garments) {
       const count = g.positions.length / 3;
       expect(count, g.name).toBeGreaterThan(100);
@@ -48,7 +47,6 @@ describe('rider outfit', () => {
           expect(g.skinIndex[v * 4 + k]).toBeLessThan(body.boneNames.length);
         }
         expect(sum, `${g.name} vertex ${v}`).toBeCloseTo(1, 4);
-        if (g.name === 'helmet' || g.name === 'goggles') expect(g.skinIndex[v * 4]).toBe(head);
       }
     }
     // Only the face between the gaiter and the goggles stays as bare skin.
