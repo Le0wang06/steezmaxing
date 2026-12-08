@@ -241,12 +241,34 @@ const NEAR_SNOW_GLSL = /* glsl */ `
   stzTreeSnow = snow;
 }`;
 
+/**
+ * Near conifer on the low level: no per-pixel branch cut (its discard turns off early depth
+ * rejection for every near tree, which a software renderer pays for in full) and no clumped
+ * snow; snow simply on the faces turned up.
+ */
+const NEAR_LOW_GLSL = /* glsl */ `
+{
+  vec3 wn = normalize((vec4(vNormal, 0.0) * viewMatrix).xyz) * (gl_FrontFacing ? 1.0 : -1.0);
+  float snow = smoothstep(0.55, 0.85, wn.y) * 0.8 * (1.0 - 0.5 * vStzTier.x) * (gl_FrontFacing ? 1.0 : 0.0);
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.89, 0.94), snow);
+  stzTreeSnow = snow;
+}`;
+
+/** True on the low quality level: near trees use the cheap shader (see NEAR_LOW_GLSL). */
+let treeLow = false;
+
+/** Picks the near conifer shader; materials recompile on their next use (World.applyQuality marks them). */
+export function setTreeDetail(low: boolean): void {
+  treeLow = low;
+}
+
 function treeMaterial(lod: 'near' | 'far', tile: TreeTileInputs): MeshStandardMaterial {
   const material = new MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0 });
   material.fog = false;
   // The near tiers are open cones: seen from below, their insides must draw.
   if (lod === 'near') material.side = DoubleSide;
   material.onBeforeCompile = (shader) => {
+    const nearFull = lod === 'near' && !treeLow;
     Object.assign(shader.uniforms, sceneUniforms);
     shader.uniforms['uRange'] = lod === 'near' ? treeRanges.near : treeRanges.far;
     shader.uniforms['uThin'] = treeRanges.thin;
@@ -308,7 +330,7 @@ float stzTreeHash3(vec3 p) {
   p += dot(p, p.yxz + 33.33);
   return fract((p.x + p.y) * p.z);
 }
-${lod === 'near' ? NEAR_BRANCH_FN : ''}
+${nearFull ? NEAR_BRANCH_FN : ''}
 uniform sampler2D uDetail;
 uniform vec2 uTileOrigin;
 uniform float uInvSpacing;
@@ -329,10 +351,10 @@ float stzBayer(vec2 p) {
   ${lod === 'far' ? 'b = 1.0 - b;' : ''}
   if (vStzFade < b) discard;
 }
-${lod === 'near' ? NEAR_BRANCH_CUT_GLSL : ''}`,
+${nearFull ? NEAR_BRANCH_CUT_GLSL : ''}`,
       )
       .replace('#include <color_fragment>', `#include <color_fragment>
-${lod === 'near' ? NEAR_BRANCH_SHADE_GLSL + NEAR_SNOW_GLSL : ''}`)
+${lod === 'near' ? (nearFull ? NEAR_BRANCH_SHADE_GLSL + NEAR_SNOW_GLSL : NEAR_LOW_GLSL) : ''}`)
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
@@ -354,7 +376,7 @@ roughnessFactor = mix(roughnessFactor, 0.7, stzTreeSnow);`,
 #include <opaque_fragment>`,
       );
   };
-  material.customProgramCacheKey = () => `steez-tree-v6-${lod}`;
+  material.customProgramCacheKey = () => `steez-tree-v7-${lod}-${lod === 'near' && treeLow ? 'low' : 'full'}`;
   return material;
 }
 
