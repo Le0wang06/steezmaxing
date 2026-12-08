@@ -30,6 +30,18 @@ export interface MountainStart {
   readonly maxSlopeDeg: number;
 }
 
+/**
+ * What the mountain's data package holds (public/mountains/<id>.json, see mountainPackage.ts), so a menu can
+ * say "9 lifts, 41 pistes" without fetching it. Written by `npm run build:packages`; absent on a mountain
+ * with no package.
+ */
+export interface MountainOsmSummary {
+  readonly pistes: number;
+  readonly pisteKm: number;
+  readonly lifts: number;
+  readonly liftKm: number;
+}
+
 export interface MountainData {
   readonly id: string;
   readonly name: string;
@@ -50,6 +62,8 @@ export interface MountainData {
   /** Where the summit coordinates and height come from. */
   readonly source: string;
   readonly note?: string;
+  /** Summary of the OpenStreetMap pistes and lifts in this mountain's package; absent when it has none. */
+  readonly osm?: MountainOsmSummary;
 }
 
 /** Compass degrees (0 = north, clockwise) for a physics heading (radians from +x east towards +z south). */

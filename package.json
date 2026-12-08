@@ -15,6 +15,9 @@
     "check:mountains": "node tools/mountain-importer/check-mountains.ts",
     "curate:mountains": "node tools/mountain-importer/curate-mountains.ts",
     "build:mountains": "node tools/mountain-importer/build-mountains.ts",
+    "build:packages": "node tools/mountain-importer/build-packages.ts",
+    "import:mountain": "node tools/mountain-importer/import-mountain.ts",
+    "plot:packages": "node tools/mountain-importer/plot-packages.ts",
     "sim:autopilot": "node tools/physics/sim-autopilot.ts"
   },
   "engines": {

@@ -29,7 +29,7 @@ import { decodePngTile } from './nodeTiles.ts';
 
 const USER_AGENT = 'steezmaxing-data-build/0.1 (open-source browser game; offline data build)';
 const SPARQL = 'https://query.wikidata.org/sparql';
-const OUT = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'globe', 'mountains.json');
+const OUT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'public', 'globe', 'mountains.json');
 const CACHE_DIR = join(tmpdir(), 'steezmaxing-tile-cache');
 const RELIEF_ZOOM = 10;
 const RADIUS_M = 3000;

@@ -11,7 +11,7 @@ import { assertPlausibleHeights, decodeTerrariumPixels } from '../../src/geospat
 import { TILE_SIZE, tileKey, tileUrl } from '../../src/geospatial/tileMath.ts';
 import { buildTerrain, layoutFor, tilesForLayout, type Terrain } from '../../src/geospatial/terrainSpec.ts';
 
-export const CACHE_DIR = process.env['STEEZ_TILE_CACHE'] ?? join(dirname(fileURLToPath(import.meta.url)), '..', '.cache', 'tiles');
+export const CACHE_DIR = process.env['STEEZ_TILE_CACHE'] ?? join(dirname(fileURLToPath(import.meta.url)), '..', '..', '.cache', 'tiles');
 const FETCH_TIMEOUT_MS = 20_000;
 const MAX_ATTEMPTS = 4;
 const MAX_IN_FLIGHT = 4;
