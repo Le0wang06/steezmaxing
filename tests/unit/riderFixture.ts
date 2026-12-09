@@ -12,10 +12,23 @@ export interface RiderFixture {
 }
 
 let cached: Promise<RiderFixture> | null = null;
+/** Each bone's glTF pose as loaded: a Rig writes its pose back into the bones, and the next Rig would take that as its bind pose. */
+let restPose: Array<{ p: Vector3; q: Quaternion }> = [];
 
-export function loadRiderFixture(): Promise<RiderFixture> {
-  cached ??= load();
-  return cached;
+/** The rider, its bones back in the glTF rest pose on every call, so no test inherits the last one's pose. */
+export async function loadRiderFixture(): Promise<RiderFixture> {
+  cached ??= load().then((f) => {
+    restPose = f.bones.map((b) => ({ p: b.position.clone(), q: b.quaternion.clone() }));
+    return f;
+  });
+  const fixture = await cached;
+  fixture.bones.forEach((b, i) => {
+    const rest = restPose[i];
+    if (!rest) throw new Error(`rider fixture has no rest pose for bone ${b.name}`);
+    b.position.copy(rest.p);
+    b.quaternion.copy(rest.q);
+  });
+  return fixture;
 }
 
 async function load(): Promise<RiderFixture> {

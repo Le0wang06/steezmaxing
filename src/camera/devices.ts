@@ -31,10 +31,10 @@
 //
 // Steering feel, per physics step (read() runs once a step):
 // - Digital steering (keys, d-pad) ramps: the first step of a press steers at
-//   STEER.rampFloor and full lock follows over STEER.rampTime. The physics edge
-//   builds at its own rate (edgeRate), slower than the ramp, so a carve starts
-//   on the very next step exactly as before; what the ramp softens is what
-//   reads steer directly: pivoting at walking pace, the air spin and wind-up.
+//   STEER.rampFloor (0.2) and full lock follows over STEER.rampTime (0.25 s). The
+//   physics edge chases steer x full edge, so a tap carves gently and a hold
+//   rolls the board onto its full edge: the ramp is the analog stick a keyboard
+//   does not have. A carve still starts on the very next step.
 //   On the snow a release runs down to zero over STEER.releaseTime, and a
 //   reversal runs down through zero and starts the other side at the floor. In
 //   the air a release is instant, so a spin coasts on its own momentum.
@@ -94,8 +94,8 @@ export interface TouchSource {
 
 export const STEER = {
   /** Digital steering: share of full lock on the first step of a press, seconds to full lock, seconds for a release from full to none (on the snow). */
-  rampFloor: 0.55,
-  rampTime: 0.12,
+  rampFloor: 0.2,
+  rampTime: 0.25,
   releaseTime: 0.06,
   /** Touch pad: smoothing time constant (s). */
   touchSmoothing: 0.035,
@@ -213,7 +213,9 @@ export class SteerRamp {
       return this.value;
     }
     // A press or a hold: the floor at once, then up at the ramp's rate.
-    const up = Math.abs(v) < STEER.rampFloor ? STEER.rampFloor : Math.abs(v) + ((1 - STEER.rampFloor) / STEER.rampTime) * dt;
+    const rise = Math.abs(v) < STEER.rampFloor ? STEER.rampFloor : Math.abs(v) + ((1 - STEER.rampFloor) / STEER.rampTime) * dt;
+    // Summed steps land a hair under full lock in floating point: anything that close is full lock.
+    const up = rise > 1 - 1e-9 ? 1 : rise;
     this.value = side * Math.min(Math.abs(target), up);
     return this.value;
   }

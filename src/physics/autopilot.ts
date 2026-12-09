@@ -98,10 +98,19 @@ export function timeToLand(s: RiderState, ground: Ground): number {
   return 3;
 }
 
-/** Yaw (radians) a released spin still turns through before touchdown in `toLand` seconds, as it decays. */
-function spinCoast(spinRate: number, toLand: number): number {
-  return (Math.max(0, spinRate) / PHYS.spinDecay) * (1 - Math.exp(-PHYS.spinDecay * Math.max(0, toLand)));
+/**
+ * Yaw (radians) a rightward spin still turns through before touchdown in `toLand` seconds: the take-off set its
+ * momentum and nothing in the air but the steer's small torque changes it, so it carries on at the open rate (the
+ * rate with the arms pulled in `armsIn` taken back out), plus what a grab held `grabLeft` more seconds adds.
+ */
+function spinCoast(spinRate: number, armsIn: number, toLand: number, grabLeft = 0): number {
+  const open = Math.max(0, spinRate) / inertiaGain(armsIn, PHYS.spinInertiaRatio);
+  const grabbed = Math.max(0, Math.min(grabLeft, toLand));
+  return open * Math.max(0, toLand) + open * (inertiaGain(1, PHYS.spinInertiaRatio) - 1) * grabbed;
 }
+
+/** The spin's momentum cap at open inertia (rad/s): the most a take-off throws. */
+const SPIN_CAP = PHYS.spinRate / PHYS.spinInertiaRatio;
 
 /** Pitch of the surface with normal n along a horizontal direction (radians, negative = downhill). */
 function pitchAlong(n: Vec3Like, dx: number, dz: number): number {
@@ -349,19 +358,20 @@ export const AIR_TRICKS: readonly AirTrick[] = [
 
 /**
  * Flips, by the air they need. A tight back flip turns in about 0.85 s, plus the pull-in and the open-up for the
- * landing; a cork 720 adds two spins; a double needs about 2 s. Every flip here is the body's somersault (the board's
+ * landing; a cork 720 adds two spins, which the take-off throws at most at the momentum cap (8 rad/s open): 720
+ * degrees is 12.6 rad, so it needs about 1.45 s of air with a quarter second of it grabbed; a double needs about 2 s. Every flip here is the body's somersault (the board's
  * length axis on a board, the skis' width axis on skis), driven by the pitch.
  */
 export const FLIP_TRICKS: Readonly<Record<'snowboard' | 'ski', readonly AirTrick[]>> = {
   snowboard: [
     { name: 'backflip', spinDeg: 0, grab: 'indy', flipDeg: -360, airNeeded: 1.0 },
     { name: 'front flip', spinDeg: 0, grab: 'method', flipDeg: 360, airNeeded: 1.0 },
-    { name: 'cork 720', spinDeg: 720, grab: 'melon', flipDeg: -360, airNeeded: 1.3 },
+    { name: 'cork 720', spinDeg: 720, grab: 'melon', flipDeg: -360, airNeeded: 1.45 },
   ],
   ski: [
     { name: 'backflip', spinDeg: 0, grab: 'indy', flipDeg: -360, airNeeded: 1.0 },
-    { name: 'misty 720', spinDeg: 720, grab: 'indy', flipDeg: 360, airNeeded: 1.3 },
-    { name: 'cork 720', spinDeg: 720, grab: 'melon', flipDeg: -360, airNeeded: 1.3 },
+    { name: 'misty 720', spinDeg: 720, grab: 'indy', flipDeg: 360, airNeeded: 1.45 },
+    { name: 'cork 720', spinDeg: 720, grab: 'melon', flipDeg: -360, airNeeded: 1.45 },
   ],
 };
 
@@ -415,8 +425,10 @@ export const KICKER_RIDE = {
   popFromM: 1.2,
   releaseAtM: 0.35,
   popToM: 6,
-  /** Air time a spin needs before it is tried, by degrees, seconds (estimated at take-off). */
+  /** Air time a spin needs before it is tried, by degrees, seconds (predicted from the approach). */
   airNeeded: { 360: 1.5 } as Record<number, number>,
+  /** A spin is wound up (the steer held while the ollie charges) from this many seconds of travel before the lip. */
+  spinWindupS: 0.35,
   /** For a flip, the ollie is held (winding the flip up) from this many seconds of travel before the lip. */
   windupS: 0.4,
   /** A flip opens up (lets go of the grab) this long before touchdown, so the landing is not held tight. */
@@ -461,6 +473,9 @@ export class Autopilot {
   /** The flip planned for the kicker being approached (by its index), or null for none. */
   private flipPlan: AirTrick | null = null;
   private flipPlanFor = -1;
+  /** The air predicted at that kicker's lip (s), and the spin (degrees) wound up for it: the take-off throws the spin. */
+  private planAir = 0;
+  private spinPlan = 0;
   /** The tuck held up the ramp of kicker `rampTuckFor`: set as the rider reaches the ramp and kept to the lip. */
   private rampTuck = false;
   private rampTuckFor = -1;
@@ -494,6 +509,7 @@ export class Autopilot {
     this.lipOver = 0;
     this.flipPlan = null;
     this.flipPlanFor = -1;
+    this.spinPlan = 0;
     this.rampTuckFor = -1;
   }
 
@@ -518,6 +534,7 @@ export class Autopilot {
     this.lipOver = 0;
     this.flipPlan = null;
     this.flipPlanFor = -1;
+    this.spinPlan = 0;
     this.rampTuckFor = -1;
     this.flipAim = 0;
     this.landedTrick = false;
@@ -744,14 +761,16 @@ export class Autopilot {
       }
       input.tuck = this.rampTuck;
     }
-    const holdFrom = flip ? Math.max(KICKER_RIDE.popFromM, speed * KICKER_RIDE.windupS) : KICKER_RIDE.popFromM;
+    // A spin is set on the lip: the take-off throws the wind-up (docs/PHYSICS.md, "Spins"), so the ollie is held with
+    // the steer sized to the spin for the last spinWindupS of the ramp.
+    const spinDeg = flip ? flip.spinDeg : this.spinPlan;
+    const windFrom = flip ? speed * KICKER_RIDE.windupS : spinDeg > 0 ? speed * KICKER_RIDE.spinWindupS : 0;
+    const holdFrom = Math.max(KICKER_RIDE.popFromM, windFrom);
     if (lipU > -holdFrom && lipU < KICKER_RIDE.popToM && speed > 8) {
       input.jump = lipU < KICKER_RIDE.releaseAtM;
-      if (flip && input.jump) {
-        input.pitch = this.windupFor(s, flip, ground, k);
-        // A held steer would wind up a spin too: on the ramp the line is set, so hold it straight.
-        input.steer = 0;
-      }
+      if (flip && input.jump) input.pitch = this.windupFor(s, flip, ground, k);
+      // On the ramp the line is set: the steer only winds up the spin (none for a plain flip or a grab).
+      if (input.jump && (flip || spinDeg > 0)) input.steer = spinDeg > 0 ? this.spinWindupFor(spinDeg) : 0;
     }
   }
 
@@ -767,9 +786,25 @@ export class Autopilot {
       const lipX = k.x - k.dirX * 0.05;
       const lipZ = k.z - k.dirZ * 0.05;
       const lip = coastSpeed(ground, p, this.tuning, s.pos.x, s.pos.z, lipX, lipZ, speedOf(s));
-      this.flipPlan = flipTrickFor(k, kickerAirWithDrag(ground, k, lip, p.cdaUpright), s.discipline);
+      this.planAir = kickerAirWithDrag(ground, k, lip, p.cdaUpright);
+      this.flipPlan = flipTrickFor(k, this.planAir, s.discipline);
+      // Without a flip, the kicker's own trick: its spin is wound up only if the air has room for it.
+      const trick = trickFor(k);
+      this.spinPlan = !this.flipPlan && trick.spinDeg > 0 && this.planAir >= (KICKER_RIDE.airNeeded[trick.spinDeg] ?? Infinity) ? trick.spinDeg : 0;
     }
     return this.flipPlan;
+  }
+
+  /**
+   * The steer to hold while charging for a rightward spin of `spinDeg` in the planned air: the wind-up and the steer
+   * at the take-off together throw the open rate that turns it in that air with a short grab, up to the momentum cap.
+   * A cork or a misty (720 with a flip) winds up all the way; the grab and the in-air torque trim the rest.
+   */
+  private spinWindupFor(spinDeg: number): number {
+    if (spinDeg >= 720) return 1;
+    const target = (spinDeg * Math.PI) / 180;
+    const rate = target / Math.max(0.6, this.planAir - 0.1);
+    return Math.max(0.2, Math.min(1, rate / (SPIN_CAP * (1 + PHYS.spinSteerShare))));
   }
 
   /** The pitch to hold while charging for `trick`: enough wind-up that the flip, pulled in part of the way, comes round in the air. */
@@ -820,9 +855,11 @@ export class Autopilot {
     // Land riding forwards or switch, whichever is nearer.
     const off = wrapAngle(travel - s.heading);
     const err = Math.abs(off) > Math.PI / 2 ? wrapAngle(off + Math.PI) : off;
-    // Steer towards it, and let the spin coast out as the board comes round.
+    // Steer towards it, and check the spin with the air torque in time for the board to stop there: a spin at rate w
+    // needs w^2 / 2a of yaw to stop.
     if (Math.abs(err) < 0.05) return 0;
-    const stopping = spinCoast(Math.abs(s.spinRate), 1) * Math.sign(s.spinRate);
+    const accel = PHYS.spinAirAccel * this.tuning.airControl;
+    const stopping = accel > 0 ? (s.spinRate * Math.abs(s.spinRate)) / (2 * accel) : 0;
     return Math.max(-1, Math.min(1, (err - stopping) * 3));
   }
 
@@ -833,10 +870,15 @@ export class Autopilot {
     const k = this.airKicker;
     if (!k) return;
     let trick = trickFor(k);
-    // A spin needs air for the spin and the grab; with less than that, the grab alone.
+    // The spin was set on the lip (wound up on the approach, or none). Land the whole turn nearest to where the
+    // spin as thrown would carry the board in the air it really has: a short air comes down a 360 short to none.
     const air = timeToLand(s, ground);
-    const need = KICKER_RIDE.airNeeded[trick.spinDeg] ?? 0;
-    if (trick.spinDeg > 0 && air < need) trick = AIR_TRICKS.find((t) => t.spinDeg === 0 && t.grab === trick.grab) ?? AIR_TRICKS[0]!;
+    const wound = this.flipPlanFor === k.index ? this.spinPlan : 0;
+    const carried = spinCoast(s.spinRate, s.armsIn, air);
+    const spinDeg = wound > 0 ? Math.min(wound, 360 * Math.round(carried / (2 * Math.PI))) : 0;
+    if (trick.spinDeg !== spinDeg) {
+      trick = AIR_TRICKS.find((t) => t.spinDeg === spinDeg && t.grab === trick.grab) ?? AIR_TRICKS.find((t) => t.spinDeg === spinDeg) ?? AIR_TRICKS[0]!;
+    }
     // A flip wound up on the approach goes ahead: its rotation is already thrown (the controller bails to the nearer
     // whole turn if the air is short).
     if (this.flipPlanFor === k.index && this.flipPlan) trick = this.flipPlan;
@@ -874,7 +916,7 @@ export class Autopilot {
     const flipping = this.flipAim !== 0;
     const target = (trick.spinDeg * Math.PI) / 180;
     const remaining = target + this.spinAim - s.spin;
-    const coast = spinCoast(s.spinRate, toLand);
+    const coast = spinCoast(s.spinRate, s.armsIn, toLand);
     if (flipping) {
       // A flip: the grab pulls in to speed it up and lets go to slow it; the pitch trims what is left. With a spin as
       // well (a cork or a misty), the first moments build the spin, and the grab only goes in once it is going.
@@ -882,8 +924,7 @@ export class Autopilot {
       const spinning = target > 0 && remaining > 0.5;
       // While the spin is built, the grab that follows will lock it and pull the arms in: it coasts on at the
       // grabbed rate until the open-up, so the build stops at the rate that carries it round.
-      const grabbedCoast =
-        Math.max(0, s.spinRate) * inertiaGain(1, PHYS.spinInertiaRatio) * Math.max(0, toLand - KICKER_RIDE.openUpS) + spinCoast(s.spinRate, KICKER_RIDE.openUpS);
+      const grabbedCoast = spinCoast(s.spinRate, s.armsIn, toLand, toLand - KICKER_RIDE.openUpS);
       // The build runs its first moments, and on until the grabbed coast carries the spin round (a grab before that
       // would lock in too slow a spin), unless the air is nearly over.
       const building = spinning
@@ -896,8 +937,10 @@ export class Autopilot {
       const styleGrab =
         !c.grab && target === 0 && !building && s.bestGrabTime < PHYS.minGrabTime + 0.03 && s.airTime > 0.1 && toLand > KICKER_RIDE.styleGrabLeftS;
       holdGrab(c.grab || styleGrab);
+      // Push the spin on while even the grabbed coast falls short; check it only once the open coast alone would carry
+      // it past (the grab is the flip's to give, so a spin is never spent on one that may not come).
       const ahead = building ? grabbedCoast : coast;
-      if (!c.grab) input.steer = target > 0 ? (remaining > ahead + 0.03 ? 1 : remaining < ahead - 0.12 ? -1 : 0) : this.straightenInAir(s);
+      if (!c.grab) input.steer = target > 0 ? (remaining > ahead + 0.03 ? 1 : remaining < coast - 0.12 ? -1 : 0) : this.straightenInAir(s);
       return;
     }
     // No flip: keep the board level. The lip can throw a little rotation, which a grab would speed up.
@@ -906,11 +949,12 @@ export class Autopilot {
       holdGrab(s.airTime > 0.2 && toLand > 0.3);
       return;
     }
-    // Spin to the right until the remaining yaw is what the spin will coast through; check it with the opposite
-    // steer if it is running long. The grab goes in early, while there is plenty of spin left to do.
+    // The take-off threw the spin; the steer's torque trims it so the yaw still to come is what is left, the grab
+    // (early, while there is plenty of spin left to do) counted in.
     const grabbing = s.airTime > 0.15 && s.airTime < 0.5 && toLand > 0.45 && remaining > 1.2;
     holdGrab(grabbing);
-    if (!grabbing) input.steer = remaining > coast + 0.03 ? 1 : remaining < coast - 0.12 ? -1 : 0;
+    const ahead = spinCoast(s.spinRate, s.armsIn, toLand, grabbing ? Math.min(0.5 - s.airTime, toLand - 0.45) : 0);
+    if (!grabbing) input.steer = remaining > ahead + 0.05 ? 1 : remaining < ahead - 0.05 ? -1 : 0;
   }
 
   read(s: RiderState, ground: Ground): RiderInput {
@@ -1001,10 +1045,10 @@ export class Autopilot {
         const target = (p.spinDeg * Math.PI) / 180;
         const remaining = target + this.spinAim - s.spin;
         const toLand = timeToLand(s, ground);
-        const coast = spinCoast(s.spinRate, toLand);
         input.grab = s.airTime > 0.15 && s.airTime < 0.5 && toLand > 0.45 && remaining > 1.2;
         input.brake = input.grab;
-        if (!input.grab) input.steer = remaining > coast + 0.03 ? 1 : remaining < coast - 0.12 ? -1 : 0;
+        const coast = spinCoast(s.spinRate, s.armsIn, toLand, input.grab ? Math.min(0.5 - s.airTime, toLand - 0.45) : 0);
+        if (!input.grab) input.steer = remaining > coast + 0.05 ? 1 : remaining < coast - 0.05 ? -1 : 0;
         break;
       }
       case 'cruise': {

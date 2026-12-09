@@ -165,7 +165,7 @@ describe('rider physics', () => {
     expect(speedOf(b)).toBeGreaterThan(speedOf(a) * 1.12);
   });
 
-  it('the speed governor: arcade holds about 110 km/h, the default about 130, realistic none', () => {
+  it('the speed governor: arcade holds about 110 km/h, the default near 32 m/s (115 km/h), realistic none', () => {
     const top = (realism: number): number => {
       const ground = plane(45, 3000);
       const s = createRider(0, ground.heightAt(0, 0), 0, 0);
@@ -174,8 +174,9 @@ describe('rider physics', () => {
     };
     expect(top(0)).toBeGreaterThan(108);
     expect(top(0)).toBeLessThan(114);
-    expect(top(DEFAULT_REALISM)).toBeGreaterThan(128);
-    expect(top(DEFAULT_REALISM)).toBeLessThan(140);
+    // The realism pass: a soft cap near 30 to 33 m/s at the default, even on 45 degrees in a tuck.
+    expect(top(DEFAULT_REALISM)).toBeGreaterThan(30 * 3.6);
+    expect(top(DEFAULT_REALISM)).toBeLessThan(33 * 3.6);
     expect(top(1)).toBeGreaterThan(165);
   });
 
@@ -337,6 +338,7 @@ describe('rider physics', () => {
   });
 
   it('winds up a spin while charging and keeps its momentum in the air', () => {
+    const cap = PHYS.spinRate / PHYS.spinInertiaRatio;
     const ground = plane(0);
     const s = createRider(0, ground.heightAt(0, 0), 0, 0);
     s.vel.x = 8;
@@ -344,12 +346,60 @@ describe('rider physics', () => {
     expect(s.windup).toBeCloseTo(1, 6);
     run(s, ground, 1 / 120, NONE);
     expect(s.mode).toBe('air');
-    expect(s.spinRate).toBeCloseTo(PHYS.spinRate * PHYS.windupShare, 1);
-    // No steer: the spin coasts and decays rather than stopping dead.
+    // A full wind-up at a full pop throws the whole momentum cap (8 rad/s, 460 degrees a second, open).
+    expect(s.spinRate).toBeCloseTo(cap * PHYS.windupShare, 6);
+    // No steer: the spin keeps its momentum; only the settle's small torque acts on it.
     const before = s.spinRate;
     run(s, ground, 0.2, NONE);
-    expect(s.spinRate).toBeLessThan(before);
-    expect(s.spinRate).toBeGreaterThan(before * 0.5);
+    expect(Math.abs(s.spinRate - before)).toBeLessThanOrEqual(PHYS.spinAirAccel * DEFAULT_TUNING.airControl * 0.2 + 1e-9);
+    // Held at the take-off without a wind-up, the steer still turns the shoulders off the lip: spinSteerShare of the cap.
+    const plain = createRider(0, ground.heightAt(0, 0), 0, 0);
+    plain.vel.x = 8;
+    run(plain, ground, 0.6, { ...NONE, jump: true });
+    run(plain, ground, 1 / 120, { ...NONE, steer: 1 });
+    expect(plain.mode).toBe('air');
+    expect(plain.spinRate).toBeCloseTo(cap * PHYS.spinSteerShare, 6);
+  });
+
+  it('in the air the steer only adds a small torque, up to the momentum cap; a spin cannot be started from nothing', () => {
+    const cap = PHYS.spinRate / PHYS.spinInertiaRatio;
+    const ground = plane(0);
+    const s = createRider(0, ground.heightAt(0, 0), 0, 0);
+    s.vel.x = 10;
+    launch(s, 0, 6);
+    run(s, ground, 0.5, { ...NONE, steer: 1 });
+    // 4 rad/s^2 for half a second: 2 rad/s (the old air steer built 9.5 rad/s from nothing).
+    expect(s.spinRate).toBeCloseTo(PHYS.spinAirAccel * DEFAULT_TUNING.airControl * 0.5, 1);
+    // Thrown at the cap, holding the steer the same way never takes it past the cap.
+    const fast = createRider(0, ground.heightAt(0, 0), 0, 0);
+    fast.vel.x = 10;
+    launch(fast, 0, 6);
+    fast.spinRate = cap;
+    run(fast, ground, 0.3, { ...NONE, steer: 1 });
+    expect(fast.spinRate).toBeCloseTo(cap, 9);
+    // Steering against it checks it at the same torque.
+    run(fast, ground, 0.25, { ...NONE, steer: -1 });
+    expect(fast.spinRate).toBeCloseTo(cap - PHYS.spinAirAccel * DEFAULT_TUNING.airControl * 0.25, 1);
+  });
+
+  it('a 1080 is still doable off a big jump: a full wind-up and a grab turn three times round in 1.6 s of air', () => {
+    // Launched so the flight lasts 1.6 s, wound up fully at the lip, grabbing from 0.05 s to 0.1 s before touchdown.
+    // It takes the whole air pulled in: let go 0.3 s early and it comes down 15 to 40 degrees short, sketchy.
+    const ground = plane(0);
+    const s = createRider(0, ground.heightAt(0, 0), 0, 0);
+    s.vel.x = 10;
+    launch(s, 0, 0.8 * PHYS.gravity);
+    s.spinRate = PHYS.spinRate / PHYS.spinInertiaRatio;
+    const events: RiderEvent[] = [];
+    let t = 0;
+    while (s.mode === 'air' && t < 3) {
+      stepRider(s, { ...NONE, grab: t > 0.05 && t < 1.5 }, ground, DT, events);
+      t += DT;
+    }
+    const land = events.find((e) => e.type === 'land');
+    expect(t).toBeGreaterThan(1.5);
+    expect(t).toBeLessThan(1.7);
+    expect(land).toMatchObject({ type: 'land', spinDeg: 1080, clean: true });
   });
 
   it('grabs: the key names the grab, holding it pulls the spin in, the landing reports it', () => {
@@ -381,25 +431,28 @@ describe('rider physics', () => {
   });
 
   it('counts spins and lands a 360 clean, a 540 switch, and wipes out on a 270', () => {
-    // Launched as a kicker launches: 6 m/s off a 25 degree slope, about 1.4 s of air.
-    const outcome = (holdSeconds: number): RiderEvent[] => {
+    // Launched as a kicker launches: 6 m/s off a 25 degree slope, about 1.4 s of air, with the spin the take-off threw
+    // (`thrown` rad/s; the wind-up sets it on a real lip). `hold` keeps the steer on through the air, so nothing settles it.
+    const outcome = (thrown: number, hold: boolean): RiderEvent[] => {
       const ground = plane(25);
       const s = createRider(0, ground.heightAt(0, 0), 0, 0);
       s.vel.x = 10;
       const events = run(s, ground, 0.05, NONE);
       launch(s, 25, 6);
+      s.spinRate = thrown;
       let t = 0;
       while (s.mode !== 'ground' || t < 0.1) {
-        stepRider(s, { ...NONE, steer: t < holdSeconds ? 1 : 0 }, ground, DT, events);
+        stepRider(s, { ...NONE, steer: hold ? 1 : 0 }, ground, DT, events);
         t += DT;
         if (t > 5) break;
       }
       return events;
     };
-    // Find hold times that give each rotation, rather than hard-coding the spin rate curve.
+    // Find the thrown rates that give each rotation, rather than hard-coding the spin rate curve.
+    const cap = PHYS.spinRate / PHYS.spinInertiaRatio;
     const results = new Map<number, RiderEvent>();
-    for (let hold = 0.05; hold <= 1.3; hold += 0.01) {
-      const last = outcome(hold).at(-1);
+    for (let thrown = 0.5; thrown <= cap; thrown += 0.05) {
+      const last = outcome(thrown, false).at(-1);
       if (!last) continue;
       const deg = last.type === 'land' || last.type === 'crash' ? last.spinDeg : -1;
       if (!results.has(deg) && last.type === 'land' && last.offsetDeg < 10) results.set(deg, last);
@@ -408,10 +461,10 @@ describe('rider physics', () => {
     expect(results.get(540)).toMatchObject({ type: 'land', clean: true, switched: true });
     expect(results.get(180)).toMatchObject({ type: 'land', clean: true, switched: true });
 
-    // A quarter-turn landing (about 90 degrees off) is a wipeout.
+    // A spin held on into the landing can come down across the line: sideways is a wipeout.
     let crashed = false;
-    for (let hold = 0.05; hold <= 1.3 && !crashed; hold += 0.01) {
-      if (outcome(hold).some((e) => e.type === 'crash' && e.reason === 'misaligned')) crashed = true;
+    for (let thrown = 0; thrown <= cap && !crashed; thrown += 0.05) {
+      if (outcome(thrown, true).some((e) => e.type === 'crash' && e.reason === 'misaligned')) crashed = true;
     }
     expect(crashed).toBe(true);
   });
@@ -663,6 +716,219 @@ describe('snow, air, landings and the realism setting', () => {
     expect(sharp[0]).toMatchObject({ type: 'takeoff', ollie: false });
     const landing = sharp.find((e) => e.type === 'land');
     expect(landing && landing.type === 'land' ? landing.airTime : 0).toBeGreaterThan(0.35);
+  });
+});
+
+describe('the realism pass: pop, landings, edges and the body', () => {
+  /** A run-in at `a` degrees breaking sharply at x = 0 to a landing at `b` degrees. */
+  function lipGround(a: number, b: number): Ground {
+    return {
+      heightAt: (x) => 5000 + (x < 0 ? -x * Math.tan(a * DEG) : -x * Math.tan(b * DEG)),
+      normalAt: (x, _z, out) => {
+        const dh = x < 0 ? -Math.tan(a * DEG) : -Math.tan(b * DEG);
+        const l = Math.hypot(dh, 1);
+        out.x = -dh / l;
+        out.y = 1 / l;
+        out.z = 0;
+        return out;
+      },
+      inBounds: () => true,
+    };
+  }
+
+  /** Drops the rider from 2 cm onto a `deg` plane at `speed` m/s along it plus `impact` m/s into it, board turned `yawDeg` and pitched `flipDeg`. */
+  function touchdown(deg: number, speed: number, impact: number, yawDeg = 0, flipDeg = 0, tuning: Tuning = DEFAULT_TUNING): { event: RiderEvent; s: RiderState; kept: number } {
+    const ground = plane(deg, 2000);
+    const s = createRider(0, 2000.02, 0, 0);
+    s.vel.x = speed * Math.cos(deg * DEG) - impact * Math.sin(deg * DEG);
+    s.vel.y = -speed * Math.sin(deg * DEG) - impact * Math.cos(deg * DEG);
+    s.heading = yawDeg * DEG;
+    s.flip = flipDeg * DEG;
+    s.mode = 'air';
+    const events: RiderEvent[] = [];
+    for (let k = 0; k < 60 && events.length === 0; k++) stepRider(s, NONE, ground, DT, events, tuning);
+    return { event: events[0]!, s, kept: speedOf(s) / speed };
+  }
+
+  it('the ollie pops 2.0 to 3.5 m/s along the normal at the default, fully charged in 0.4 s', () => {
+    const t = DEFAULT_TUNING;
+    expect(t.ollieBase).toBeGreaterThanOrEqual(2);
+    // The full pop: sqrt(2 g 0.625 m) = 3.50 m/s.
+    expect(t.ollieBase + t.ollieCharge).toBeCloseTo(3.5, 2);
+    expect(PHYS.ollieChargeTime).toBe(0.4);
+    const ground = plane(0);
+    const s = createRider(0, ground.heightAt(0, 0), 0, 0);
+    s.vel.x = 8;
+    run(s, ground, 0.4, { ...NONE, jump: true });
+    expect(s.charge).toBeCloseTo(1, 9);
+    run(s, ground, DT, NONE);
+    expect(s.mode).toBe('air');
+    expect(s.vel.y).toBeCloseTo(t.ollieBase + t.ollieCharge, 6);
+  });
+
+  it('a lip pop: let go within 0.15 s of the lip, the ollie waits for it and pops 1 m/s harder; earlier, it pops at once', () => {
+    const ground = lipGround(10, 30);
+    const full = DEFAULT_TUNING.ollieBase + DEFAULT_TUNING.ollieCharge;
+    const n0 = { x: Math.sin(10 * DEG), y: Math.cos(10 * DEG) };
+    const popOff = (secondsEarly: number): { vn: number; x: number; waited: boolean } => {
+      const s = createRider(-20, ground.heightAt(-20, 0), 0, 0);
+      s.vel.x = 14 * Math.cos(10 * DEG);
+      s.vel.y = -14 * Math.sin(10 * DEG);
+      const releaseX = -secondsEarly * s.vel.x;
+      const events: RiderEvent[] = [];
+      let waited = false;
+      for (let k = 0; k < 600 && s.mode !== 'air'; k++) {
+        stepRider(s, { ...NONE, jump: s.pos.x < releaseX }, ground, DT, events);
+        if (s.popHold > 0) waited = true;
+      }
+      expect(events.find((e) => e.type === 'takeoff')).toMatchObject({ ollie: true });
+      return { vn: s.vel.x * n0.x + s.vel.y * n0.y, x: s.pos.x, waited };
+    };
+    for (const early of [0.05, 0.1, 0.14]) {
+      const off = popOff(early);
+      expect(off.waited, `${early} s early`).toBe(true);
+      expect(Math.abs(off.x), `${early} s early`).toBeLessThan(0.2);
+      expect(off.vn, `${early} s early`).toBeCloseTo(full + PHYS.lipPopBonus, 6);
+    }
+    for (const early of [0.2, 0.4]) {
+      const off = popOff(early);
+      expect(off.waited, `${early} s early`).toBe(false);
+      expect(off.x, `${early} s early`).toBeLessThan(-2);
+      expect(off.vn, `${early} s early`).toBeCloseTo(full, 6);
+    }
+  });
+
+  it('landings: clean keeps all the speed and snaps straight in 0.1 s, sketchy loses 15 to 30 percent and wobbles, past the limits a crash', () => {
+    // The classes are measured with the assists off, so the angles reach the snow as set (the default assists ease
+    // the last few degrees in the air; the movement and flips tests cover them).
+    const bare: Tuning = { ...DEFAULT_TUNING, spinAssistDeg: 0, landAssistDeg: 0 };
+    // Clean: lined up within 15 degrees and upright within 20, soft (under half the legs' limit): every bit kept.
+    for (const [yaw, flip] of [
+      [0, 0],
+      [10, 0],
+      [0, -15],
+    ] as const) {
+      const c = touchdown(30, 15, 1, yaw, flip, bare);
+      expect(c.event, `yaw ${yaw}, flip ${flip}`).toMatchObject({ type: 'land', clean: true, hard: false });
+      expect(c.kept, `yaw ${yaw}, flip ${flip}`).toBeCloseTo(1, 2);
+      expect(c.s.wobble).toBe(0);
+    }
+    // The clean snap: 10 degrees off the line, straight within 0.1 s.
+    const snap = touchdown(30, 15, 1, 10, 0, bare);
+    expect(snap.s.landSnap).toBeGreaterThan(0);
+    run(snap.s, plane(30, 2000), PHYS.landSnapS + DT, NONE);
+    expect(boardOffsetDeg(snap.s.heading, snap.s.vel.x, snap.s.vel.z)).toBeLessThan(0.5);
+    // Sketchy: from just past clean (15 percent lost) to just short of a crash (30 percent), with a wobble.
+    const justPast = touchdown(30, 15, 1, 16, 0, bare);
+    expect(justPast.event).toMatchObject({ type: 'land', clean: false });
+    expect(justPast.kept).toBeCloseTo(1 - PHYS.sketchyLossMin, 1);
+    const nearCrash = touchdown(30, 15, 1, DEFAULT_TUNING.crashYawDeg - 1, 0, bare);
+    expect(nearCrash.event).toMatchObject({ type: 'land', clean: false });
+    expect(nearCrash.kept).toBeGreaterThan(1 - PHYS.sketchyLossMax - 0.01);
+    expect(nearCrash.kept).toBeLessThan(1 - PHYS.sketchyLossMax + 0.02);
+    const tilted = touchdown(30, 15, 1, 0, -30, bare);
+    expect(tilted.event).toMatchObject({ type: 'land', clean: false });
+    expect(tilted.kept).toBeGreaterThan(1 - PHYS.sketchyLossMax - 0.01);
+    expect(tilted.kept).toBeLessThan(1 - PHYS.sketchyLossMin + 0.01);
+    for (const sk of [justPast, nearCrash, tilted]) expect(sk.s.wobble).toBeGreaterThanOrEqual(0.5);
+    // The wobble dies away over wobbleS.
+    const w0 = tilted.s.wobble;
+    run(tilted.s, plane(30, 2000), 3 * PHYS.wobbleS, NONE);
+    expect(tilted.s.wobble).toBeLessThan(w0 * Math.exp(-3) + 1e-3);
+    // Crashes at the default: 45 degrees off upright, the board past crashYawDeg across the line, or 12 m/s into the snow.
+    expect(DEFAULT_TUNING.uprightCleanDeg).toBeCloseTo(20, 6);
+    expect(DEFAULT_TUNING.uprightCrashDeg).toBeCloseTo(45, 6);
+    expect(DEFAULT_TUNING.crashImpact).toBeCloseTo(12, 6);
+    expect(touchdown(30, 15, 1, 0, -50, bare).event).toMatchObject({ type: 'crash' });
+    expect(touchdown(30, 15, 1, DEFAULT_TUNING.crashYawDeg + 3, 0, bare).event).toMatchObject({ type: 'crash', reason: 'misaligned' });
+    // With the assists on, the default eases a landing just past clean back inside it.
+    expect(touchdown(30, 15, 1, 16).event).toMatchObject({ type: 'land', clean: true });
+    expect(touchdown(30, 15, 11.5).event).toMatchObject({ type: 'land', hard: true });
+    expect(touchdown(30, 15, 12.5).event).toMatchObject({ type: 'crash', reason: 'impact' });
+  });
+
+  it('the speed a landing costs grows with how hard it hits, up to landImpactLoss at the crash limit', () => {
+    const kept = [1, 4, 7, 10, 11.9].map((impact) => touchdown(30, 15, impact).kept);
+    for (let k = 1; k < kept.length; k++) expect(kept[k]!).toBeLessThan(kept[k - 1]! + 1e-9);
+    expect(kept[0]).toBeCloseTo(1, 2);
+    expect(kept.at(-1)!).toBeGreaterThan(1 - PHYS.landImpactLoss - 0.01);
+    expect(kept.at(-1)!).toBeLessThan(1 - PHYS.landImpactLoss + 0.03);
+  });
+
+  it('the legs soak up a landing: the body sinks by the impact and springs back at 3 Hz, damping 0.6', () => {
+    const peaks: number[] = [];
+    for (const impact of [3, 8]) {
+      const { event, s } = touchdown(0, 10, impact);
+      expect(event).toMatchObject({ type: 'land' });
+      expect(s.landImpact).toBeCloseTo(impact, 0);
+      const ground = plane(0, 2000);
+      let peak = s.absorb;
+      let cross = -1;
+      for (let k = 1; k <= 240; k++) {
+        stepRider(s, NONE, ground, DT, []);
+        peak = Math.max(peak, s.absorb);
+        if (cross < 0 && peak > 0 && s.absorb <= 0) cross = k * DT;
+      }
+      peaks.push(peak);
+      expect(peak).toBeLessThanOrEqual(PHYS.legTravel);
+      // A damped spring kicked from rest returns through zero after half a damped period, pi / (w sqrt(1 - zeta^2)).
+      const half = Math.PI / (2 * Math.PI * PHYS.absorbHz * Math.sqrt(1 - PHYS.absorbZeta ** 2));
+      expect(Math.abs(cross - half)).toBeLessThan(2 * DT);
+      expect(Math.abs(s.absorb)).toBeLessThan(1e-3);
+    }
+    expect(peaks[1]!).toBeGreaterThan(peaks[0]! * 2);
+  });
+
+  it('the edge rolls at most 250 degrees a second, and edge to edge passes through the flat base', () => {
+    expect(PHYS.maxEdgeRate).toBeCloseTo(250 * DEG, 2);
+    const ground = plane(15);
+    const s = createRider(0, ground.heightAt(0, 0), 0, 0);
+    s.vel.x = 12;
+    run(s, ground, 0.6, { ...NONE, steer: 1 });
+    expect(s.edge).toBeGreaterThan(0.5);
+    let prev = s.edge;
+    let flat = false;
+    for (let k = 0; k < 60; k++) {
+      run(s, ground, DT, { ...NONE, steer: -1 });
+      expect(Math.abs(s.edge - prev)).toBeLessThanOrEqual(PHYS.maxEdgeRate * DT + 1e-9);
+      if (s.edge === 0) flat = true;
+      expect(prev > 0 && s.edge < 0, 'the edge jumped from one side to the other without touching flat').toBe(false);
+      prev = s.edge;
+    }
+    expect(flat).toBe(true);
+    expect(s.edge).toBeLessThan(-0.5);
+  });
+
+  it('reports how fast the board slides sideways: none in a straight run or the air, plenty in a hockey stop', () => {
+    const ground = plane(15);
+    const s = createRider(0, ground.heightAt(0, 0), 0, 0);
+    s.vel.x = 12;
+    run(s, ground, 0.5, NONE);
+    expect(s.slipSpeed).toBeLessThan(0.05);
+    run(s, ground, 0.25, { ...NONE, brake: true, steer: -1 });
+    expect(s.slipSpeed).toBeGreaterThan(3);
+    s.vel.y += 4;
+    s.pos.y += 0.05;
+    s.mode = 'air';
+    run(s, ground, DT, NONE);
+    expect(s.slipSpeed).toBe(0);
+  });
+
+  it('a tuck on the flat only cuts the drag: it never pushes the rider along', () => {
+    const ground = plane(0);
+    const s = createRider(0, ground.heightAt(0, 0), 0, 0);
+    s.vel.x = 3;
+    let prev = speedOf(s);
+    for (let k = 0; k < 240; k++) {
+      run(s, ground, DT, { ...NONE, tuck: true });
+      expect(speedOf(s)).toBeLessThanOrEqual(prev + 1e-9);
+      prev = speedOf(s);
+    }
+  });
+
+  it('the drag areas: 0.5 m^2 standing and 0.25 in a tuck on a board', () => {
+    expect(BOARD_PHYS.cdaUpright).toBe(0.5);
+    expect(BOARD_PHYS.cdaTuck).toBe(0.25);
   });
 });
 
