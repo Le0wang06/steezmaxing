@@ -15,7 +15,7 @@ export interface TrickCase {
 
 type Shape = Partial<Omit<LandEvent, 'type'>>;
 
-/** A clean, soft landing after 1.2 s of air, no grab, unless the shape says otherwise. */
+/** A clean, soft landing (12 degrees off the line: clean, not perfect) after 1.2 s of air, no grab, unless the shape says otherwise. */
 export function land(shape: Shape = {}): LandEvent {
   return {
     type: 'land',
@@ -23,7 +23,7 @@ export function land(shape: Shape = {}): LandEvent {
     spinDeg: 0,
     airTime: 1.2,
     switched: false,
-    offsetDeg: 2,
+    offsetDeg: 12,
     grab: null,
     grabTime: 0,
     impact: 3,

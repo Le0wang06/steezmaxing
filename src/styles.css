@@ -1712,3 +1712,171 @@ body[data-globe='open']::after {
     grid-template-columns: 1fr;
   }
 }
+
+/* Tricks (game systems, src/gameplay/trickHud.ts): the live air readout beside the rider, the combo and
+   session lines inside the score chip, the perfect-landing colour on callouts, and the first-ride trick hints. */
+.hud-air {
+  position: absolute;
+  left: calc(50% + clamp(120px, 14vw, 190px));
+  top: 36%;
+  min-width: 190px;
+  max-width: 300px;
+  padding: 10px 14px 11px;
+  border-radius: var(--radius);
+  background: var(--chip);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+}
+
+.hud-air[data-ready='true'] {
+  border-color: rgba(143, 227, 176, 0.75);
+}
+
+.air-title {
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  text-wrap: balance;
+}
+
+.air-meters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 6px;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: var(--ink-soft);
+}
+
+.air-meter[hidden] {
+  display: none;
+}
+
+.air-grab-bar {
+  height: 3px;
+  margin-top: 3px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.air-grab-bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transform-origin: left;
+  transform: scaleX(0);
+}
+
+.air-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.air-points {
+  font-size: 20px;
+  font-weight: 780;
+  color: var(--accent);
+}
+
+.air-cue {
+  font-size: 13px;
+  font-weight: 750;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.hud-air[data-ready='true'] .air-cue {
+  color: var(--good);
+}
+
+.hud-chain {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.hud-session {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+.hud-session[data-beating='true'] {
+  color: var(--good);
+}
+
+.callout[data-grade='perfect'] .callout-detail {
+  color: #ffe08a;
+}
+
+.callout[data-grade='sketchy'] .callout-detail {
+  color: var(--bad);
+}
+
+.hud-trick-hints {
+  position: absolute;
+  left: 50%;
+  bottom: calc(76px + var(--safe-b));
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  max-width: min(760px, calc(100vw - 320px));
+}
+
+.hud-trick-hints[data-air='true'] .trick-hint {
+  border-color: rgba(255, 138, 87, 0.6);
+  color: var(--ink);
+}
+
+.trick-hint b {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+/* Touch: the hints go above the steering pad (two at a time), the readout under the control hints on the right. */
+body[data-touch='true'] .hud-trick-hints {
+  left: calc(20px + var(--safe-l));
+  bottom: 140px;
+  transform: none;
+  flex-direction: column;
+  align-items: flex-start;
+  flex-wrap: nowrap;
+  max-width: 40vw;
+}
+
+body[data-touch='true'] .trick-hint:nth-child(n + 3) {
+  display: none;
+}
+
+body[data-touch='true'] .hud-air {
+  left: auto;
+  right: calc(20px + var(--safe-r));
+  top: 150px;
+  min-width: 0;
+  max-width: 230px;
+  padding: 7px 11px 8px;
+}
+
+body[data-touch='true'] .air-title {
+  font-size: 16px;
+}

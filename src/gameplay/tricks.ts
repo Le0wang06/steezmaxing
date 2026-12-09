@@ -4,13 +4,19 @@
 
 import type { Discipline } from '../core/discipline.ts';
 import { PHYS, type GrabName, type RiderEvent } from '../physics/physics.ts';
+import { groundTrickName, groundTrickPoints, isGroundTrickEvent, type GroundTrickEvent } from './groundTricks.ts';
 
 export interface Callout {
   readonly text: string;
   readonly detail: string;
   readonly points: number;
   readonly tone: 'good' | 'bad' | 'info';
+  /** How the landing went (an air trick), for the feed's colour; absent on crashes and ground tricks. */
+  readonly grade?: LandingGrade;
 }
+
+/** Perfect: lined up and soft. Clean: a safe landing. Sketchy: the board was across the line or the body off. */
+export type LandingGrade = 'perfect' | 'clean' | 'sketchy';
 
 export type LandEvent = Extract<RiderEvent, { type: 'land' }>;
 
@@ -41,6 +47,7 @@ export interface TrickScore {
   readonly base: number;
   readonly difficulty: number;
   readonly landing: number;
+  readonly grade: LandingGrade;
 }
 
 export const SCORING = {
@@ -50,12 +57,17 @@ export const SCORING = {
   offAxisFactor: 1.25,
   /** Taking off switch. */
   switchFactor: 1.2,
+  /** A perfect landing: clean, soft and the board within perfectOffsetDeg of the travel line. */
+  perfectLanding: 1.75,
+  perfectOffsetDeg: 8,
   /** Landing factors: clean and soft, clean but hard, sketchy, sketchy and hard. */
   cleanLanding: 1.5,
   hardCleanLanding: 1.2,
   sketchyLanding: 1,
   hardSketchyLanding: 0.8,
 } as const;
+
+const GRADE_LABEL: Readonly<Record<LandingGrade, string>> = { perfect: 'Perfect landing', clean: 'Clean', sketchy: 'Sketchy' };
 
 const isSkiGrab = (g: GrabName): boolean => g === 'safety' || g === 'mute' || g === 'tail';
 /** "melon" -> "Melon": every grab's trick name is its id, capitalised. */
@@ -159,6 +171,13 @@ export function nameTrick(e: LandEvent, ctx: TrickContext): Trick {
   return { name, family, spinDeg: spin, inversions, switchTakeoff };
 }
 
+/** Perfect, clean or sketchy: a clean landing that is soft and within perfectOffsetDeg of the travel line is perfect. */
+export function landingGrade(e: LandEvent): LandingGrade {
+  if (!e.clean) return 'sketchy';
+  if (e.hard !== true && num(e.offsetDeg) <= SCORING.perfectOffsetDeg) return 'perfect';
+  return 'clean';
+}
+
 /** Points for a landed trick: base x difficulty (off-axis, switch) x landing (clean or sketchy, soft or hard). */
 export function scoreTrick(e: LandEvent, trick: Trick): TrickScore {
   const grab = e.grab ? grabPoints(e.grabTime) : 0;
@@ -166,14 +185,18 @@ export function scoreTrick(e: LandEvent, trick: Trick): TrickScore {
   const offAxis = trick.family === 'cork' || trick.family === 'rodeo' || trick.family === 'misty';
   const difficulty = (offAxis ? SCORING.offAxisFactor : 1) * (trick.switchTakeoff ? SCORING.switchFactor : 1);
   const hard = e.hard === true;
-  const landing = e.clean
-    ? hard
-      ? SCORING.hardCleanLanding
-      : SCORING.cleanLanding
-    : hard
-      ? SCORING.hardSketchyLanding
-      : SCORING.sketchyLanding;
-  return { points: Math.round(base * difficulty * landing), base, difficulty, landing };
+  const grade = landingGrade(e);
+  const landing =
+    grade === 'perfect'
+      ? SCORING.perfectLanding
+      : e.clean
+        ? hard
+          ? SCORING.hardCleanLanding
+          : SCORING.cleanLanding
+        : hard
+          ? SCORING.hardSketchyLanding
+          : SCORING.sketchyLanding;
+  return { points: Math.round(base * difficulty * landing), base, difficulty, landing, grade };
 }
 
 /** "backflip", "double front flip": what a crash's flip was meant to be. */
@@ -204,21 +227,33 @@ export class TrickScorer {
   }
 
   /** Returns a callout for events worth showing, or null. */
-  handle(event: RiderEvent): Callout | null {
+  handle(event: RiderEvent | GroundTrickEvent): Callout | null {
+    if (isGroundTrickEvent(event)) {
+      const points = groundTrickPoints(event);
+      if (points <= 0) return null;
+      this.score += points;
+      this.best = Math.max(this.best, this.score);
+      return {
+        text: groundTrickName(event),
+        detail: `${event.durationS.toFixed(1)} s · +${points.toLocaleString('en-US')}`,
+        points,
+        tone: event.clean ? 'good' : 'info',
+      };
+    }
     switch (event.type) {
       case 'land': {
         const trick = nameTrick(event, this.context(event));
         if (event.airTime < PHYS.minTrickAir && trick.spinDeg < 180 && trick.inversions === 0 && !event.grab) return null;
-        const { points } = scoreTrick(event, trick);
+        const { points, grade } = scoreTrick(event, trick);
         this.score += points;
         this.best = Math.max(this.best, this.score);
-        const landing = event.clean ? 'clean' : 'sketchy';
         const hard = event.hard === true ? ' · hard' : '';
         return {
           text: trick.name,
-          detail: `${landing}${hard} · ${event.airTime.toFixed(1)} s · +${points.toLocaleString('en-US')}`,
+          detail: `${GRADE_LABEL[grade]}${hard} · ${event.airTime.toFixed(1)} s · +${points.toLocaleString('en-US')}`,
           points,
           tone: event.clean ? 'good' : 'info',
+          grade,
         };
       }
       case 'crash': {
@@ -228,25 +263,21 @@ export class TrickScorer {
           const words = flipWords(Math.abs(flip) >= 180 ? flip : Math.sign(raw) * 360 || -360);
           return { text: 'Under-rotated', detail: `the ${words} came round short`, points: 0, tone: 'bad' };
         }
+        const why = event.reason === 'impact' ? 'landed too hard' : event.reason === 'tree' ? 'met a tree' : 'board not lined up';
+        // Say what was being tried, so a bail teaches: "board not lined up · the 360 came round to 270".
+        const tried = Math.abs(round180(num(event.spinDeg)));
         return {
           text: 'Wipeout',
-          detail:
-            event.reason === 'impact'
-              ? 'landed too hard'
-              : event.reason === 'tree'
-                ? 'met a tree'
-                : 'board not lined up',
+          detail: tried >= 180 && event.reason !== 'tree' ? `${why} · going for a ${tried}` : why,
           points: 0,
           tone: 'bad',
         };
       }
       case 'boundary':
         return { text: 'Edge of the map', detail: 'press R to ride again', points: 0, tone: 'info' };
-      case 'takeoff':
-      case 'recovered':
-      case 'polePlant':
-      case 'groundTrick':
-      case 'slash':
+      default:
+        // takeoff, recovered, polePlant and slash score nothing: a slash is a skid turn or hockey stop, which
+        // any carve can spam and which only scrubs speed, so it neither pays nor extends a combo.
         return null;
     }
   }

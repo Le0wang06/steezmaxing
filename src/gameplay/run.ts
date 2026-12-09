@@ -19,8 +19,8 @@ export const RULES = {
   /** Each trick landed in a chain adds this much to the multiplier. */
   comboStep: 0.5,
   maxMultiplier: 4,
-  /** A chain ends this long after its last trick or gate. */
-  comboWindowS: 10,
+  /** A chain ends this long after its last trick or gate: a long pause breaks it. */
+  comboWindowS: 8,
   /** Crossings further than this from a gate's centre are not that gate (somewhere else on the mountain). */
   gateCaptureM: 120,
   finishCaptureM: 150,
@@ -31,7 +31,7 @@ export const RULES = {
 export type RunEvent =
   | { readonly type: 'gate'; readonly index: number; readonly passed: boolean; readonly lateral: number }
   | { readonly type: 'finish' }
-  | { readonly type: 'combo-lost'; readonly chain: number };
+  | { readonly type: 'combo-lost'; readonly chain: number; readonly points: number };
 
 export interface TrickAward {
   readonly base: number;
@@ -39,6 +39,8 @@ export interface TrickAward {
   readonly points: number;
   /** Tricks in the chain including this one. */
   readonly chain: number;
+  /** Points the whole chain has made so far, this trick included. */
+  readonly chainPoints: number;
 }
 
 export interface RunResult {
@@ -81,6 +83,8 @@ export class RaceRun {
   score = 0;
   tricks = 0;
   chain = 0;
+  /** Points made by the chain running now (after the multiplier). */
+  chainPoints = 0;
   bestChain = 0;
   topSpeed = 0;
   airTime = 0;
@@ -112,6 +116,7 @@ export class RaceRun {
     this.score = 0;
     this.tricks = 0;
     this.chain = 0;
+    this.chainPoints = 0;
     this.bestChain = 0;
     this.topSpeed = 0;
     this.airTime = 0;
@@ -221,16 +226,17 @@ export class RaceRun {
    * the best-trick stat. Returns what was awarded.
    */
   trick(base: number, name = 'trick'): TrickAward {
-    if (this.finished || base <= 0) return { base, multiplier: 1, points: 0, chain: this.chain };
+    if (this.finished || base <= 0) return { base, multiplier: 1, points: 0, chain: this.chain, chainPoints: this.chainPoints };
     this.chain += 1;
     this.tricks += 1;
     this.bestChain = Math.max(this.bestChain, this.chain);
     const multiplier = comboMultiplier(this.chain);
     const points = Math.round(base * multiplier);
     this.score += points;
+    this.chainPoints += points;
     this.comboLeft = RULES.comboWindowS;
     if (!this.bestTrick || points > this.bestTrick.points) this.bestTrick = { name, points };
-    return { base, multiplier, points, chain: this.chain };
+    return { base, multiplier, points, chain: this.chain, chainPoints: this.chainPoints };
   }
 
   /** A wipeout ends the chain. */
@@ -275,8 +281,9 @@ export class RaceRun {
   }
 
   private endChain(): void {
-    if (this.chain >= 2) this.events.push({ type: 'combo-lost', chain: this.chain });
+    if (this.chain >= 2) this.events.push({ type: 'combo-lost', chain: this.chain, points: this.chainPoints });
     this.chain = 0;
+    this.chainPoints = 0;
     this.comboLeft = 0;
   }
 

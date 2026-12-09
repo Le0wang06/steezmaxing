@@ -18,6 +18,10 @@ import { speedOf, type RiderEvent, type RiderInput } from '../physics/physics.ts
 import { BestsStore, bestsKey, type BestUpdate, type StorageLike } from './records.ts';
 import type { Discipline } from './settings.ts';
 import { RaceRun, RULES, type RunMode, type RunResult } from './run.ts';
+import { airReadout, createAirReadout } from './airReadout.ts';
+import { nextTier, SessionBests, tierFor } from './sessionScore.ts';
+import { TrickHintTracker } from './trickHints.ts';
+import { TrickHud } from './trickHud.ts';
 import { SIM_DT } from '../physics/sim.ts';
 
 /** Seconds the rider coasts past the finish before the results show. */
@@ -63,6 +67,12 @@ export class Session {
   /** True from a take-off off a kicker until the landing. */
   private kickerAir = false;
   private readonly bests: BestsStore;
+  /** Free ride: the best session score per mountain, and what the stored best was when this one began. */
+  private readonly sessionBests: SessionBests;
+  private sessionBestBefore = 0;
+  private readonly trickHud: TrickHud;
+  private readonly trickHints: TrickHintTracker;
+  private readonly air = createAirReadout();
   private readonly tape = new InputTape();
   private readonly prev = { x: 0, z: 0 };
   private readonly forward = new Vector3();
@@ -82,6 +92,9 @@ export class Session {
     this.mode = mode === 'race' && course ? 'race' : 'free';
     this.run = new RaceRun(this.mode, course);
     this.bests = new BestsStore(deps.storage);
+    this.sessionBests = new SessionBests(deps.storage);
+    this.trickHud = TrickHud.shared();
+    this.trickHints = new TrickHintTracker(deps.storage);
     // Flags, strips and the arch stand on the streamed terrain, not only the heightmap loaded at the start.
     const ground = {
       heightAt: (x: number, z: number) => deps.world.groundHeight(x, z) ?? deps.game.sim.near.heightAt(x, z),
@@ -118,7 +131,9 @@ export class Session {
     game.restart();
     // A discipline picked mid-session rides from this run on: its bests and results go under it.
     if (game.modelDiscipline !== this.current.discipline) this.current = { ...this.current, discipline: game.modelDiscipline };
+    this.saveSession();
     this.run.reset();
+    this.sessionBestBefore = this.freeRide ? (this.sessionBests.get(this.sessionKey())?.score ?? 0) : 0;
     this.kickerAir = false;
     this.view?.reset();
     this.prev.x = game.sim.rider.pos.x;
@@ -131,6 +146,9 @@ export class Session {
     controls.tape = this.mode === 'race' && !this.deps.autopilot ? this.tape : null;
     hud.setMode(this.mode, this.run.gates.length);
     hud.clearCallouts();
+    this.trickHud.clear();
+    if (this.trickHints.active) this.trickHud.showHints(this.trickHints.pending(), controls.lastDevice);
+    else this.trickHud.hideHints();
     if (onboarding.active) onboarding.show(controls.lastDevice);
     else onboarding.hide();
     if (this.mode === 'race' && onboarding.raceTipPending) {
@@ -153,6 +171,8 @@ export class Session {
       dt,
     );
     onboarding.update(controls.used);
+    this.trickHud.setDevice(controls.lastDevice);
+    this.trickHud.update(airReadout(r, r.discipline, this.air));
     this.view?.update(r.time, this.reducedMotion, r.pos.x, r.pos.z);
     this.syncHud();
     if (this.showFps) {
@@ -182,6 +202,10 @@ export class Session {
   }
 
   dispose(): void {
+    this.saveSession();
+    this.trickHud.clear();
+    this.trickHud.hideHints();
+    this.trickHud.setSession(null);
     this.deps.game.onStep = null;
     this.deps.game.sim.scorer.rider = null;
     this.deps.controls.tape = null;
@@ -199,9 +223,11 @@ export class Session {
     // Every landing feeds the air-time and spin stats; the scorer's callouts
     // carry trick points, which the combo multiplies.
     for (const e of events) if (e.type === 'land') this.run.landed(e.airTime, e.spinDeg);
+    for (const h of this.trickHints.observe(events, r)) this.trickHud.learned(h);
     for (const c of game.sim.callouts) {
       if (c.points <= 0) continue;
       const award = this.run.trick(c.points, c.text);
+      if (this.freeRide) this.saveSession();
       if (award.multiplier > 1) {
         hud.tagLatest(`x${award.multiplier.toFixed(1).replace(/\.0$/, '')} combo · +${award.points.toLocaleString('en-US')}`);
         audio.play('combo');
@@ -218,7 +244,10 @@ export class Session {
       if (e.type === 'land' && e.airTime > 0.22) audio.play('land', Math.min(1, e.airTime / 1.4));
       if (e.type === 'crash') {
         this.kickerAir = false;
-        if (this.run.chain >= 2) hud.showBanner('combo', `Wipeout. Combo ended at ${this.run.chain} tricks`, 'bad', r.time + 1.6);
+        if (this.run.chain >= 2) {
+          const kept = this.run.chainPoints.toLocaleString('en-US');
+          hud.showBanner('combo', `Wipeout. Combo ended at ${this.run.chain} tricks, ${kept} kept`, 'bad', r.time + 1.6);
+        }
         this.run.crash();
         audio.play('wipeout');
       }
@@ -239,7 +268,7 @@ export class Session {
           hud.showBanner('missed', `Missed gate ${e.index + 1}  +${RULES.missPenaltyS} s`, 'bad', r.time + 1.8);
         }
       } else if (e.type === 'combo-lost') {
-        hud.showBanner('combo', `Combo ended at ${e.chain} tricks`, 'info', r.time + 1.4);
+        hud.showBanner('combo', `Combo over: ${e.chain} tricks, ${e.points.toLocaleString('en-US')} points`, 'info', r.time + 2);
       } else if (e.type === 'finish') {
         this.onFinishLine();
       }
@@ -250,6 +279,20 @@ export class Session {
       const next = this.run.nextGate < this.run.gates.length ? this.run.nextGate : null;
       if (!this.run.finished && next !== this.view.nextIndex) this.view.setNext(next);
     }
+  }
+
+  private get freeRide(): boolean {
+    return this.mode === 'free' && !this.deps.autopilot;
+  }
+
+  private sessionKey(): string {
+    return bestsKey(this.mountain.key, this.mountain.discipline);
+  }
+
+  /** Free ride: keeps this session if it beat the best on this mountain. */
+  private saveSession(): void {
+    if (!this.freeRide || this.run.score <= 0) return;
+    this.sessionBests.record(this.sessionKey(), { score: this.run.score, bestChain: this.run.bestChain, bestTrick: this.run.bestTrick?.name ?? null });
   }
 
   private onFinishLine(): void {
@@ -276,7 +319,17 @@ export class Session {
   private syncHud(): void {
     const { hud, world } = this.deps;
     const run = this.run;
-    hud.setScore(run.score, run.multiplier, run.chain > 0 ? run.comboLeft / RULES.comboWindowS : 0);
+    const share = run.chain > 0 ? run.comboLeft / RULES.comboWindowS : 0;
+    hud.setScore(run.score, run.multiplier, share);
+    this.trickHud.setChain(run.chain, run.multiplier, run.chainPoints);
+    if (this.freeRide) {
+      this.trickHud.setSession({
+        tier: tierFor(run.score)?.name ?? null,
+        next: nextTier(run.score),
+        best: this.sessionBestBefore,
+        beating: this.sessionBestBefore > 0 && run.score > this.sessionBestBefore,
+      });
+    } else this.trickHud.setSession(null);
     const course = run.course;
     if (!course) {
       hud.freeClock(run.time);

@@ -254,17 +254,17 @@ describe('combo rules', () => {
     expect(run.chain).toBe(2);
     const events = [...run.step(1, 0, 0, 0, 0)];
     expect(run.chain).toBe(0);
-    expect(events).toContainEqual({ type: 'combo-lost', chain: 2 });
+    expect(events).toContainEqual({ type: 'combo-lost', chain: 2, points: 100 + 150 });
 
     const c = course();
     const race = new RaceRun('race', c);
     race.trick(100);
-    // Ride through the welcome gate 9 s later: the chain survives past the window.
+    // Ride through the welcome gate 7 s later: the clean gate renews the window, so the chain outlives it.
     const g0 = c.gates[0];
     if (!g0) throw new Error('expected gate 0');
-    for (let k = 0; k < 18; k++) race.step(0.5, 0, 0, 1, 0);
+    for (let k = 0; k < 14; k++) race.step(0.5, 0, 0, 1, 0);
     race.step(0.01, g0.s - 1, 0, g0.s + 1, 0);
-    for (let k = 0; k < 4; k++) race.step(0.5, g0.s + 1, 0, g0.s + 2, 0);
+    for (let k = 0; k < 14; k++) race.step(0.5, g0.s + 1, 0, g0.s + 2, 0);
     expect(race.chain).toBe(1);
   });
 

@@ -198,6 +198,7 @@ export class Hud {
   callout(c: Callout, time: number): void {
     const node = document.createElement('div');
     node.className = `callout ${c.tone}`;
+    if (c.grade) node.dataset['grade'] = c.grade;
     const text = document.createElement('div');
     text.className = 'callout-text';
     text.textContent = c.text;

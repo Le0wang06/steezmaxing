@@ -160,9 +160,14 @@ points = (spin + inversions + air + grab) x difficulty x landing
 | Air | 60 a second, from 0.35 s |
 | Grab | 100 for a 0.2 s hold, up to 280 at a second |
 | Difficulty | x1.25 for a spin and a flip together (cork, rodeo, misty), x1.2 from switch |
-| Landing | clean x1.5, clean but hard x1.2, sketchy x1, sketchy and hard x0.8 |
+| Landing | perfect x1.75, clean x1.5, clean but hard x1.2, sketchy x1, sketchy and hard x0.8 |
 
-So a backflip (1,308 with 1.2 s of air, clean) pays more than a flat 720 (1,158), a double
+**Landing grade** (`landingGrade`): the physics says whether a landing is clean. A clean landing that is
+also soft (not `hard`) and within 8 degrees of the travel line is **perfect**; any other clean one is
+**clean**; the rest are **sketchy**. The callout says which ("Perfect landing" in gold, "Sketchy" in red).
+A wipeout after a spin says what was being tried ("board not lined up · going for a 360").
+
+The examples below are clean (not perfect) landings. So a backflip (1,308 with 1.2 s of air, clean) pays more than a flat 720 (1,158), a double
 backflip (3,708) more than a flat 1440 (3,408), and a Backside Double Cork 1260 (7,916) more than
 three times a flat 1080 (2,133). The full table of example events, names and points is the test
 data in `tests/unit/trickCases.ts`, checked by `tests/unit/tricks.test.ts`.
@@ -180,11 +185,44 @@ The race multiplies them by a combo:
 | 4th | x2.5 |
 | ... | +0.5 each, capped at x4 |
 
-- The chain stays alive for 10 s after the last trick or clean gate (a gate
-  passed inside the flags refreshes the window but does not add to the chain).
-- A wipeout ends the chain at once ("Wipeout. Combo ended at N tricks").
-- Running out of window ends it quietly.
-- Score is never lost; only the multiplier resets.
+- The chain stays alive for 8 s (`RULES.comboWindowS`) after the last trick or clean gate (a gate
+  passed inside the flags refreshes the window but does not add to the chain). A long pause breaks it.
+- A wipeout ends the chain at once ("Wipeout. Combo ended at N tricks, P kept").
+- Running out of window ends it with "Combo over: N tricks, P points".
+- Score is never lost; only the multiplier resets. The chain keeps its own total (`chainPoints`, shown in
+  the score chip as "Combo 3 · x2 · 4,210"; after one trick it reads "Land another for x1.5").
+- Air tricks and ground tricks chain together.
+
+## Ground tricks (`src/gameplay/groundTricks.ts`)
+
+Physics (04) reports a press or a butter when it ends, with a `groundTrick` event, and the scorer pays it
+like any other trick (it feeds the combo). A press is weight on the nose or the tail; a butter is a press
+with the board pivoted past 30 degrees.
+
+| Trick | Name | Points |
+|---|---|---|
+| Press | Nose Press, Tail Press | 60 + 90 a second held (held longer than 6 s pays the same) |
+| Butter | Nose Butter, Tail Butter, with the pivot rounded to 90 once it is 180 or more ("Tail Butter 270") | the press points + 180 per 180 degrees of pivot |
+| Not clean | | x0.5 |
+| Ended by a crash | | nothing |
+
+A `slash` event (a skid turn or hockey stop biting in at speed) scores nothing: any carve can spam it and it
+only scrubs speed. The pop and pump fields (`pumped`, `popEnd`, `charge`) are not scored; 04 owns them.
+
+## The live air readout (`src/gameplay/airReadout.ts`)
+
+While the rider is in the air for at least 0.35 s, a card beside the rider shows the trick as it would be
+called if landed now (`nameTrick` on the rotation so far, rounded to half turns), the spin and flip in
+degrees, the grab and how long it has been held, what it would pay at a clean landing, and a cue: "Land
+it" (green) once the spin is within 32 degrees of a half turn and the flip within 40 of a whole turn and the
+rotation has nearly stopped, "Finish the turn" while a flip or spin is off a landable angle.
+
+## Free-ride session score (`src/gameplay/sessionScore.ts`)
+
+Free ride has no finish, so the goal is the session score: medals at 2,000 (Bronze), 6,000 (Silver),
+15,000 (Gold) and 40,000 (Legend), and the best session on this mountain and discipline
+(`steez:session:v1`, saved whenever a trick beats it and at a restart or quit). The score chip shows the
+medal, the next one, and "best N" or "new best". Autopilot runs are not saved.
 
 ## Goals per mountain (`src/gameplay/goals.ts`)
 
@@ -215,9 +253,11 @@ never breaks a run.
 | `steez:bests:v1` | per `mountain/discipline`: best time, best score, runs, goals met. Mountain = preset id or `spot:lat,lon` to 4 decimals |
 | `steez:settings:v1` | quality, volume, mute, invert steering, show FPS, last mode, discipline |
 | `steez:onboarding:v1` | which control hints were learned and whether the race tip was seen |
-| `steez:ghost:v1:<mountain/discipline>` | the inputs of the best run, one per physics step, run-length encoded (steer and pitch in hundredths, tuck, brake, jump and grab bits), tagged with physics version 3; tapes from other versions are dropped on load (no ghost playback yet) |
+| `steez:trickhints:v1` | which of the pop, spin, flip and grab hints were learned |
+| `steez:session:v1` | per `mountain/discipline`: best free-ride session score, longest chain, best trick |
+| `steez:ghost:v1:<mountain/discipline>` | the inputs of the best run, one per physics step, run-length encoded (steer and pitch in hundredths, tuck, brake, jump and grab bits), tagged with physics version 4 (agent 04's spin and flip landing changes alter a replayed air); tapes from other versions are dropped on load (no ghost playback yet) |
 
-Free rides and autopilot runs are not recorded.
+Free rides and autopilot runs have no race record (a free ride keeps only its best session score, above); autopilot runs are never saved.
 
 ## Controls
 
@@ -364,6 +404,11 @@ It reads the frame view of the rider (docs/INTERFACES.md), the last two
 physics steps blended, so the rider moves evenly on any display.
 
 ## First-run hints (`src/ui/onboarding.ts`)
+
+Trick hints (`src/gameplay/trickHints.ts`, drawn by `trickHud.ts`): a row above the chips that says how to
+pop (hold Space, let go), spin (A D in the air), flip (W or S while holding Space, since a flip started only in the air stops near a half turn) and grab (hold J, K or L), in the
+words of the device in use. Each fades the first time it is done (a pop, 120 degrees of spin, a quarter flip,
+a grab held 0.25 s) and stays gone on later visits; in the air the chips light up.
 
 Four chips along the bottom (carve, tuck, brake, ollie) in the current device's
 words. Each fades out the first time that control is used and stays gone on
