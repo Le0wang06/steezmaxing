@@ -13,7 +13,7 @@
 // air, on a landing) the rider's own pixels, found by colour inside the box, measured 0.94 to 1.0 of
 // the box on the snow and 1.1 in the air (a grab spreads the body).
 
-import type { PerspectiveCamera } from 'three';
+import { Vector3, type PerspectiveCamera } from 'three';
 import { PHYS, type RiderState } from '../physics/physics.ts';
 
 /** The parts of the rider the measurement reads. */
@@ -51,9 +51,17 @@ export interface Framing {
   right: number;
   bottom: number;
   top: number;
+  /**
+   * In the air, the landing spot the chase view keeps in frame, in normalised device coordinates (NaN when the
+   * camera is not framing one: on the snow, or with no touchdown within its horizon).
+   */
+  landX: number;
+  landY: number;
 }
 
-const last: Framing = { share: 0, distance: 0, boom: 0, above: 0, speed: 0, fov: 0, crouch: 0, mode: 'ground', view: 'chase', left: 0, right: 0, bottom: 0, top: 0 };
+const last: Framing = { share: 0, distance: 0, boom: 0, above: 0, speed: 0, fov: 0, crouch: 0, mode: 'ground', view: 'chase', left: 0, right: 0, bottom: 0, top: 0, landX: Number.NaN, landY: Number.NaN };
+/** Scratch for projecting the landing spot. */
+const spot = new Vector3();
 /** Scratch for the box's screen rectangle. */
 const rect = { left: 0, right: 0, bottom: 0, top: 0 };
 
@@ -62,8 +70,11 @@ export function cameraFraming(): Readonly<Framing> {
   return last;
 }
 
-/** Records this frame's framing (the camera calls this once per frame, after placing itself). */
-export function recordFraming(camera: PerspectiveCamera, s: RiderState, speed: number, view: string, boom: number): void {
+/**
+ * Records this frame's framing (the camera calls this once per frame, after placing itself). `landing` is the
+ * spot the chase view keeps in frame in the air, or null.
+ */
+export function recordFraming(camera: PerspectiveCamera, s: RiderState, speed: number, view: string, boom: number, landing: Readonly<{ spotX: number; spotY: number; spotZ: number }> | null = null): void {
   camera.updateMatrixWorld();
   last.share = riderScreenShare(camera, s, rect);
   last.left = rect.left;
@@ -78,6 +89,14 @@ export function recordFraming(camera: PerspectiveCamera, s: RiderState, speed: n
   last.crouch = s.crouch;
   last.mode = s.mode;
   last.view = view;
+  if (landing) {
+    spot.set(landing.spotX, landing.spotY, landing.spotZ).project(camera);
+    last.landX = spot.x;
+    last.landY = spot.y;
+  } else {
+    last.landX = Number.NaN;
+    last.landY = Number.NaN;
+  }
 }
 
 /**

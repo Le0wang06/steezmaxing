@@ -54,18 +54,23 @@ describe('the chase camera through flips and corks', () => {
     }
   });
 
-  it('holds its boom through the air, whatever the body does, and eases into the landing', () => {
+  it('pulls its boom back smoothly through the air, whatever the body does, and eases into the landing', () => {
     setCameraOptions({ shake: 0 });
     const frames = rideTrick('double-back');
     const air = frames.filter((f) => f.mode === 'air');
     const boom = air.map((f) => f.boom);
-    // No pump: the boom is the length it had at take-off, all the way down.
-    expect(Math.max(...boom) - Math.min(...boom)).toBeLessThan(1e-9);
-    // The pivot keeps its distance once the pop has played out (the anchor's spring smooths the pop's jump in
-    // vertical speed over the first moments, which lets the rider rise in the frame).
+    // The jump pulls the boom back (up to 1.4 m for a long air) and holds it: it only grows through the air,
+    // at most 2.6 cm a frame here (1.6 m/s at 60 Hz, eased in from rest), and never pumps back in before the landing.
+    for (let i = 1; i < boom.length; i++) {
+      expect((boom[i] as number) - (boom[i - 1] as number)).toBeGreaterThanOrEqual(-1e-9);
+      expect((boom[i] as number) - (boom[i - 1] as number)).toBeLessThan(0.03);
+    }
+    expect((boom.at(-1) as number) - (boom[0] as number)).toBeGreaterThan(0.5);
+    // The pivot's distance follows the boom and the jump's rise smoothly once the pop has played out (the
+    // anchor's spring smooths the pop's jump in vertical speed over the first moments).
     const t0 = (air[0] as FlipFrame).t;
     const reach = air.filter((f) => f.t - t0 > 0.4).map((f) => f.eyeToPivot);
-    expect(Math.max(...reach) - Math.min(...reach)).toBeLessThan(0.1);
+    for (let i = 1; i < reach.length; i++) expect(Math.abs((reach[i] as number) - (reach[i - 1] as number))).toBeLessThan(0.04);
     // After the landing the boom moves smoothly to the snow's length: no step from one frame to the next.
     const landAt = frames.findIndex((f, i) => i > 0 && f.mode === 'ground' && (frames[i - 1] as FlipFrame).mode === 'air');
     expect(landAt).toBeGreaterThan(0);

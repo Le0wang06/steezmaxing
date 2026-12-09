@@ -1,6 +1,6 @@
 import { PerspectiveCamera, Quaternion, Vector3 } from 'three';
 import { afterEach, describe, expect, it } from 'vitest';
-import { CAMERA, ChaseCamera, cameraOptions, fovWiden, landDip, onCameraOptions, setCameraOptions, springAngle, springTo, toggleCameraView, type CameraGround, type SpringState } from '../../src/camera/camera.ts';
+import { boomBack, CAMERA, ChaseCamera, cameraOptions, fovWiden, landDip, onCameraOptions, setCameraOptions, springAngle, springTo, toggleCameraView, type CameraGround, type SpringState } from '../../src/camera/camera.ts';
 import { cameraFraming } from '../../src/camera/framing.ts';
 import { createRider, type RiderState } from '../../src/physics/physics.ts';
 
@@ -224,6 +224,7 @@ describe('chase camera collision', () => {
     const dt = 1 / 60;
     let clear = 0;
     let total = 0;
+    let short = 0;
     for (let i = 0; i < 8 * 60; i++) {
       const t = i * dt;
       // Carving left and right, drifting towards the bank.
@@ -234,13 +235,24 @@ describe('chase camera collision', () => {
       s.lean = Math.cos(t * 1.6) * 0.5;
       chase.update(camera, s, rough, dt);
       const eye = new Vector3(chase.eye.x, chase.eye.y, chase.eye.z);
-      // Hard: the eye is at least the clearance above the snow under and around it.
-      for (const [ox, oz] of [[0, 0], [0.9, 0], [-0.9, 0], [0, 0.9], [0, -0.9], [0.5, 0.5], [-0.5, -0.5]] as const) {
-        expect(eye.y - rough.heightAt(eye.x + ox, eye.z + oz)).toBeGreaterThan(CAMERA.clearance - 0.15);
+      // Hard: never under the floor, half a metre over the snow under the eye, nor its camera position after shake.
+      expect(eye.y - rough.heightAt(eye.x, eye.z)).toBeGreaterThanOrEqual(CAMERA.floorHard);
+      expect(camera.position.y - rough.heightAt(camera.position.x, camera.position.z)).toBeGreaterThanOrEqual(CAMERA.floorHard - 1e-9);
+      // Sprung: the eye's 1.1 m sphere (it holds the whole near plane) clears the snow under and round it,
+      // give or take the lift's spring where the snow's slope turns (18 cm at most on this run).
+      for (const [ox, oz] of [[0, 0], [0.9, 0], [-0.9, 0], [0, 0.9], [0, -0.9], [0.45, 0.45], [-0.45, -0.45]] as const) {
+        const sphere = Math.sqrt(CAMERA.clearance ** 2 - (ox * ox + oz * oz));
+        short = Math.max(short, sphere - (eye.y - rough.heightAt(eye.x + ox, eye.z + oz)));
+      }
+      // What that is for: the near plane's corners never go into the snow, so the slope is never cut open.
+      for (const [cx, cy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]] as const) {
+        const corner = new Vector3(cx, cy, -1).unproject(camera);
+        expect(corner.y - rough.heightAt(corner.x, corner.z)).toBeGreaterThan(0.1);
       }
       total++;
       if (clearLine(eye, new Vector3(s.pos.x, s.pos.y + CAMERA.chest, s.pos.z), rough, 0)) clear++;
     }
+    expect(short).toBeLessThan(0.2);
     // The sight line is sprung (no pops), so a ridge can graze it for a frame or two.
     expect(clear / total).toBeGreaterThan(0.98);
   });
@@ -420,7 +432,7 @@ interface Ride {
  * Rides straight down a plane of `slope` (rad) at `speed(t)` m/s for `seconds` at 60 frames per second,
  * in `crouch`, and records the rider's size on screen every frame.
  */
-function ridePlane(slope: number, speed: (t: number) => number, seconds: number, crouch: number = RIDING_CROUCH, discipline: 'snowboard' | 'ski' = 'snowboard'): Ride {
+function ridePlane(slope: number, speed: (t: number) => number, seconds: number, crouch: number = RIDING_CROUCH, discipline: 'snowboard' | 'ski' = 'snowboard', each?: () => void): Ride {
   const ground = planeAt(slope);
   const s = createRider(0, 0, 0, 0, discipline);
   s.normal = { x: Math.sin(slope), y: Math.cos(slope), z: 0 };
@@ -441,6 +453,7 @@ function ridePlane(slope: number, speed: (t: number) => number, seconds: number,
     s.pos.y = ground.heightAt(s.pos.x, 0);
     chase.update(camera, s, ground, dt);
     shares.push(cameraFraming().share);
+    each?.();
   }
   return { chase, camera, s, shares };
 }
@@ -463,24 +476,37 @@ function rollOf(camera: PerspectiveCamera): number {
 const flatGround: CameraGround = { heightAt: () => 0 };
 
 describe('the boom', () => {
-  it('sits 4.5 m behind the board and 1.6 m above it, pivoting about the chest with the snow line, at every speed, board and skis', () => {
+  it("sits 3.8 m behind the board at a crawl, 4.5 m at 72 km/h and 5.2 m from 108 km/h, eased in over the field of view's speeds", () => {
+    expect(boomBack(0)).toBe(3.8);
+    expect(boomBack(10)).toBe(3.8);
+    expect(boomBack(20)).toBeCloseTo(4.5, 9);
+    expect(boomBack(30)).toBeCloseTo(5.2, 9);
+    expect(boomBack(45)).toBeCloseTo(5.2, 9);
+    // Smoothstep: gentle at both ends, never back.
+    expect(boomBack(12) - 3.8).toBeLessThan(0.04);
+    for (let v = 0; v < 40; v += 0.5) expect(boomBack(v + 0.5)).toBeGreaterThanOrEqual(boomBack(v));
+  });
+
+  it('pivots about the chest with the snow line, at one angle, its length set by the speed, at every speed, board and skis', () => {
     setCameraOptions({ shake: 0 });
     for (const discipline of ['snowboard', 'ski'] as const) {
       for (const deg of [0, 5, 20, 35]) {
         const slope = (deg * Math.PI) / 180;
         for (const kmh of [1, 30, 60, 90, 130]) {
-          const { chase, s } = ridePlane(slope, () => kmh * KMH, 3, RIDING_CROUCH, discipline);
+          const { chase, s } = ridePlane(slope, () => kmh * KMH, 5, RIDING_CROUCH, discipline);
           const label = `${discipline} ${deg} deg ${kmh} km/h`;
-          // Chest to eye, in the snow line's frame: 4.5 m back and 0.75 m up (1.6 m over the board less the 0.85 m chest).
+          // Chest to eye, in the snow line's frame: boomBack back, and up at the boom's angle (0.75 m at 4.5 m).
+          const want = boomBack(kmh * KMH);
           const dx = chase.eye.x - s.pos.x;
           const dy = chase.eye.y - (s.pos.y + CAMERA.chest);
           const back = -(dx * Math.cos(slope) - dy * Math.sin(slope));
           const up = dx * Math.sin(slope) + dy * Math.cos(slope);
-          expect(back, label).toBeCloseTo(CAMERA.followBack, 2);
-          expect(up, label).toBeCloseTo(CAMERA.followUp - CAMERA.chest, 2);
-          if (deg === 0) {
-            expect(-dx, label).toBeCloseTo(4.5, 2);
-            expect(chase.eye.y - s.pos.y, label).toBeCloseTo(1.6, 2);
+          // The speed it follows is sprung (1.6 rad/s): settled to a few millimetres in 5 s.
+          expect(back, label).toBeCloseTo(want, 2);
+          expect(up, label).toBeCloseTo(((CAMERA.followUp - CAMERA.chest) * want) / CAMERA.followBack, 2);
+          if (deg === 0 && kmh === 1) {
+            expect(-dx, label).toBeCloseTo(3.8, 2);
+            expect(chase.eye.y - s.pos.y, label).toBeCloseTo(CAMERA.chest + (0.75 * 3.8) / 4.5, 2);
           }
           expect(Math.abs(cameraFraming().distance - cameraFraming().boom), label).toBeLessThan(0.03);
         }
@@ -488,14 +514,33 @@ describe('the boom', () => {
     }
   });
 
-  it('looks at a point 2 m ahead of the rider down the slope, at chest height', () => {
+  it("never pumps: a carve's rise and fall of speed barely moves it, a real change of pace moves it smoothly", () => {
+    setCameraOptions({ shake: 0 });
+    // 72 km/h with a 3 m/s swing once a second (a carve's), on a 20 degree slope: the raw boom would swing
+    // by about 0.3 m; the sprung one by a few centimetres.
+    const booms: number[] = [];
+    ridePlane(0.35, (t) => 20 + 3 * Math.sin(2 * Math.PI * t), 8, RIDING_CROUCH, 'snowboard', () => booms.push(cameraFraming().boom));
+    const late = booms.slice(-120);
+    expect(Math.max(...late) - Math.min(...late)).toBeLessThan(0.06);
+    // From 40 to 120 km/h in 6 s: the boom grows smoothly, never a step, never back.
+    const ramp: number[] = [];
+    ridePlane(0.35, (t) => (40 + (80 * Math.min(t, 6)) / 6) * KMH, 8, RIDING_CROUCH, 'snowboard', () => ramp.push(cameraFraming().boom));
+    for (let i = 1; i < ramp.length; i++) {
+      expect((ramp[i] as number) - (ramp[i - 1] as number)).toBeGreaterThanOrEqual(-1e-9);
+      expect((ramp[i] as number) - (ramp[i - 1] as number)).toBeLessThan(0.01);
+    }
+  });
+
+  it("looks along the path ahead at chest height: 2 m at a crawl, 30% of half a second's travel at speed (3 m at 72 km/h)", () => {
     setCameraOptions({ shake: 0 });
     const slope = 0.3;
-    const { camera, s } = ridePlane(slope, () => 15, 3);
-    const ahead = new Vector3(s.pos.x + 2 * Math.cos(slope), s.pos.y - 2 * Math.sin(slope) + CAMERA.chest, s.pos.z).project(camera);
-    // The band may push the view a hair lower than the look point (frameMin), never more than a few hundredths.
-    expect(Math.abs(ahead.x)).toBeLessThan(1e-6);
-    expect(Math.abs(ahead.y)).toBeLessThan(0.04);
+    for (const [speed, ahead] of [[3, 2], [15, 2.25], [20, 3], [30, 4.5]] as const) {
+      const { camera, s } = ridePlane(slope, () => speed, 4);
+      const p = new Vector3(s.pos.x + ahead * Math.cos(slope), s.pos.y - ahead * Math.sin(slope) + CAMERA.chest, s.pos.z).project(camera);
+      // The band may push the view a hair lower than the look point (frameMin), never more than a few hundredths.
+      expect(Math.abs(p.x), `${speed} m/s`).toBeLessThan(1e-6);
+      expect(Math.abs(p.y), `${speed} m/s`).toBeLessThan(0.04);
+    }
   });
 
   it('is the same for a tuck and a stand: the rider changes, not the camera', () => {
@@ -508,29 +553,35 @@ describe('the boom', () => {
 });
 
 describe('the rider on screen', () => {
-  it('is a fifth of the frame tall at rest and shrinks smoothly to about a seventh as the view opens to 90 degrees', () => {
+  it('is close to a quarter of the frame tall at rest and shrinks smoothly to an eighth as the boom pulls out and the view opens to 90 degrees', () => {
     setCameraOptions({ shake: 0 });
-    const rest = ridePlane(0.3, () => 1 * KMH, 3).shares.at(-1) as number;
-    const fast = ridePlane(0.3, () => 30, 3).shares.at(-1) as number;
-    expect(rest).toBeGreaterThan(0.19);
-    expect(rest).toBeLessThan(0.215);
-    expect(fast).toBeGreaterThan(0.13);
-    expect(fast).toBeLessThan(0.155);
+    const rest = ridePlane(0.3, () => 1 * KMH, 4).shares.at(-1) as number;
+    const mid = ridePlane(0.3, () => 20, 4).shares.at(-1) as number;
+    const fast = ridePlane(0.3, () => 30, 4).shares.at(-1) as number;
+    expect(rest).toBeGreaterThan(0.22);
+    expect(rest).toBeLessThan(0.25);
+    // 72 km/h is where the boom always was (4.5 m): about the size it had there.
+    expect(mid).toBeGreaterThan(0.15);
+    expect(mid).toBeLessThan(0.18);
+    expect(fast).toBeGreaterThan(0.11);
+    expect(fast).toBeLessThan(0.135);
     // Up from 10 to 130 km/h in 8 s, then hard down to 40 km/h in 2 s: no pumping, no jumps.
     const speed = (t: number): number => (t < 8 ? 10 + (120 * t) / 8 : Math.max(40, 130 - 45 * (t - 8))) * KMH;
     const { shares } = ridePlane(0.4, speed, 11);
-    // The size follows the field of view, which springs: about 0.0006 a frame at most here, no step.
+    // The size follows the field of view and the boom, which spring: well under a thousandth a frame, no step.
     for (let i = 1; i < shares.length; i++) expect(Math.abs((shares[i] as number) - (shares[i - 1] as number))).toBeLessThan(0.001);
   });
 
-  it('keeps its size through takeoff and the air, and never lifts the eye to see through the landing slope', () => {
+  it('shrinks smoothly as a jump pulls the boom back, and never lifts the eye to see through the landing slope', () => {
     setCameraOptions({ shake: 0 });
     const shots = rideCliff(new ChaseCamera(), new PerspectiveCamera(60, 16 / 9, 0.5, 5000), 1 / 60);
+    // The field of view holds the take-off speed through the air; the size moves with the jump's pull-back and
+    // the follow's spring, smoothly.
+    for (let i = 1; i < shots.length; i++) expect(Math.abs((shots[i] as Shot).share - (shots[i - 1] as Shot).share)).toBeLessThan(0.004);
     const air = shots.filter((v) => v.mode === 'air').map((v) => v.share);
-    // The field of view holds the take-off speed through the air: the size moves only with the follow's spring (0.021 here).
-    expect(Math.max(...air) - Math.min(...air)).toBeLessThan(0.03);
+    expect(Math.max(...air) - Math.min(...air)).toBeLessThan(0.1);
     for (const v of shots) {
-      expect(v.share).toBeGreaterThan(0.15);
+      expect(v.share).toBeGreaterThan(0.11);
       expect(v.share).toBeLessThan(0.26);
       // The 6 m step hides the rider for a moment and the eye rises a little over its edge; the eye was
       // once lifted 20 m and more here, sighting through the landing slope.
@@ -538,32 +589,44 @@ describe('the rider on screen', () => {
     }
   });
 
-  it('keeps its size through a spin in the air', () => {
+  it('keeps its size through a spin in the air: the spin changes the rider, never the camera', () => {
     setCameraOptions({ shake: 0 });
-    const camera = new PerspectiveCamera(60, 16 / 9, 0.5, 5000);
-    const chase = new ChaseCamera();
-    const ground = planeAt(0.35);
-    const s = createRider(0, 0, 0, 0);
-    s.normal = { x: Math.sin(0.35), y: Math.cos(0.35), z: 0 };
-    s.crouch = RIDING_CROUCH;
-    s.vel.x = 20;
-    s.vel.y = -20 * Math.tan(0.35);
-    chase.reset(s);
-    const dt = 1 / 60;
-    const shares: number[] = [];
-    for (let i = 0; i < 90; i++) {
-      // A 720 over 1.5 s on a low arc a metre over the snow.
-      s.mode = 'air';
-      s.airTime = i * dt;
-      s.heading = 2 * Math.PI * 2 * (i / 90);
-      s.pos.x += s.vel.x * dt;
-      s.pos.y = ground.heightAt(s.pos.x, 0) + Math.sin((Math.PI * i) / 90);
-      chase.update(camera, s, ground, dt, 3);
-      shares.push(cameraFraming().share);
+    const ride = (spin: boolean): { shares: number[]; eyes: number[][] } => {
+      const camera = new PerspectiveCamera(60, 16 / 9, 0.5, 5000);
+      const chase = new ChaseCamera();
+      const ground = planeAt(0.35);
+      const s = createRider(0, 0, 0, 0);
+      s.normal = { x: Math.sin(0.35), y: Math.cos(0.35), z: 0 };
+      s.crouch = RIDING_CROUCH;
+      s.vel.x = 20;
+      s.vel.y = -20 * Math.tan(0.35);
+      chase.reset(s);
+      const dt = 1 / 60;
+      const shares: number[] = [];
+      const eyes: number[][] = [];
+      for (let i = 0; i < 90; i++) {
+        // A 720 over 1.5 s on a low arc a metre over the snow (or the same arc straight).
+        s.mode = 'air';
+        s.airTime = i * dt;
+        s.heading = spin ? 2 * Math.PI * 2 * (i / 90) : 0;
+        s.pos.x += s.vel.x * dt;
+        s.pos.y = ground.heightAt(s.pos.x, 0) + Math.sin((Math.PI * i) / 90);
+        chase.update(camera, s, ground, dt, 3);
+        shares.push(cameraFraming().share);
+        eyes.push([...camera.position.toArray(), ...camera.quaternion.toArray()]);
+      }
+      return { shares, eyes };
+    };
+    const spun = ride(true);
+    const plain = ride(false);
+    for (let i = 0; i < spun.shares.length; i++) {
+      // The camera is the same frame for frame; the board turning under the rider changes its outline a
+      // little (the footprint is not round).
+      const eye = spun.eyes[i] as number[];
+      (plain.eyes[i] as number[]).forEach((v, k) => expect(Math.abs(v - (eye[k] as number))).toBeLessThan(1e-9));
+      expect(Math.abs((spun.shares[i] as number) - (plain.shares[i] as number))).toBeLessThan(0.04);
+      expect(spun.shares[i] as number).toBeGreaterThan(0.1);
     }
-    // The board turning under the rider changes its outline a little (the footprint is not round).
-    expect(Math.max(...shares) - Math.min(...shares)).toBeLessThan(0.04);
-    for (const share of shares) expect(share).toBeGreaterThan(0.12);
   });
 });
 
@@ -573,20 +636,21 @@ describe('loose follow', () => {
     const camera = new PerspectiveCamera(60, 16 / 9, 0.5, 5000);
     const chase = new ChaseCamera();
     const s = createRider(0, 0, 0, 0);
-    s.vel.x = 12;
+    s.vel.x = 6;
     chase.reset(s);
     const dt = 1 / 120;
     const step = (): void => {
       s.pos.x += s.vel.x * dt;
       chase.update(camera, s, flatGround, dt);
     };
-    // On level snow the eye is 4.5 m behind the anchor: what it lacks of that is the anchor's lag.
-    const lag = (): number => s.pos.x - CAMERA.followBack - chase.eye.x;
+    // On level snow below 36 km/h the boom is one length, 3.8 m behind the anchor: what the eye lacks of
+    // that is the anchor's lag.
+    const lag = (): number => s.pos.x - CAMERA.followBackSlow - chase.eye.x;
     for (let i = 0; i < 120; i++) step();
     expect(Math.abs(lag())).toBeLessThan(1e-9);
     // A speed step: the spring fed the rider's velocity has no lag at a steady speed and smooths the change
     // with its time constant T; it trails by du t e^(-t/T), most (du T / e) at t = T.
-    s.vel.x = 14;
+    s.vel.x = 8;
     const trail = (t: number): number => 2 * t * Math.exp(-t / 0.15);
     const at: number[] = [];
     for (let i = 1; i <= 72; i++) {
@@ -597,7 +661,7 @@ describe('loose follow', () => {
     expect(at[1] as number).toBeCloseTo(trail(0.6), 2);
   });
 
-  it('swings the view round a carve: in a steady turn it trails the travel line by about a quarter radian', () => {
+  it('swings the boom round a carve a quarter radian behind the travel line, and turns the look a little into the turn', () => {
     setCameraOptions({ shake: 0 });
     const camera = new PerspectiveCamera(60, 16 / 9, 0.5, 5000);
     const chase = new ChaseCamera();
@@ -617,14 +681,20 @@ describe('loose follow', () => {
       s.pos.z += s.vel.z * dt;
       chase.update(camera, s, flatGround, dt);
     }
-    // Steady state of a spring at 1/0.3 rad/s fed 0.3 of the turn rate: 2 (1 - 0.3) r / omega behind.
-    const lag = travel - yawOf(camera);
-    expect(lag).toBeCloseTo((2 * (1 - CAMERA.yawLead) * rate) / CAMERA.yawRate, 2);
-    expect(lag).toBeGreaterThan(0.2);
-    // The rider stays near the centre line: the view swings about them, and the follow's spring lets them
-    // drift a little towards the inside of the turn (the anchor trails the turn's 7.2 m/s^2 by a T^2 = 16 cm).
+    // The boom: steady state of a spring at 1/0.3 rad/s fed 0.3 of the turn rate, 2 (1 - 0.3) r / omega behind.
+    const boom = Math.atan2(s.pos.z - chase.eye.z, s.pos.x - chase.eye.x);
+    const behind = (2 * (1 - CAMERA.yawLead) * rate) / CAMERA.yawRate;
+    // (The anchor trails the turn's 7.2 m/s^2 by T^2 = 16 cm, which turns the eye-to-rider line a hair.)
+    expect(travel - boom).toBeCloseTo(behind, 1);
+    expect(travel - boom).toBeGreaterThan(0.2);
+    // The look: towards where the rider will be half a second on, a little into the turn (towards +z).
+    const into = yawOf(camera) - boom;
+    expect(into).toBeGreaterThan(0.03);
+    expect(into).toBeLessThanOrEqual(CAMERA.lookTurnMax + 1e-9);
+    // So the rider sits a little to the outside of the turn on screen (left, for a turn to the right), never far.
     const chest = ndc(camera, s.pos.x, s.pos.y + CAMERA.chest, s.pos.z);
-    expect(Math.abs(chest.x)).toBeLessThan(0.04);
+    expect(chest.x).toBeLessThan(-0.02);
+    expect(chest.x).toBeGreaterThan(-0.2);
   });
 });
 
@@ -663,6 +733,8 @@ interface HopFrame {
   travel: number;
   eyeY: number;
   eyeToRider: number;
+  /** The boom's reach behind the chest along level snow (m). */
+  boomBack: number;
 }
 
 interface Hop {
@@ -719,7 +791,8 @@ function rideHop(opts: { airTurn?: number; popVy?: number; landImpact?: number }
     if (s.mode === 'air') s.pos.y += s.vel.y * dt;
     chase.update(camera, s, flatGround, dt);
     if (s.mode === 'air') touchVy = s.vel.y;
-    frames.push({ sinceTouch: t - touchedAt, mode: s.mode, yaw: yawOf(camera), travel, eyeY: chase.eye.y, eyeToRider: Math.hypot(chase.eye.x - s.pos.x, chase.eye.z - s.pos.z) });
+    const boomBack = cameraFraming().boom * Math.cos(Math.atan2(CAMERA.followUp - CAMERA.chest, CAMERA.followBack));
+    frames.push({ sinceTouch: t - touchedAt, mode: s.mode, yaw: yawOf(camera), travel, eyeY: chase.eye.y, eyeToRider: Math.hypot(chase.eye.x - s.pos.x, chase.eye.z - s.pos.z), boomBack });
   }
   return { frames, touchVy, chase };
 }
@@ -732,8 +805,9 @@ describe('in the air', () => {
     // The travel line turned 0.6 rad and the rider spun two turns: the view held its line.
     expect((air.at(-1) as HopFrame).travel).toBeCloseTo(0.6, 1);
     for (const f of air) expect(Math.abs(f.yaw)).toBeLessThan(0.005);
-    // And it kept up with the rider: the eye stays on its 4.5 m boom behind them, give or take the spring.
-    for (const f of air) expect(Math.abs(f.eyeToRider - 4.5)).toBeLessThan(0.6);
+    // And it kept up with the rider: the eye stays on its boom behind them (pulled back for the jump), give
+    // or take the follow's spring.
+    for (const f of air) expect(Math.abs(f.eyeToRider - f.boomBack)).toBeLessThan(0.6);
   });
 
   it('eases back to the travel line over 0.4 s after the landing', () => {

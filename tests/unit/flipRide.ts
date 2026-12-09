@@ -30,6 +30,11 @@ export interface FlipFrame {
   quaternion: number[];
   position: number[];
   rider: { pos: Vector3; heading: number; airTilt: Quaternion };
+  /** The landing spot on screen (NaN when none is framed) and the spot the camera springs towards (world x). */
+  land: [number, number];
+  spotX: number;
+  /** The jump's pull on the boom (0..1). */
+  airPull: number;
 }
 
 const X_AXIS = new Vector3(1, 0, 0);
@@ -140,6 +145,9 @@ export function rideTrick(trick: Trick, hz = 60, camera = new PerspectiveCamera(
       quaternion: camera.quaternion.toArray(),
       position: camera.position.toArray(),
       rider: { pos: new Vector3(s.pos.x, s.pos.y, s.pos.z), heading: s.heading, airTilt: new Quaternion(s.airTilt.x, s.airTilt.y, s.airTilt.z, s.airTilt.w) },
+      land: [cameraFraming().landX, cameraFraming().landY],
+      spotX: chase.debug.spotX,
+      airPull: chase.debug.airPull,
     });
   }
   return frames;
