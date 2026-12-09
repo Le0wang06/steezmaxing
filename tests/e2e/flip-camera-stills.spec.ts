@@ -92,7 +92,9 @@ test.describe('flip controls on a phone', () => {
     await touch(page, '#touch-brake', 'pointerup', 4);
     // Back on the snow (a short ollie may end in a crash once the flip physics is in): the buttons read Tuck and Brake.
     for (let k = 0; k < 120 && (await riderMode(page)) === 'air'; k++) await frame(page);
-    await frame(page, 3);
+    expect(await riderMode(page)).not.toBe('air');
+    // Past the hit-stop: a crash holds the action for 0.11 s, and the controls are read again after it.
+    await frame(page, 10);
     await expect(page.locator('#touch-tuck')).toHaveText('Tuck');
     await expect(page.locator('#touch-brake')).toHaveText('Brake');
     expect(errors, errors.join('\n')).toEqual([]);

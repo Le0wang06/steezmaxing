@@ -283,7 +283,11 @@ export const IMPACT_FEEL = {
 } as const;
 
 export interface InputSource {
-  read(): RiderInput;
+  /**
+   * One physics step of input for `rider`, the rider it will move. Its mode decides what up and down
+   * mean (a tuck on the snow, a flip in the air), so the controls read it here rather than one frame late.
+   */
+  read(rider?: Readonly<RiderState>): RiderInput;
 }
 
 export class Game {
@@ -423,7 +427,7 @@ export class Game {
     let steps = 0;
     while (this.accumulator >= SIM_DT && steps < MAX_STEPS_PER_FRAME) {
       this.view.remember(this.sim.rider);
-      const input = this.autopilot ? this.autopilot.read(this.sim.rider, this.sim.ground) : this.input.read();
+      const input = this.autopilot ? this.autopilot.read(this.sim.rider, this.sim.ground) : this.input.read(this.sim.rider);
       const events = this.sim.step(input);
       for (const c of this.sim.callouts) this.hud.callout(c, this.sim.rider.time);
       for (const e of events) {

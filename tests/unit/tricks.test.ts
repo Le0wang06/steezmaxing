@@ -92,6 +92,22 @@ describe('trick names and points', () => {
     expect(scorer.score).toBe(0);
   });
 
+  it('takes the take-off stance from the land event over the live rider, and calls any under-rotated crash', () => {
+    const switchRider = new TrickScorer();
+    switchRider.rider = () => ({ discipline: 'snowboard', takeoffStance: -1 });
+    const expected = switchRider.handle(land({ spinDeg: 360, spinSignedDeg: 360 }))?.text;
+    const scorer = new TrickScorer();
+    scorer.rider = () => ({ discipline: 'snowboard', takeoffStance: 1 });
+    expect(scorer.handle(land({ spinDeg: 360, spinSignedDeg: 360, takeoffStance: -1 }))?.text).toBe(expected);
+    expect(scorer.handle(land({ spinDeg: 360, spinSignedDeg: 360, takeoffStance: 1 }))?.text).not.toBe(expected);
+    // The physics names the reason even when the flip had only started.
+    expect(scorer.handle({ type: 'crash', reason: 'under-rotated', airTime: 0.8, spinDeg: 0, flipDeg: -90 })).toMatchObject({
+      text: 'Under-rotated',
+      detail: 'the backflip came round short',
+    });
+    expect(scorer.handle({ type: 'crash', reason: 'under-rotated', airTime: 0.8, spinDeg: 0, flipDeg: 100 })?.detail).toBe('the front flip came round short');
+  });
+
   it('skips a hop with nothing in it, and still calls a short flip', () => {
     const scorer = new TrickScorer();
     expect(scorer.handle(land({ airTime: 0.2 }))).toBeNull();

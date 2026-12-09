@@ -198,8 +198,9 @@ export class TrickScorer {
 
   private context(e: LandEvent): TrickContext {
     const r = this.rider?.() ?? null;
-    if (r) return { discipline: r.discipline, takeoffStance: r.takeoffStance };
-    return { discipline: e.grab && isSkiGrab(e.grab) ? 'ski' : 'snowboard', takeoffStance: 1 };
+    const fromEvent = typeof e.takeoffStance === 'number' && e.takeoffStance !== 0 ? Math.sign(e.takeoffStance) : null;
+    if (r) return { discipline: r.discipline, takeoffStance: fromEvent ?? r.takeoffStance };
+    return { discipline: e.grab && isSkiGrab(e.grab) ? 'ski' : 'snowboard', takeoffStance: fromEvent ?? 1 };
   }
 
   /** Returns a callout for events worth showing, or null. */
@@ -221,9 +222,11 @@ export class TrickScorer {
         };
       }
       case 'crash': {
-        const flip = round180(num(event.flipDeg));
-        if (event.reason !== 'tree' && Math.abs(flip) >= 180) {
-          return { text: 'Under-rotated', detail: `the ${flipWords(flip)} came round short`, points: 0, tone: 'bad' };
+        const raw = num(event.flipDeg);
+        const flip = round180(raw);
+        if (event.reason === 'under-rotated' || (event.reason !== 'tree' && Math.abs(flip) >= 180)) {
+          const words = flipWords(Math.abs(flip) >= 180 ? flip : Math.sign(raw) * 360 || -360);
+          return { text: 'Under-rotated', detail: `the ${words} came round short`, points: 0, tone: 'bad' };
         }
         return {
           text: 'Wipeout',

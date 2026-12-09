@@ -638,6 +638,10 @@ window.__steez = {
       phase: game.autopilot?.currentPhase ?? null,
       discipline: r.discipline,
       model: game.modelDiscipline,
+      airTime: r.airTime,
+      flipDeg: (r.flip * 180) / Math.PI,
+      rollDeg: (r.roll * 180) / Math.PI,
+      tight: r.tight,
     };
   },
   race: () => {
