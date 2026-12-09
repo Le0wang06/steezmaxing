@@ -150,15 +150,15 @@ describe('ghost tapes with pitch', () => {
     for (let p = -100; p <= 100; p++) expect(unpack((stored.runs[0] ?? 0) & ~(255 << 12) | ((p + 100) << 12)).pitch).toBeCloseTo(p / 100, 6);
   });
 
-  it('saves and loads a pitch tape, and drops tapes from physics version 3', () => {
-    expect(PHYSICS_VERSION).toBe(4);
+  it('saves and loads a pitch tape, and drops tapes from physics version 4', () => {
+    expect(PHYSICS_VERSION).toBe(5);
     const storage = new MemoryStorage();
     const tape = new InputTape();
     tape.record({ steer: 0, tuck: false, brake: false, jump: false, pitch: -0.5 });
     saveTape(storage, 'whistler/snowboard', tape);
     const loaded = loadTape(storage, 'whistler/snowboard');
     expect(loaded && InputTape.expand(loaded)[0]?.pitch).toBe(-0.5);
-    storage.setItem(`${GHOST_KEY_PREFIX}whistler/snowboard`, JSON.stringify({ physics: 3, steps: 1, runs: [100, 1] }));
+    storage.setItem(`${GHOST_KEY_PREFIX}whistler/snowboard`, JSON.stringify({ physics: 4, steps: 1, runs: [100, 1] }));
     expect(loadTape(storage, 'whistler/snowboard')).toBeNull();
   });
 });

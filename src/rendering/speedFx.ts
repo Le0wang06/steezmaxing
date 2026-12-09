@@ -26,7 +26,7 @@ export const SPEED_FX = {
   /** Field-of-view kick for speed past the camera's own widening: starts, full, degrees. */
   fovFromMps: 30,
   fovFullMps: 50,
-  fovSpeedDeg: 3,
+  fovSpeedDeg: 0, // camera now widens 70->90 deg with speed itself
   /** Field-of-view push while gaining speed: the acceleration (m/s^2) for the full push, and its degrees. */
   fovAccelFull: 10,
   fovAccelDeg: 2,
