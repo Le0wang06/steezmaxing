@@ -72,7 +72,7 @@ while (sim.rider.time < to && !run.finished) {
     }
     const travel = Math.atan2(r.vel.z, r.vel.x);
     console.log(
-      `t=${r.time.toFixed(2)} ${(speedOf(r) * 3.6).toFixed(0).padStart(3)} km/h off ${(best * side).toFixed(1).padStart(6)} m gate ${pilot.targetGate + 1} steer ${input.steer.toFixed(2).padStart(5)}${input.tuck ? ' T' : '  '}${input.brake ? ' B' : '  '} edge ${(r.edge * DEG).toFixed(0).padStart(4)} skid ${r.skid.toFixed(2)} yaw-travel ${((Math.atan2(Math.sin(r.heading - travel), Math.cos(r.heading - travel)) * DEG) | 0).toString().padStart(4)} ${r.mode}`,
+      `t=${r.time.toFixed(2)} ${(speedOf(r) * 3.6).toFixed(0).padStart(3)} km/h off ${(best * side).toFixed(1).padStart(6)} m gate ${pilot.targetGate + 1} steer ${input.steer.toFixed(2).padStart(5)}${input.tuck ? ' T' : '  '}${input.brake ? ' B' : '  '} edge ${(r.edge * DEG).toFixed(0).padStart(4)} skid ${r.skid.toFixed(2)} yaw-travel ${((Math.atan2(Math.sin(r.heading - travel), Math.cos(r.heading - travel)) * DEG) | 0).toString().padStart(4)} ${r.mode}${r.mode === "air" ? ` flip ${((r.flip * DEG) | 0)} tight ${r.tight.toFixed(2)} pitch ${(input.pitch ?? 0).toFixed(2)} grab ${input.grab ? 1 : 0}` : ""}`,
     );
   }
 }

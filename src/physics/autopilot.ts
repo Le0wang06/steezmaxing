@@ -202,6 +202,34 @@ export function kickerLanding(ground: Ground, k: Kicker, lipSpeed: number): { im
 }
 
 /**
+ * Air time (s) off a kicker's lip at `lipSpeed` with the air's drag on an open rider (CdA `cda`, m^2), stepped at
+ * 1/120 s: what the flip has to fit in. The drag-free flight (kickerLanding) runs long by up to a third of a second
+ * on a 2 s big air, which is the difference between a double that comes round and one that lands on its back.
+ */
+export function kickerAirWithDrag(ground: Ground, k: Kicker, lipSpeed: number, cda: number): number {
+  const lx = k.x - k.dirX * 0.05;
+  const lz = k.z - k.dirZ * 0.05;
+  const pitch = pitchAlong(ground.normalAt(k.x - k.dirX * 0.3, k.z - k.dirZ * 0.3, n0), k.dirX, k.dirZ);
+  let x = lx;
+  let z = lz;
+  let y = ground.heightAt(lx, lz);
+  let vh = lipSpeed * Math.cos(pitch);
+  let vy = lipSpeed * Math.sin(pitch);
+  const drag = (airDensity(y) * cda) / (2 * PHYS.mass);
+  const dt = 1 / 120;
+  for (let t = dt; t <= 4; t += dt) {
+    const v = Math.hypot(vh, vy);
+    vh -= drag * v * vh * dt;
+    vy -= (PHYS.gravity + drag * v * vy) * dt;
+    x += k.dirX * vh * dt;
+    z += k.dirZ * vh * dt;
+    y += vy * dt;
+    if (y <= ground.heightAt(x, z)) return t;
+  }
+  return 4;
+}
+
+/**
  * The speed (m/s) to leave a kicker's lip at, from the flights off it at 6 to 40 m/s: the fastest that lands
  * within `softImpact`, but enough for `airNeeded` seconds of air; no faster than `paceMps` unless the air needs
  * it; and never faster than lands within `maxImpact`.
@@ -222,6 +250,11 @@ export function kickerTargetSpeed(ground: Ground, k: Kicker, softImpact: number,
     if (safeRun) safe = v;
     if (f.air >= airNeeded && v < enough) enough = v;
   }
+  // The flight here leaves from the lip's own slope; the rider can leave a little steeper or further on, so the top
+  // of each run is kept KICKER_SPEED_MARGIN short of the speed where it ends (a landing that ends in a knuckle or a
+  // flat a few km/h further on is a crash a few km/h too fast).
+  soft = Math.max(KICKER_SPEED_MIN, soft - KICKER_SPEED_MARGIN);
+  safe = safe > 0 ? Math.max(KICKER_SPEED_MIN, safe - KICKER_SPEED_MARGIN) : 0;
   const wanted = Math.min(Math.max(soft, enough), Math.max(paceMps, enough));
   return safe > 0 ? Math.min(wanted, safe) : wanted;
 }
@@ -229,6 +262,8 @@ export function kickerTargetSpeed(ground: Ground, k: Kicker, softImpact: number,
 /** The lip speeds kickerTargetSpeed tries (m/s). */
 const KICKER_SPEED_MIN = 6;
 const KICKER_SPEED_MAX = 40;
+/** How far under the top of the soft and the safe runs the lip speed stays (m/s). */
+const KICKER_SPEED_MARGIN = 1.5;
 
 /** Tuning for speed: the race pace, and how hard the autopilot lets itself land. */
 export const SPEED_RIDE = {
@@ -321,12 +356,12 @@ export const FLIP_TRICKS: Readonly<Record<'snowboard' | 'ski', readonly AirTrick
   snowboard: [
     { name: 'backflip', spinDeg: 0, grab: 'indy', flipDeg: -360, airNeeded: 1.0 },
     { name: 'front flip', spinDeg: 0, grab: 'method', flipDeg: 360, airNeeded: 1.0 },
-    { name: 'cork 720', spinDeg: 720, grab: 'melon', flipDeg: -360, airNeeded: 1.2 },
+    { name: 'cork 720', spinDeg: 720, grab: 'melon', flipDeg: -360, airNeeded: 1.3 },
   ],
   ski: [
     { name: 'backflip', spinDeg: 0, grab: 'indy', flipDeg: -360, airNeeded: 1.0 },
-    { name: 'misty 720', spinDeg: 720, grab: 'indy', flipDeg: 360, airNeeded: 1.2 },
-    { name: 'cork 720', spinDeg: 720, grab: 'melon', flipDeg: -360, airNeeded: 1.2 },
+    { name: 'misty 720', spinDeg: 720, grab: 'indy', flipDeg: 360, airNeeded: 1.3 },
+    { name: 'cork 720', spinDeg: 720, grab: 'melon', flipDeg: -360, airNeeded: 1.3 },
   ],
 };
 
@@ -368,6 +403,8 @@ export function flipCoast(open: number, tight: number, target: number, toLand: n
 
 /** Tuning for the approach to a kicker. */
 export const KICKER_RIDE = {
+  /** From this far before the ramp (m), or from when the flip is planned, to the lip the legs stay as they are (no tuck change). */
+  steadyLegsM: 3,
   /** Lining up on the kicker's axis starts this far before its ramp: alignFromM, plus alignS seconds of travel (metres). */
   alignFromM: 45,
   alignS: 1.2,
@@ -384,6 +421,8 @@ export const KICKER_RIDE = {
   windupS: 0.4,
   /** A flip opens up (lets go of the grab) this long before touchdown, so the landing is not held tight. */
   openUpS: 0.3,
+  /** A flip that needs no grab holds one anyway (for the trick) only while at least this much air is left (s). */
+  styleGrabLeftS: 0.9,
   /** Average speed-up from pulling in over a flip, used to size the wind-up. */
   windupGain: 1.6,
   /** Air a flip needs to carry a 360 as well (s): a cork 720 short of its air spins this much instead. */
@@ -422,6 +461,9 @@ export class Autopilot {
   /** The flip planned for the kicker being approached (by its index), or null for none. */
   private flipPlan: AirTrick | null = null;
   private flipPlanFor = -1;
+  /** The tuck held up the ramp of kicker `rampTuckFor`: set as the rider reaches the ramp and kept to the lip. */
+  private rampTuck = false;
+  private rampTuckFor = -1;
   /** The flip the current air is aiming for (radians, signed). */
   private flipAim = 0;
   /** Whether this air's flip trick has been checked against the air it really has (once the rider is clear of the ramp). */
@@ -452,6 +494,7 @@ export class Autopilot {
     this.lipOver = 0;
     this.flipPlan = null;
     this.flipPlanFor = -1;
+    this.rampTuckFor = -1;
   }
 
   /** Index of the gate being aimed at, or the gate count once it is heading for the finish (0 without a course). */
@@ -475,6 +518,7 @@ export class Autopilot {
     this.lipOver = 0;
     this.flipPlan = null;
     this.flipPlanFor = -1;
+    this.rampTuckFor = -1;
     this.flipAim = 0;
     this.landedTrick = false;
     this.landedGrab = false;
@@ -690,6 +734,16 @@ export class Autopilot {
     // Hold Space for the last metre of the ramp and let go a moment past the lip; it does nothing in the air.
     // A flip holds it longer, with the pitch held, to wind the flip up: the lip throws it.
     const flip = this.planFlip(s, ground, k, lipU, speed);
+    // From the flip's plan (or the ramp's foot) to the lip the legs stay as they are: folding or standing up there,
+    // in the arc or the ramp's curl, would pump speed away from (or into) the lip speed the plan predicted
+    // (docs/PHYSICS.md, "Pump").
+    if (this.flipPlanFor === k.index || ahead.u > -KICKER_RIDE.steadyLegsM) {
+      if (this.rampTuckFor !== k.index) {
+        this.rampTuckFor = k.index;
+        this.rampTuck = input.tuck;
+      }
+      input.tuck = this.rampTuck;
+    }
     const holdFrom = flip ? Math.max(KICKER_RIDE.popFromM, speed * KICKER_RIDE.windupS) : KICKER_RIDE.popFromM;
     if (lipU > -holdFrom && lipU < KICKER_RIDE.popToM && speed > 8) {
       input.jump = lipU < KICKER_RIDE.releaseAtM;
@@ -713,7 +767,7 @@ export class Autopilot {
       const lipX = k.x - k.dirX * 0.05;
       const lipZ = k.z - k.dirZ * 0.05;
       const lip = coastSpeed(ground, p, this.tuning, s.pos.x, s.pos.z, lipX, lipZ, speedOf(s));
-      this.flipPlan = flipTrickFor(k, kickerLanding(ground, k, lip).air, s.discipline);
+      this.flipPlan = flipTrickFor(k, kickerAirWithDrag(ground, k, lip, p.cdaUpright), s.discipline);
     }
     return this.flipPlan;
   }
@@ -722,7 +776,7 @@ export class Autopilot {
   private windupFor(s: RiderState, trick: AirTrick, ground: Ground, k: Kicker): number {
     const p = PHYS_BY_DISCIPLINE[s.discipline];
     const flip = ((trick.flipDeg ?? 0) * Math.PI) / 180;
-    const air = kickerLanding(ground, k, Math.max(8, speedOf(s))).air;
+    const air = kickerAirWithDrag(ground, k, Math.max(8, speedOf(s)), p.cdaUpright);
     const cap = PHYS.flipRate / p.flipInertiaRatio;
     const share = Math.abs(flip) / (cap * Math.max(0.3, air - KICKER_RIDE.openUpS) * KICKER_RIDE.windupGain);
     return Math.sign(flip) * Math.min(1, Math.max(0.3, share));
@@ -826,15 +880,23 @@ export class Autopilot {
       // well (a cork or a misty), the first moments build the spin, and the grab only goes in once it is going.
       // Without a spin, a stray yaw rate is stopped first (a grab would lock it in).
       const spinning = target > 0 && remaining > 0.5;
-      const building = spinning ? s.airTime < 0.25 : Math.abs(s.spinRate) > 0.4 && s.airTime < 0.3;
-      const c = this.flipControl(s, this.flipAim, toLand, !building);
-      input.pitch = c.pitch;
-      holdGrab(c.grab);
       // While the spin is built, the grab that follows will lock it and pull the arms in: it coasts on at the
       // grabbed rate until the open-up, so the build stops at the rate that carries it round.
-      const ahead = building
-        ? Math.max(0, s.spinRate) * inertiaGain(1, PHYS.spinInertiaRatio) * Math.max(0, toLand - KICKER_RIDE.openUpS) + spinCoast(s.spinRate, KICKER_RIDE.openUpS)
-        : coast;
+      const grabbedCoast =
+        Math.max(0, s.spinRate) * inertiaGain(1, PHYS.spinInertiaRatio) * Math.max(0, toLand - KICKER_RIDE.openUpS) + spinCoast(s.spinRate, KICKER_RIDE.openUpS);
+      // The build runs its first moments, and on until the grabbed coast carries the spin round (a grab before that
+      // would lock in too slow a spin), unless the air is nearly over.
+      const building = spinning
+        ? s.airTime < 0.25 || (s.grab === null && grabbedCoast < remaining - 0.05 && toLand > KICKER_RIDE.openUpS + 0.2)
+        : Math.abs(s.spinRate) > 0.4 && s.airTime < 0.3;
+      const c = this.flipControl(s, this.flipAim, toLand, !building);
+      input.pitch = c.pitch;
+      // A flip with air to spare is still a grabbed trick: if the controller would not grab, the grab goes in early,
+      // just long enough to count, while there is time to open up and trim what it adds.
+      const styleGrab =
+        !c.grab && target === 0 && !building && s.bestGrabTime < PHYS.minGrabTime + 0.03 && s.airTime > 0.1 && toLand > KICKER_RIDE.styleGrabLeftS;
+      holdGrab(c.grab || styleGrab);
+      const ahead = building ? grabbedCoast : coast;
       if (!c.grab) input.steer = target > 0 ? (remaining > ahead + 0.03 ? 1 : remaining < ahead - 0.12 ? -1 : 0) : this.straightenInAir(s);
       return;
     }

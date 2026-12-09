@@ -93,22 +93,24 @@ const cleanFlips = (events: RiderEvent[], flipDeg: number): RiderEvent[] => even
 
 describe('flips: momentum, inertia and the air tilt', () => {
   it('a tight rotation is faster than an open one by the inertia ratio, with the angular momentum kept', () => {
-    const a = launched(25, 6, -CAP);
-    const b = launched(25, 6, -CAP);
+    // A slow flip, under PHYS.flipSettleShare of the cap: let go, nothing tucks it in for the rider.
+    const SLOW = 0.45 * CAP;
+    const a = launched(25, 6, -SLOW);
+    const b = launched(25, 6, -SLOW);
     const events: RiderEvent[] = [];
     for (let k = 0; k < 72; k++) {
       stepRider(a.s, { ...NONE, grab: true }, a.ground, DT, events);
       stepRider(b.s, NONE, b.ground, DT, events);
     }
-    expect(b.s.flipRate).toBeCloseTo(-CAP, 9);
+    expect(b.s.flipRate).toBeCloseTo(-SLOW, 9);
     expect(a.s.tight).toBeGreaterThan(0.99);
     expect(a.s.flipRate / b.s.flipRate).toBeCloseTo(inertiaGain(a.s.tight, BOARD_PHYS.flipInertiaRatio), 9);
     expect(a.s.flipRate / b.s.flipRate).toBeCloseTo(BOARD_PHYS.flipInertiaRatio, 1);
     // Opening up again gives the open rate back: the momentum was never lost.
     for (let k = 0; k < 60; k++) stepRider(a.s, NONE, a.ground, DT, events);
     expect(a.s.mode).toBe('air');
-    expect(a.s.flipRate / inertiaGain(a.s.tight, BOARD_PHYS.flipInertiaRatio)).toBeCloseTo(-CAP, 9);
-    expect(a.s.flipRate).toBeCloseTo(-CAP, 1);
+    expect(a.s.flipRate / inertiaGain(a.s.tight, BOARD_PHYS.flipInertiaRatio)).toBeCloseTo(-SLOW, 9);
+    expect(a.s.flipRate).toBeCloseTo(-SLOW, 1);
     // Pulled right in, the fastest flip is PHYS.flipRate: a back flip in about 0.83 s.
     expect((2 * Math.PI) / PHYS.flipRate).toBeGreaterThan(0.8);
     expect((2 * Math.PI) / PHYS.flipRate).toBeLessThan(0.9);
@@ -236,8 +238,11 @@ describe('flips: landings', () => {
   });
 
   it('under-rotated is a crash: short of upright, or the head into the snow upside down', () => {
-    // Open the whole way: about 1.4 s at the open rate is about 260 degrees, well short.
-    const { s, ground } = launched(25, 6, -CAP);
+    // A slow flip open the whole way (too slow for the rider to tuck it round): 100 degrees in at take-off, and about
+    // 1.4 s at under half the open rate is about 120 more, well short.
+    const { s, ground } = launched(25, 6, -0.45 * CAP);
+    s.flip = -100 * DEG;
+    setAirTilt(s);
     const e = fly(s, ground, () => NONE);
     expect(e).toMatchObject({ type: 'crash', reason: 'under-rotated' });
     if (e?.type === 'crash') expect(e.flipDeg).toBeLessThan(0);
@@ -245,9 +250,10 @@ describe('flips: landings', () => {
     for (const ev of sweep(() => launched(25, 6, -CAP), (rel) => grabUntil(rel))) {
       if (ev.type === 'land') expect(Math.abs(ev.flipDeg ?? 0) % 360).toBe(0);
     }
-    // A quarter turn back and stopped there: the board comes down 90 degrees off the slope.
+    // A quarter turn back and a little more, stopped there: the board comes down 100 degrees off the slope, past
+    // what the default's assist can bring inside its crash tolerance (70 + 26.5 degrees).
     const q = launched(25, 6, 0);
-    q.s.flip = -90 * DEG;
+    q.s.flip = -100 * DEG;
     setAirTilt(q.s);
     expect(fly(q.s, q.ground, () => NONE)).toMatchObject({ type: 'crash', reason: 'misaligned' });
     // Upside down at touchdown: the head reaches the snow first.
@@ -263,12 +269,14 @@ describe('flips: landings', () => {
   });
 
   it('over-rotated is a crash too, but not an under-rotation; the reason tells them apart', () => {
-    // A whole back flip and 70 degrees more, no longer turning, and no assist (it only eases near whole turns).
+    // A whole back flip and 100 degrees more, no longer turning: too far for the assist to save (it only eases
+    // what it can bring inside the crash tolerance).
     const { s, ground } = launched(25, 6, 0);
     s.pos.y += 0.5;
-    s.flip = -(430 * DEG);
+    s.flip = -(460 * DEG);
     setAirTilt(s);
-    expect(fly(s, ground, () => NONE)).toMatchObject({ type: 'crash', reason: 'misaligned', flipDeg: -360 });
+    // (It counts as the nearest half turn: 540.)
+    expect(fly(s, ground, () => NONE)).toMatchObject({ type: 'crash', reason: 'misaligned', flipDeg: -540 });
     expect(underRotated(-300 * DEG)).toBe(true);
     expect(underRotated(-400 * DEG)).toBe(false);
     expect(underRotated(-180 * DEG)).toBe(true);
@@ -362,7 +370,7 @@ describe('flips: landings', () => {
       setAirTilt(s);
       return fly(s, ground, () => NONE, tuningFor(r));
     };
-    // Arcade eases up to 25 degrees: it lands square. Realistic only 4: the 11 left over still lands (inside 20).
+    // Arcade eases up to 45 degrees: it lands square. Realistic only 8: the 7 left over still lands (inside 20).
     const arcade = residual(0);
     const real = residual(1);
     expect(arcade).toMatchObject({ type: 'land', clean: true, flipDeg: -360 });
@@ -382,8 +390,8 @@ describe('flips: landings', () => {
       return Math.abs(last + 2 * Math.PI) / DEG;
     };
     expect(left(0)).toBeLessThan(1);
-    expect(left(1)).toBeGreaterThan(10);
-    expect(left(1)).toBeLessThan(11.5);
+    expect(left(1)).toBeGreaterThan(6);
+    expect(left(1)).toBeLessThan(7.5);
   });
 
   it('measures upright against the arc from gravity to the slope: a level body on a steep landing is upright', () => {

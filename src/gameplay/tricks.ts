@@ -245,6 +245,8 @@ export class TrickScorer {
       case 'takeoff':
       case 'recovered':
       case 'polePlant':
+      case 'groundTrick':
+      case 'slash':
         return null;
     }
   }

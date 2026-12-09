@@ -84,11 +84,11 @@ describe('autopilot predictions', () => {
   });
 
   it('kickerTargetSpeed: the fastest soft landing, from the slowest speed up (a flight clean over the landing is not soft)', () => {
-    // Soft is 4.2 m/s into the slope: about 8.4 m/s off the lip. The flights that clear the 15 m slope never
-    // come down in the lookup (impact 0), and must not count.
+    // Soft is 4.2 m/s into the slope: about 8.4 m/s off the lip, less the 1.5 m/s margin kept under it. The flights
+    // that clear the 15 m slope never come down in the lookup (impact 0), and must not count.
     const v = kickerTargetSpeed(cliffLanding, KICKER, 4.2, 9.4, 0.5, 26);
-    expect(v).toBeGreaterThanOrEqual(7.5);
-    expect(v).toBeLessThanOrEqual(8.5);
+    expect(v).toBeGreaterThanOrEqual(6);
+    expect(v).toBeLessThanOrEqual(7);
   });
 
   it('kickerTargetSpeed holds the race pace when any speed lands soft, and never goes past the safe limit', () => {

@@ -65,11 +65,24 @@ export interface RiderInput {
 
 export type RiderMode = 'ground' | 'air' | 'crashed';
 
+/** A trick on the snow: weight on one end of the board ('press'), or a press the board pivots round on ('butter'). */
+export type GroundTrick = 'press' | 'butter';
+
 /** Board grabs: indy, melon, method. Ski grabs: safety, mute, tail. */
 export type GrabName = 'indy' | 'melon' | 'method' | 'safety' | 'mute' | 'tail';
 
 export type RiderEvent =
-  | { type: 'takeoff'; ollie: boolean; speed: number }
+  | {
+      type: 'takeoff';
+      ollie: boolean;
+      speed: number;
+      /** The pop came off the nose (a nollie) rather than the tail. Only meaningful when `ollie`. */
+      nollie?: boolean;
+      /** Ollie charge at the pop, 0..1 (0 when the rider rode off without popping). */
+      charge?: number;
+      /** Speed (m/s) the legs added by pumping since the last landing or take-off (negative if badly timed). */
+      pumped?: number;
+    }
   | {
       type: 'land';
       /** Board lined up with the direction of travel at touchdown. */
@@ -115,6 +128,22 @@ export type RiderEvent =
       flipDeg?: number;
     }
   | { type: 'recovered' }
+  /**
+   * A press or butter on the snow ended (held at least PHYS.groundTrickMinS). `angleDeg` is the signed pivot the board
+   * made on the snow during it (+ = to the right); `clean` when the board finished within Tuning.cleanLandingDeg of the
+   * travel line, forwards or switch.
+   */
+  | {
+      type: 'groundTrick';
+      kind: GroundTrick;
+      nose: boolean;
+      durationS: number;
+      angleDeg: number;
+      clean: boolean;
+      endedBy: 'release' | 'takeoff' | 'crash';
+    }
+  /** A hockey stop or skid turn bit in at speed (m/s, horizontal), swinging the gear to `side` (+1 right, -1 left): a slash of spray. */
+  | { type: 'slash'; speed: number; side: number }
   | { type: 'boundary' }
   /** Skis: a pole tip touched the snow at (x, z), on the inside of the turn starting now (+1 = right). */
   | { type: 'polePlant'; side: number; x: number; z: number };
@@ -213,6 +242,23 @@ export interface RiderState {
   time: number;
   /** The snow under the rider (the last ground contact): what grips and slows them. */
   surface: SurfaceType;
+  /**
+   * Movement (docs/PHYSICS.md, "Pop, pump, press and butter"). All optional for readers; the physics always sets them.
+   * `press`: -1..1 weight shifted onto one end of the board on the snow, + = the nose, - = the tail (RiderInput.pitch
+   *   on the ground). 0 in the air.
+   * `butter`: signed radians the board has pivoted on the snow during the current press (+ = to the right).
+   * `groundTrick` and `groundTrickTime`: the press or butter being held now and for how long (s), or null and 0.
+   * `pumped`: m/s the legs have added by pumping since the last landing or take-off (negative if timed badly).
+   * `popEnd`: while an ollie charges, the end it will pop off: +1 the nose (a nollie), -1 the tail; 0 otherwise.
+   * `chargePress`: the press held when the current charge began (it picks the pop's end, not a flip wind-up).
+   */
+  press: number;
+  butter: number;
+  groundTrick: GroundTrick | null;
+  groundTrickTime: number;
+  pumped: number;
+  popEnd: number;
+  chargePress: number;
 }
 
 export const PHYS = {
@@ -233,6 +279,10 @@ export const PHYS = {
   flipRate: 7.6,
   /** Share of the momentum cap a full flip wind-up throws at a full pop (a tap throws 0.7 of it). */
   flipWindupShare: 1,
+  /** A let-go flip settles on the next whole turn (see stepAir) once it carries this share of the momentum cap. */
+  flipSettleShare: 0.5,
+  /** ...and aims to come round this long before the touchdown it predicts (s). */
+  flipSettleLeadS: 0.12,
   /** In-air flip torque: momentum (rad/s at open inertia) added per second of full pitch, times Tuning.airControl. */
   flipAirAccel: 4,
   /** How fast the body pulls in or opens up in the air (1/s). */
@@ -325,6 +375,13 @@ export const PHYS = {
   /** Rate the spin builds towards the steered rate, and decays once steering stops (1/s). */
   spinResponse: 12,
   spinDecay: 2.6,
+  /**
+   * A released spin settles on the nearest half turn by checking between settleMin and settleMax times as hard as
+   * spinDecay; below settleMinRate (rad/s) it just decays.
+   */
+  settleMin: 0,
+  settleMax: 3,
+  settleMinRate: 0.3,
   /** Share of the max spin rate a full wind-up throws at the pop. */
   windupShare: 0.55,
   windupRate: 4,
@@ -340,6 +397,29 @@ export const PHYS = {
   takeoffLookM: 0.5,
   /** Landing: tangential speed lost per m/s of impact (the snow scraped while the legs absorb it). */
   landFriction: 0.1,
+
+  /** How far the centre of mass drops from standing tall (crouch 0) to a full crouch (crouch 1), m. */
+  legTravel: 0.45,
+  /** Most extra load (in g, over the static g cos(slope)) the legs can push against while extending in a pump. */
+  pumpMaxG: 1.5,
+  /** How fast the weight moves onto the nose or tail (1/s). */
+  pressRate: 7,
+  /** A press counts as a press (and a ground trick) above this much of the way onto the end; it ends below 0.6 of it. */
+  pressMin: 0.5,
+  /** Butter: how fast a full steer pivots the board round its pressed end (rad/s, about 200 degrees per second). */
+  butterRate: 3.5,
+  /** The butter's pivot fades from full below butterFadeStart m/s to butterFadeShare of it at butterFadeEnd and above. */
+  butterFadeStart: 8,
+  butterFadeEnd: 18,
+  butterFadeShare: 0.4,
+  /** On a pressed end the edge barely holds: share of the edge grip left at a full press. */
+  pressGrip: 0.12,
+  /** A pivot past this (rad, 30 degrees) makes a press a butter. */
+  butterMinAngle: 0.52,
+  /** A press or butter shorter than this (s) is not a trick. */
+  groundTrickMinS: 0.25,
+  /** A brake swing starting faster than this (m/s) is a slash (the event). */
+  slashMinSpeed: 7,
 } as const;
 
 /** Constants that differ between a board and skis. */
@@ -499,17 +579,21 @@ export interface Tuning {
   readonly uprightCrashDeg: number;
   /** Most the landing assist eases the flip and roll in the last PHYS.landAssistS before touchdown (degrees). */
   readonly landAssistDeg: number;
+  /** Most the landing assist eases the board's yaw onto the travel line (forwards or switch) in the same window (degrees). */
+  readonly spinAssistDeg: number;
   /** How far holding a flip input in the air pulls the body in on its own (0..1 of a full tuck). */
   readonly autoTuck: number;
   /** Share of the snow's rotation under the board at take-off (the lip curling up or rolling away) the rider carries into the air. */
   readonly lipShare: number;
+  /** Multiplies the speed a pump gains or loses (1 = the legs' honest work; more is play). */
+  readonly pumpGain: number;
 }
 
 /** The two ends of the realism setting. Heights in metres, impacts in m/s into the slope. */
 export const REALISM_ENDS = {
   arcade: {
     ollieTapM: 0.55,
-    ollieFullM: 1.4,
+    ollieFullM: 1.8,
     softImpact: 8.5,
     crashImpact: 15,
     cleanLandingDeg: 36,
@@ -517,9 +601,12 @@ export const REALISM_ENDS = {
     edgeResponse: 1.15,
     airControl: 1.5,
     uprightCleanDeg: 40,
-    landAssistDeg: 25,
+    uprightCrashMarginDeg: 60,
+    landAssistDeg: 45,
+    spinAssistDeg: 70,
     autoTuck: 0.7,
     lipShare: 0.1,
+    pumpGain: 2,
   },
   /**
    * Realistic: an ollie of 0.2 to 0.45 m (skaters' countermovement jump 44 cm, da Silva et al. 2007);
@@ -536,12 +623,13 @@ export const REALISM_ENDS = {
     edgeResponse: 0.85,
     airControl: 0.5,
     uprightCleanDeg: 20,
-    landAssistDeg: 4,
+    uprightCrashMarginDeg: 20,
+    landAssistDeg: 8,
+    spinAssistDeg: 15,
     autoTuck: 0,
     lipShare: 0.3,
+    pumpGain: 1,
   },
-  /** An upright landing this many degrees past the clean tolerance is a crash (as the yaw's cleanLandingDeg + 20). */
-  uprightCrashMarginDeg: 20,
   /**
    * The speed governor: above capSpeed an extra drag of capDrag (1/s) per m/s over it. Arcade holds
    * 110 km/h firmly (capDrag 9); the default lets speed run to about 130 km/h and leans on it gently
@@ -573,10 +661,12 @@ export function tuningFor(realism: number): Tuning {
     capDrag: REALISM_ENDS.capDragArcade * (1 - r) * (1 - r),
     airControl: mix(a.airControl, b.airControl),
     uprightCleanDeg: mix(a.uprightCleanDeg, b.uprightCleanDeg),
-    uprightCrashDeg: mix(a.uprightCleanDeg, b.uprightCleanDeg) + REALISM_ENDS.uprightCrashMarginDeg,
+    uprightCrashDeg: mix(a.uprightCleanDeg, b.uprightCleanDeg) + mix(a.uprightCrashMarginDeg, b.uprightCrashMarginDeg),
     landAssistDeg: mix(a.landAssistDeg, b.landAssistDeg),
+    spinAssistDeg: mix(a.spinAssistDeg, b.spinAssistDeg),
     autoTuck: mix(a.autoTuck, b.autoTuck),
     lipShare: mix(a.lipShare, b.lipShare),
+    pumpGain: mix(a.pumpGain, b.pumpGain),
   };
 }
 
@@ -648,6 +738,13 @@ export function createRider(x: number, y: number, z: number, heading: number, di
     normal: { x: 0, y: 1, z: 0 },
     time: 0,
     surface: 'packed',
+    press: 0,
+    butter: 0,
+    groundTrick: null,
+    groundTrickTime: 0,
+    pumped: 0,
+    popEnd: 0,
+    chargePress: 0,
   };
 }
 
@@ -808,14 +905,56 @@ export function uprightErrorDeg(up: Vec3Like, n: Vec3Like): number {
 
 /**
  * Seconds until a ballistic point at height y over (x, z) with velocity v meets the ground (drag ignored): the
- * fall to the ground below, refined twice against the ground where the flight would be by then. Capped at 5 s.
+ * fall to the ground below, refined against the ground where the flight would be by then until it settles (to a
+ * millisecond, at most 12 times: over a slope falling away the first guesses come up well short). Capped at 5 s.
  */
+/**
+ * How hard a let-go spin is checked (1/s, the spin decays as exp(-rate t)): the rate in decay * [settleMin,
+ * settleMax] whose yaw by touchdown (toLand seconds) puts the board on the half turn (forwards or switch on the
+ * travel line) nearest to where the plain decay would leave it, among those it can reach; the plain decay if none.
+ */
+function spinCheckRate(s: RiderState, decay: number, toLand: number): number {
+  const v = s.spinRate;
+  if (Math.abs(v) <= PHYS.settleMinRate || decay <= 0 || !(toLand > 0)) return decay;
+  const lo = PHYS.settleMin * decay;
+  const hi = PHYS.settleMax * decay;
+  const rel = s.heading - Math.atan2(s.vel.z, s.vel.x);
+  const most = Math.abs(spinTravel(v, lo, toLand));
+  const least = Math.abs(spinTravel(v, hi, toLand));
+  const plain = rel + spinTravel(v, decay, toLand);
+  // The half turns either side of where the plain decay would leave the board, the nearer first.
+  const below = Math.PI * Math.floor(plain / Math.PI);
+  const nearer = plain - below < Math.PI / 2 ? below : below + Math.PI;
+  for (let i = 0; i < 2; i++) {
+    const turn = i === 0 ? nearer : nearer === below ? below + Math.PI : below;
+    const want = turn - rel;
+    if (Math.abs(want) > most || Math.abs(want) < least || want * v < 0) continue;
+    // The travel falls as the check grows: bisect for the check that travels `want`.
+    let a = lo;
+    let b = hi;
+    for (let k = 0; k < 24; k++) {
+      const m = 0.5 * (a + b);
+      if (Math.abs(spinTravel(v, m, toLand)) > Math.abs(want)) a = m;
+      else b = m;
+    }
+    return 0.5 * (a + b);
+  }
+  return decay;
+}
+
+/** Yaw (rad) a spin at rate v covers in time t while it decays as exp(-k t). */
+function spinTravel(v: number, k: number, t: number): number {
+  return k < 1e-6 ? v * t : (v / k) * (1 - Math.exp(-k * t));
+}
+
 function fallTime(ground: Ground, x: number, y: number, z: number, vx: number, vy: number, vz: number, g: number): number {
   let t = 0;
-  for (let k = 0; k < 3; k++) {
+  for (let k = 0; k < 12; k++) {
     const h = y - ground.heightAt(x + vx * t, z + vz * t);
-    if (h <= 0) return 0;
-    t = Math.min(5, (vy + Math.sqrt(vy * vy + 2 * g * h)) / g);
+    if (h <= 0) return t;
+    const next = Math.min(5, (vy + Math.sqrt(vy * vy + 2 * g * h)) / g);
+    if (Math.abs(next - t) < 1e-3) return next;
+    t = next;
   }
   return t;
 }
@@ -910,9 +1049,15 @@ export function stepRider(s: RiderState, input: RiderInput, ground: Ground, dt: 
   // brake goes down and kept while it is held, until the steer is pushed firmly the
   // other way: then the gear pivots through to skid that way instead.
   const braking = input.brake && s.mode === 'ground';
+  const sideBefore = s.brakeSide;
   if (!braking) s.brakeSide = 0;
   else if (s.brakeSide === 0 && s.plough < 0.01) s.brakeSide = brakeSideFor(s, steer, ground, p);
   else if (s.brakeSide !== 0 && steer * s.brakeSide < -0.5) s.brakeSide = Math.sign(steer);
+  if (s.brakeSide !== 0 && s.brakeSide !== sideBefore) {
+    // The gear swings across the travel line (a fresh brake, or a pivot through to the other side): at speed, a slash.
+    const horiz = Math.hypot(s.vel.x, s.vel.z);
+    if (horiz > PHYS.slashMinSpeed) events.push({ type: 'slash', speed: horiz, side: s.brakeSide });
+  }
   const ploughing = braking && s.brakeSide === 0 ? 1 : 0;
   // The board's hockey-stop pose is heelside only: a toeside skid shows as a skidding carve instead.
   const brakePose = braking && !ploughing && (p.discipline === 'ski' || s.brakeSide === -s.stance) ? 1 : 0;
@@ -922,6 +1067,13 @@ export function stepRider(s: RiderState, input: RiderInput, ground: Ground, dt: 
   if (s.mode === 'crashed') stepCrashed(s, ground, dt, events);
   else if (s.mode === 'air') stepAir(s, steer, input, ground, dt, events, p, tuning);
   else stepGround(s, steer, input, ground, dt, events, p, tuning);
+  if (s.mode !== 'ground') {
+    // Presses, butters and the pop's end live on the snow only (a take-off or crash has already ended the trick).
+    s.press = 0;
+    s.butter = 0;
+    s.popEnd = 0;
+    s.chargePress = 0;
+  }
 
   if (!ground.inBounds(s.pos.x, s.pos.z)) {
     // Push back inside and stop: the mapped area ends here.
@@ -949,6 +1101,50 @@ function brakeSideFor(s: RiderState, steer: number, ground: Ground, p: Phys): nu
   // Downhill is along (n.x, n.z); the heading's right is (-sin h, cos h).
   const downhillRight = -Math.sin(s.heading) * n.x + Math.cos(s.heading) * n.z;
   return downhillRight > 0 ? -1 : 1;
+}
+
+/**
+ * Keeps the press or butter going (`on`), starting it or ending it: `yawRate` is the board's yaw on the snow this
+ * step, (vx, vz) the travel; a trick that ends by release is clean when the board is back on the travel line.
+ */
+function groundTrickStep(s: RiderState, on: boolean, yawRate: number, vx: number, vz: number, dt: number, events: RiderEvent[], t: Tuning): void {
+  if (!on) {
+    if (s.groundTrick !== null) endGroundTrick(s, 'release', events, t, vx, vz);
+    return;
+  }
+  if (s.groundTrick === null) {
+    s.groundTrick = 'press';
+    s.groundTrickTime = 0;
+    s.butter = 0;
+  }
+  s.groundTrickTime += dt;
+  s.butter += yawRate * dt;
+  if (Math.abs(s.butter) >= PHYS.butterMinAngle) s.groundTrick = 'butter';
+}
+
+/**
+ * Ends the press or butter being held, if any, with an event when it lasted PHYS.groundTrickMinS. On release the
+ * board must be within the clean-landing angle of the travel line (forwards or switch); a take-off out of one is
+ * clean; a crash is not (`t` is null then).
+ */
+function endGroundTrick(s: RiderState, endedBy: 'release' | 'takeoff' | 'crash', events: RiderEvent[], t: Tuning | null, vx = s.vel.x, vz = s.vel.z): void {
+  const kind = s.groundTrick;
+  if (kind === null) return;
+  if (s.groundTrickTime >= PHYS.groundTrickMinS) {
+    const clean = t === null ? false : endedBy === 'takeoff' || boardOffsetDeg(s.heading, vx, vz) <= t.cleanLandingDeg;
+    events.push({
+      type: 'groundTrick',
+      kind,
+      nose: s.press > 0,
+      durationS: s.groundTrickTime,
+      angleDeg: (s.butter * 180) / Math.PI,
+      clean,
+      endedBy,
+    });
+  }
+  s.groundTrick = null;
+  s.groundTrickTime = 0;
+  s.butter = 0;
 }
 
 function stepGround(
@@ -995,7 +1191,17 @@ function stepGround(
   // A tuck holds a lower edge; while charging an ollie, steering winds up a spin instead.
   // A snowplough holds the skis' inside edges against each other: no carve.
   const edgeScale = (input.tuck ? 0.6 : 1) * (input.jump ? 0.25 : 1);
-  const edgeTarget = braking ? brakeEdge : ploughing ? 0 : steer * s.stance * p.maxEdge * edgeScale;
+  // Press: the pitch on the snow shifts the weight onto the nose (+) or the tail (-). On a pressed end the edge
+  // barely holds, so the board runs straight, and a steer pivots it round that end instead of carving: a butter.
+  // A press begun while an ollie charges only picks the end the pop comes off.
+  const pitch = Number.isFinite(input.pitch) ? Math.max(-1, Math.min(1, input.pitch ?? 0)) : 0;
+  const pressBefore = s.press;
+  s.press = moveTowards(s.press, pitch, PHYS.pressRate, dt);
+  const pressShare = smoothstep(0.3, 0.8, Math.abs(s.press));
+  const pressed = Math.abs(s.press) > PHYS.pressMin * (s.groundTrick !== null ? 0.6 : 1);
+  const trickOn = pressed && !braking && !ploughing && speed > 1 && (s.groundTrick !== null || !input.jump);
+  const buttering = trickOn && !input.jump;
+  const edgeTarget = (braking ? brakeEdge : ploughing ? 0 : steer * s.stance * p.maxEdge * edgeScale) * (buttering ? 1 - pressShare : 1);
   const building = Math.abs(edgeTarget) > Math.abs(s.edge) && Math.sign(edgeTarget) !== -Math.sign(s.edge);
   s.edge = moveTowards(s.edge, edgeTarget, (building ? p.edgeRate : p.edgeRelease) * t.edgeResponse, dt);
 
@@ -1007,7 +1213,9 @@ function stepGround(
   const kappa = Number.isFinite(radius) ? Math.sign(s.edge) / radius : 0;
   // A scraping edge pushes as hard as the rider leans against it (brakeG body weights), whatever the
   // slope, up to what the set edge holds: so a rider can check their speed on a steep face too.
-  const aGrip = braking ? Math.min(p.brakeG * G, gripLimit(brakeEdge, n.y, p)) * grip : gripLimit(s.edge, n.y, p, grip);
+  const aGrip =
+    (braking ? Math.min(p.brakeG * G, gripLimit(brakeEdge, n.y, p)) * grip : gripLimit(s.edge, n.y, p, grip)) *
+    (buttering ? 1 - (1 - PHYS.pressGrip) * pressShare : 1);
   const omegaCarve = vf * kappa;
   const aReq = Math.abs(vf * omegaCarve);
   // side = f x n, towards the toe edge (the nose's right).
@@ -1023,9 +1231,15 @@ function stepGround(
     const room = Math.max(0, 1 - slipNow / p.maxSkidSlip);
     yawRate = Math.sign(omegaCarve) * (omegaTravel + p.skidPivot * excess * room);
   }
-  // Pivot steering at walking pace, where the sidecut alone barely turns the board.
-  const pivot = steer * p.pivotRate * (1 - smoothstep(p.pivotFadeStart, p.pivotFadeEnd, speed));
-  yawRate += pivot * edgeScale;
+  if (buttering) {
+    // The board pivots round its pressed end: the steer sets the rate, fading at speed (butters are a slow-speed trick).
+    const fade = 1 - (1 - PHYS.butterFadeShare) * smoothstep(PHYS.butterFadeStart, PHYS.butterFadeEnd, speed);
+    yawRate = yawRate * (1 - pressShare) + steer * PHYS.butterRate * pressShare * fade;
+  } else {
+    // Pivot steering at walking pace, where the sidecut alone barely turns the board.
+    const pivot = steer * p.pivotRate * (1 - smoothstep(p.pivotFadeStart, p.pivotFadeEnd, speed));
+    yawRate += pivot * edgeScale;
+  }
   // A steered snowplough turns slowly, by weighting one ski, at any speed.
   if (ploughing) yawRate += steer * s.stance * p.ploughTurn * s.plough;
   if (braking && speed > 0.5) {
@@ -1033,12 +1247,13 @@ function stepGround(
     const travel = Math.atan2(vz, vx) + (s.stance < 0 ? Math.PI : 0);
     const target = travel + s.brakeSide * swingYaw;
     yawRate += wrapAngle(target - s.heading) * p.brakePivot;
-  } else if (slipNow > p.maxSkidSlip + 0.05 && speed > 1) {
-    // Straighten the board after a hockey stop or a sketchy landing.
+  } else if (!buttering && slipNow > p.maxSkidSlip + 0.05 && speed > 1) {
+    // Straighten the board after a hockey stop or a sketchy landing (not while a butter holds it round).
     const sign = Math.sign(vsNow * vf) || 1;
     yawRate += sign * p.alignRate * (slipNow - p.maxSkidSlip);
   }
   s.heading += yawRate * dt;
+  groundTrickStep(s, trickOn, yawRate, vx, vz, dt, events, t);
 
   f = boardForward(s.heading, n, scratchF);
   // side = f x n, towards the toe edge.
@@ -1056,7 +1271,8 @@ function stepGround(
   const saturated = wanted > aGrip * dt * 0.999;
   const newVs = vs - Math.sign(vs) * removed;
   const removedSq = vs * vs - newVs * newVs;
-  const efficiency = braking ? 0 : saturated || slip > 0.9 ? p.skidEfficiency : p.carveEfficiency;
+  // A butter scrapes its sideways speed off without turning it along the board: the travel line holds while the board pivots.
+  const efficiency = braking || buttering ? 0 : saturated || slip > 0.9 ? p.skidEfficiency : p.carveEfficiency;
   const dir = vf >= 0 ? 1 : -1;
   vf = dir * Math.sqrt(vf * vf + removedSq * efficiency);
   // Sideways acceleration the edge gave, towards the toe side when positive.
@@ -1081,13 +1297,15 @@ function stepGround(
   // Friction and drag, opposite to the direction of travel. Friction grows with the
   // load on the base: a hard carve presses the board into the snow (load = sqrt(1 + (a_lat / g ny)^2)).
   speed = Math.hypot(vx, vy, vz);
+  const crouchBefore = s.crouch;
   s.crouch = approach(s.crouch, input.tuck ? 1 : input.jump ? 0.8 : input.brake ? 0.35 : 0.15, 10, dt);
   const load = Math.hypot(1, s.carveG / Math.max(0.2, n.y));
   let decel = snowFriction(s.surface, speed, p) * G * n.y * load;
   decel += airDrag(s, speed, p);
   // Snowplough: the inside edges scrape across the travel line.
   if (ploughing) decel += s.plough * (p.ploughFriction * G * n.y * grip + p.ploughDrag * speed);
-  decel += p.skidDrag * G * s.skid * (braking ? 0 : 1);
+  // A butter pivots on the pressed end rather than scraping the whole edge across: less of the skid's drag.
+  decel += p.skidDrag * G * s.skid * (braking ? 0 : 1) * (buttering ? 1 - 0.6 * pressShare : 1);
   if (t.capDrag > 0 && speed > t.capSpeed) decel += t.capDrag * (speed - t.capSpeed);
   if (speed > 1e-6) {
     const newSpeed = Math.max(0, speed - decel * dt);
@@ -1096,6 +1314,36 @@ function stepGround(
     vy *= k;
     vz *= k;
     speed = newSpeed;
+  }
+
+  // Pumping (docs/PHYSICS.md, "Pump"): legs that extend against more than the static load add speed, legs that fold
+  // under it give some back. Per unit mass, d(v^2 / 2) = (N/m - g ny) x d(extension), where the load N/m is
+  // g ny + v^2 x (how fast the travel line curves up: + in a dip, - over a crest), plus the carve's sideways push.
+  // So stand up out of a dip or through a carve, fold over a crest or at the edge change, and the rider flows faster.
+  // An ollie's charge is left out: it is a load for the pop, and kicker approaches stay as they were.
+  if (!input.jump && s.charge === 0 && speed > 2) {
+    const extend = (crouchBefore - s.crouch) * PHYS.legTravel;
+    if (extend !== 0) {
+      const horiz = Math.hypot(vx, vz);
+      let bend = 0;
+      if (horiz > 1) {
+        const dx = vx / horiz;
+        const dz = vz / horiz;
+        const look = Math.max(PHYS.takeoffLookM, horiz * dt * 1.5);
+        const ahead = ground.normalAt(s.pos.x + dx * look, s.pos.z + dz * look, scratchAhead);
+        bend = (pitchAlong(ahead, dx, dz) - pitchAlong(n, dx, dz)) / look;
+      }
+      const gN = G * n.y;
+      const aLat = s.carveG * G;
+      const load = Math.max(-gN, Math.min(PHYS.pumpMaxG * G, speed * speed * bend + Math.hypot(gN, aLat) - gN));
+      const newSpeed = Math.sqrt(Math.max(0, speed * speed + 2 * load * extend * t.pumpGain));
+      const k = newSpeed / speed;
+      vx *= k;
+      vy *= k;
+      vz *= k;
+      s.pumped += newSpeed - speed;
+      speed = newSpeed;
+    }
   }
 
   // Skating push on near-flat ground so the rider never gets stranded.
@@ -1108,25 +1356,35 @@ function stepGround(
   // Ollie: charge while held (a held steer winds up a spin, a held pitch a flip), pop on release.
   // `throwShare` is how hard the wind-ups are thrown if the rider leaves the snow this step: a full pop
   // throws them whole, a tap 0.7 of them; riding off a lip while still charging throws them at the charge so far.
-  const pitch = Number.isFinite(input.pitch) ? Math.max(-1, Math.min(1, input.pitch ?? 0)) : 0;
+  // The pop comes off the end the weight is on: the end pressed when the charge began, kept for the whole charge,
+  // else the end pressed now; the tail by default. A nose pop is a nollie. The pitch held while charging still winds
+  // a flip up, as the tricks contract says: let it go before the pop for a nollie without one.
   let popped = false;
   let throwShare = 0;
+  let chargeAtPop = 0;
   if (input.jump) {
+    if (s.charge === 0) s.chargePress = pressBefore;
     s.charge = Math.min(1, s.charge + dt / p.ollieChargeTime);
     s.windup = moveTowards(s.windup, steer, p.windupRate, dt);
     s.flipWindup = moveTowards(s.flipWindup, pitch, p.windupRate, dt);
+    const end = Math.abs(s.chargePress) > 0.3 ? s.chargePress : s.press;
+    s.popEnd = Math.abs(end) > 0.3 ? Math.sign(end) : -1;
     throwShare = 0.7 + 0.3 * s.charge;
+    chargeAtPop = s.charge;
   } else if (s.charge > 0) {
     const pop = t.ollieBase + t.ollieCharge * s.charge;
     vx += n.x * pop;
     vy += n.y * pop;
     vz += n.z * pop;
     throwShare = 0.7 + 0.3 * s.charge;
+    chargeAtPop = s.charge;
     s.charge = 0;
     popped = true;
   } else {
     s.windup = moveTowards(s.windup, 0, p.windupRate * 1.5, dt);
     s.flipWindup = moveTowards(s.flipWindup, 0, p.windupRate * 1.5, dt);
+    s.popEnd = 0;
+    s.chargePress = 0;
   }
 
   // Skis: as a turn starts (the steer commits to the other side), the pole on
@@ -1150,7 +1408,7 @@ function stepGround(
     s.pos.x = nx;
     s.pos.z = nz;
     s.pos.y = Math.max(groundY, tangentY);
-    beginAir(s, f, n, ground, events, true, throwShare, p, t);
+    beginAir(s, f, n, ground, events, true, throwShare, chargeAtPop, p, t);
     return;
   }
 
@@ -1178,7 +1436,7 @@ function stepGround(
       s.pos.x = nx;
       s.pos.z = nz;
       s.pos.y = ballisticY;
-      beginAir(s, f, n, ground, events, false, throwShare, p, t);
+      beginAir(s, f, n, ground, events, false, throwShare, chargeAtPop, p, t);
       return;
     }
   }
@@ -1231,7 +1489,20 @@ function polePlant(s: RiderState, edgeTarget: number, input: RiderInput, vx: num
  * kicker, for a board): PHYS.lipCartwheelShare of it is thrown as roll. `f` is the board's nose in the snow's plane,
  * `n` the snow's normal under the rider.
  */
-function beginAir(s: RiderState, f: Vec3Like, n: Vec3Like, ground: Ground, events: RiderEvent[], ollie: boolean, throwShare: number, p: Phys, t: Tuning): void {
+function beginAir(
+  s: RiderState,
+  f: Vec3Like,
+  n: Vec3Like,
+  ground: Ground,
+  events: RiderEvent[],
+  ollie: boolean,
+  throwShare: number,
+  charge: number,
+  p: Phys,
+  t: Tuning,
+): void {
+  endGroundTrick(s, 'takeoff', events, t);
+  const nollie = ollie && s.popEnd > 0;
   s.mode = 'air';
   s.airTime = 0;
   s.spin = 0;
@@ -1287,7 +1558,8 @@ function beginAir(s: RiderState, f: Vec3Like, n: Vec3Like, ground: Ground, event
   s.bestGrab = null;
   s.bestGrabTime = 0;
   s.takeoffStance = dot(s.vel, f) >= 0 ? 1 : -1;
-  events.push({ type: 'takeoff', ollie, speed: speedOf(s) });
+  events.push({ type: 'takeoff', ollie, speed: speedOf(s), nollie, charge, pumped: s.pumped });
+  s.pumped = 0;
 }
 
 /**
@@ -1342,9 +1614,32 @@ function stepAir(
   // inertia it loses. The spin follows the arms alone (armsIn): only a grab brings them in.
   const pitch = Number.isFinite(input.pitch) ? Math.max(-1, Math.min(1, input.pitch ?? 0)) : 0;
   const pushing = pitch * s.flipRate >= 0 ? Math.abs(pitch) : 0;
-  const tightTarget = Math.max(s.grab !== null ? 1 : input.tuck ? 0.75 : 0, t.autoTuck * pushing);
   const spinGain0 = inertiaGain(s.armsIn, PHYS.spinInertiaRatio);
   const flipGain0 = inertiaGain(s.tight, p.flipInertiaRatio);
+  // Time to touchdown, from where the body is now (the rotations below move it by a step at most).
+  const upBefore = 1 - 2 * (s.airTilt.x * s.airTilt.x + s.airTilt.z * s.airTilt.z);
+  const toLand = fallTime(ground, s.pos.x, s.pos.y + PHYS.comHeight * (1 - upBefore), s.pos.z, s.vel.x, s.vel.y, s.vel.z, G);
+  let tightTarget = Math.max(s.grab !== null ? 1 : input.tuck ? 0.75 : 0, t.autoTuck * pushing);
+  // A thrown flip, let go or pushed on (no grab or tuck): the rider spots the landing and tucks just enough to
+  // bring it round to the next whole turn by touchdown, if a full tuck can reach it (open, it would come up short).
+  // Pushing on, they tuck at least that much, and all the way if even that falls short. A flip already past the
+  // turn stays open. Only a deliberate flip counts (PHYS.flipSettleShare of the momentum cap).
+  const flipOpen = s.flipRate / flipGain0;
+  const flipCap0 = PHYS.flipRate / p.flipInertiaRatio;
+  const along = pitch === 0 || pitch * flipOpen > 0;
+  if (along && s.grab === null && !input.tuck && Math.abs(flipOpen) >= PHYS.flipSettleShare * flipCap0 && toLand > dt) {
+    // Aimed a moment early: the tuck takes time to come in, and the board meets the snow before the pivot would.
+    const left = Math.max(dt, toLand - PHYS.flipSettleLeadS);
+    const loose = s.flip + flipOpen * left;
+    const turns = loose / (2 * Math.PI);
+    const next = 2 * Math.PI * (flipOpen > 0 ? Math.ceil(turns) : Math.floor(turns));
+    const need = (next - s.flip) / (flipOpen * left);
+    if (next !== 0 && need >= 1 && need <= p.flipInertiaRatio) {
+      tightTarget = Math.max(tightTarget, (1 - 1 / need) / (1 - 1 / p.flipInertiaRatio));
+    } else if (next !== 0 && need > p.flipInertiaRatio && pitch !== 0) {
+      tightTarget = 1;
+    }
+  }
   s.tight = approach(s.tight, tightTarget, PHYS.tightRate, dt);
   s.armsIn = approach(s.armsIn, s.grab !== null ? 1 : 0, PHYS.tightRate, dt);
   const spinGain = inertiaGain(s.armsIn, PHYS.spinInertiaRatio);
@@ -1362,7 +1657,13 @@ function stepAir(
       // Steering the way it already spins never slows a spin the take-off threw faster than the air can add.
       const keep = Math.sign(steer) === Math.sign(s.spinRate) && Math.abs(s.spinRate) >= Math.abs(target);
       if (!keep) s.spinRate = approach(s.spinRate, target, PHYS.spinResponse * t.airControl, dt);
-    } else s.spinRate = approach(s.spinRate, 0, PHYS.spinDecay * t.airControl, dt);
+    } else {
+      // Let go, the rider checks the spin: it slows at spinDecay, and the check settles it on the half turn (board on
+      // the travel line, forwards or switch) nearest to where it would be at touchdown, by checking harder or softer
+      // (between settleMin and settleMax of the decay). So a released spin comes round to a landable angle.
+      const decay = PHYS.spinDecay * t.airControl;
+      s.spinRate = approach(s.spinRate, 0, spinCheckRate(s, decay, toLand), dt);
+    }
   }
   s.heading += s.spinRate * dt;
   s.spin += s.spinRate * dt;
@@ -1375,20 +1676,41 @@ function stepAir(
     const limited = Math.sign(open) === Math.sign(pitch) && Math.abs(open) > cap ? Math.sign(open) * Math.max(cap, Math.abs(s.flipRate / flipGain)) : open;
     s.flipRate = limited * flipGain;
   }
-  const upBefore = 1 - 2 * (s.airTilt.x * s.airTilt.x + s.airTilt.z * s.airTilt.z);
   s.flip += s.flipRate * dt;
   s.roll += s.rollRate * dt;
 
   // The landing assist: in the last moments before touchdown the rider spots the landing and eases the last few
-  // degrees of the flip and roll onto the nearest whole turn (Tuning.landAssistDeg at most), if that is near.
-  const toLand = fallTime(ground, s.pos.x, s.pos.y + PHYS.comHeight * (1 - upBefore), s.pos.z, s.vel.x, s.vel.y, s.vel.z, G);
+  // degrees of the flip and roll onto the nearest whole turn (Tuning.landAssistDeg at most), if that is near enough
+  // to bring inside the crash tolerance.
   if (toLand < PHYS.landAssistS && t.landAssistDeg > 0) {
     const most = ((t.landAssistDeg * Math.PI) / 180) * (dt / PHYS.landAssistS);
-    const near = (t.uprightCrashDeg * Math.PI) / 180;
+    // Anything it can bring inside the crash tolerance: at the default a flip about 270 degrees round lands sketchy.
+    const near = ((t.uprightCrashDeg + t.landAssistDeg) * Math.PI) / 180;
     const flipLeft = s.flip - 2 * Math.PI * Math.round(s.flip / (2 * Math.PI));
     const rollLeft = s.roll - 2 * Math.PI * Math.round(s.roll / (2 * Math.PI));
     if (Math.abs(flipLeft) < near) s.flip -= Math.sign(flipLeft) * Math.min(Math.abs(flipLeft), most);
     if (Math.abs(rollLeft) < near) s.roll -= Math.sign(rollLeft) * Math.min(Math.abs(rollLeft), most);
+  }
+  // The same for the spin: the rider spots the landing and sets the board on the travel line, forwards or switch
+  // (Tuning.spinAssistDeg at most), if the spin as it is going would touch down within the crash tolerance of it. It
+  // reads where the board will be at touchdown, so a spin passing through a lined-up angle on its way round is left
+  // alone; a keyboard spin let go a little early or late still comes round; one far off is not saved.
+  const horizV = Math.hypot(s.vel.x, s.vel.z);
+  if (toLand < PHYS.landAssistS && t.spinAssistDeg > 0 && horizV > 1) {
+    const most = ((t.spinAssistDeg * Math.PI) / 180) * (dt / PHYS.landAssistS);
+    // Anything the assist can bring inside the clean tolerance.
+    const near = ((t.spinAssistDeg + t.cleanLandingDeg) * Math.PI) / 180;
+    // The yaw still to come: held (a steer or a grab) the spin runs on; let go it decays (spinDecay x airControl).
+    const decay = PHYS.spinDecay * t.airControl;
+    const coming = steer !== 0 || s.grab !== null || decay <= 0 ? s.spinRate * toLand : (s.spinRate * (1 - Math.exp(-decay * toLand))) / decay;
+    // How far the board will be off the travel line at touchdown, folded onto -90..90 degrees (forwards and switch
+    // are both lined up).
+    const off = wrapAngle(2 * (s.heading + coming - Math.atan2(s.vel.z, s.vel.x))) / 2;
+    if (Math.abs(off) < near) {
+      const ease = Math.sign(off) * Math.min(Math.abs(off), most);
+      s.heading -= ease;
+      s.spin -= ease;
+    }
   }
   setAirTilt(s);
   const upAfter = 1 - 2 * (s.airTilt.x * s.airTilt.x + s.airTilt.z * s.airTilt.z);
@@ -1490,6 +1812,7 @@ function stepAir(
   s.grabTime = 0;
   s.landImpact = impact;
   s.sinceLand = 0;
+  s.pumped = 0;
 
   if (impact > t.crashImpact || offset > t.cleanLandingDeg + 20 || uprightErr > t.uprightCrashDeg) {
     // Over the crash impact is 'impact'; a flip that came down short of upright is 'under-rotated'; anything else
@@ -1588,6 +1911,7 @@ export function crashRider(s: RiderState, reason: 'tree', events: RiderEvent[]):
   const spinDeg = s.mode === 'air' ? countSpinDeg(s.spin) : 0;
   const flipDeg = s.mode === 'air' ? signedHalfTurnsDeg(s.flip) : 0;
   s.grab = null;
+  endGroundTrick(s, 'crash', events, null);
   crashOut(s, s.vel.x * -0.15, 0, s.vel.z * -0.15);
   events.push({ type: 'crash', reason, airTime, spinDeg, flipDeg });
 }

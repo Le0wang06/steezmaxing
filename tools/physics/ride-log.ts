@@ -50,7 +50,7 @@ for (const m of MOUNTAINS) {
     pilot.setCourse(course, kickers);
     const run = new RaceRun('race', course);
     const lines: string[] = [];
-    let takeoff = { t: 0, kmh: 0, kicker: -1, u: 0 };
+    let takeoff = { t: 0, kmh: 0, kicker: -1, u: 0, pumped: 0 };
     let crashes = 0;
     let airs = 0;
     let kickerAirs = 0;
@@ -66,7 +66,7 @@ for (const m of MOUNTAINS) {
       for (const e of events) {
         if (e.type === 'takeoff') {
           const kk = kickers.takeoffAt(r.pos.x, r.pos.z);
-          takeoff = { t: r.time, kmh: e.speed * KMH, kicker: kk ? kk.index : -1, u: kk ? kickerFrame(kk, r.pos.x, r.pos.z).u - kk.rampLen : 0 };
+          takeoff = { t: r.time, kmh: e.speed * KMH, kicker: kk ? kk.index : -1, u: kk ? kickerFrame(kk, r.pos.x, r.pos.z).u - kk.rampLen : 0, pumped: e.pumped ?? 0 };
         } else if (e.type === 'land' || e.type === 'crash') {
           if (e.airTime <= 0 && e.type === 'crash') {
             crashes++;
@@ -83,7 +83,7 @@ for (const m of MOUNTAINS) {
           if (e.type === 'crash') crashes++;
           if (!quiet || e.type === 'crash')
             lines.push(
-              `  t=${takeoff.t.toFixed(1)} ${where} at ${takeoff.kmh.toFixed(0)} km/h: ${e.airTime.toFixed(2)} s air, impact ${impact.toFixed(1)} m/s on ${slope.toFixed(0)} deg, ${what}${e.type === 'land' && e.spinDeg ? ` ${e.spinDeg}` : ''}${e.flipDeg ? ` flip ${e.flipDeg}` : ''}`,
+              `  t=${takeoff.t.toFixed(1)} ${where} at ${takeoff.kmh.toFixed(0)} km/h (pumped ${takeoff.pumped.toFixed(2)} m/s): ${e.airTime.toFixed(2)} s air, impact ${impact.toFixed(1)} m/s on ${slope.toFixed(0)} deg, ${what}${e.type === 'land' && e.spinDeg ? ` ${e.spinDeg}` : ''}${e.flipDeg ? ` flip ${e.flipDeg}` : ''}`,
             );
         }
       }
