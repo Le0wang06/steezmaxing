@@ -38,7 +38,10 @@ import {
   gripFrame,
   KneeSpring,
   legChain,
+  ARM_SOFT,
+  legDistance,
   legExcess,
+  softLegLength,
   MOTION,
   solveArm,
   solveLeg,
@@ -57,7 +60,9 @@ import { DrawnTilt, keepAbove } from './airTilt.ts';
 import { alignFrames } from './ik.ts';
 import type { Rig } from './rig.ts';
 import { TRICK, TrickMotion } from './trickMotion.ts';
-import { blendSkiPoses, easeSkiWeights, emptySkiPose, SKI_POSE_NAMES, targetSkiWeights, zeroSkiWeights, type MutableSkiPose, type SkiPoseWeights } from './skiPoses.ts';
+import { PoseInertializer } from './inertialize.ts';
+import { normaliseWeights, springWeights } from './poseWeights.ts';
+import { blendSkiPoses, emptySkiPose, SKI_POSE_NAMES, targetSkiWeights, zeroSkiWeights, type MutableSkiPose, type SkiPoseWeights } from './skiPoses.ts';
 
 export { gripFrame, type GripFrame } from './animatorCore.ts';
 
@@ -102,7 +107,8 @@ export const POLE = {
 } as const;
 
 export const SKI_ANIM = {
-  blendRate: 11,
+  /** Half-life of the pose weights' springs (s), as the snowboarder's (animator.ts ANIM.weightHalflife). */
+  weightHalflife: 0.06,
   skiRateGround: 18,
   skiRateAir: 10,
   bodyRate: 9,
@@ -217,7 +223,7 @@ export class SkiAnimator implements GearAnimator {
   private readonly pole = new Vector3();
   private readonly wrist = new Vector3();
   private readonly shaft = new Vector3();
-  private readonly carryTip = new Vector3();
+  private readonly bodyLeft = new Vector3();
   private readonly touch = new Vector3();
   private readonly w1 = new Vector3();
   private readonly w2 = new Vector3();
@@ -226,6 +232,14 @@ export class SkiAnimator implements GearAnimator {
   private timeToLand = 3;
   private bodyRoll = 0;
   private lastHeading = 0;
+  /** The weights' springs (raw values and velocities); `weights` is them normalised. */
+  private readonly raw = zeroSkiWeights();
+  private readonly rawVel = zeroSkiWeights();
+  private readonly inertia: PoseInertializer;
+  private lastMode = 'ground';
+  private lastGrab: string | null = null;
+  /** Each leg's allowed hip-to-ankle reach this frame (m). */
+  private readonly legWant = [0, 0];
   private readonly rollAxis = new Vector3();
   private readonly carry = new Quaternion();
 
@@ -248,6 +262,16 @@ export class SkiAnimator implements GearAnimator {
     this.fingers = fingerBones(rig);
     const half = SKI.length / 2;
     this.contacts = [0, 1].map((k) => ({ q: this.skiQ[k] as Quaternion, pos: this.skiPos[k] as Vector3, halfWidth: SKI.waistHalf, front: half, back: half }));
+    const legBones = new Set<number>();
+    for (const leg of this.legs) for (const b of [leg.thigh, leg.calf, leg.foot]) legBones.add(b);
+    // A pole plant swings the arm forward on purpose: only a named transition blends the arms.
+    const armBones = new Set<number>(this.arms.map((a) => a.upper));
+    this.inertia = new PoseInertializer(rig, this.pelvis, legBones, [0, 1].map((k) => ({ q: this.skiQ[k] as Quaternion, p: this.skiPos[k] as Vector3 })), armBones);
+  }
+
+  /** Pose transitions blended so far (inertialize.ts). */
+  get transitions(): number {
+    return this.inertia.transitions;
   }
 
   reset(): void {
@@ -257,6 +281,7 @@ export class SkiAnimator implements GearAnimator {
     this.plantDone = true;
     this.face = 0;
     this.trick.reset();
+    this.inertia.reset();
   }
 
   update(s: RiderState, smoothedNormal: Vector3, dt: number, ground: GroundSampler, timeToLand: number): void {
@@ -264,12 +289,21 @@ export class SkiAnimator implements GearAnimator {
     this.step = step;
     this.timeToLand = timeToLand;
     this.trick.update(s, timeToLand, step, this.primed);
+    // A transition: the new pose plays from now, and the inertializer blends into it (as on the board).
+    const transition = this.primed && (s.mode !== this.lastMode || s.grab !== this.lastGrab);
+    const crash = transition && s.mode === 'crashed';
+    this.lastMode = s.mode;
+    this.lastGrab = s.grab;
     targetSkiWeights(s, timeToLand, this.target, this.trick.stomp(s));
-    if (!this.primed) {
-      for (const n of SKI_POSE_NAMES) this.weights[n] = this.target[n];
+    if (!this.primed || transition) {
+      for (const n of SKI_POSE_NAMES) {
+        this.raw[n] = this.target[n];
+        this.rawVel[n] = 0;
+      }
     } else {
-      easeSkiWeights(this.weights, this.target, SKI_ANIM.blendRate, step);
+      springWeights(SKI_POSE_NAMES, this.raw, this.rawVel, this.target, SKI_ANIM.weightHalflife, step);
     }
+    normaliseWeights(SKI_POSE_NAMES, this.raw, this.weights);
     const pose = blendSkiPoses(this.weights, this.pose);
 
     const turnG = this.turn.update(s, step, this.primed);
@@ -307,13 +341,32 @@ export class SkiAnimator implements GearAnimator {
 
     this.rig.clear();
     this.solveBody(s, pose, ground);
-    const bend = this.solveLegs(pose);
-    this.kneeBend = this.primed ? this.kneeBend + (bend - this.kneeBend) * (1 - Math.exp(-MOTION.bendRate * step)) : bend;
+    let bend = this.solveLegs(pose);
     this.solveArms(s, pose, ground);
     curlFingers(this.rig, this.fingers, pose.fist);
+    // Inertialization: blend from where the last pose left each joint; the legs follow the blended hips
+    // and skis, and the poles stay in the hands.
+    this.rig.fk();
+    if (this.inertia.apply(this.rig, s.heading, step, transition, crash)) {
+      bend = this.solveLegs(pose);
+      this.rig.fk();
+      this.polesToHands();
+    }
+    this.kneeBend = this.primed ? this.kneeBend + (bend - this.kneeBend) * (1 - Math.exp(-MOTION.bendRate * step)) : bend;
     this.rig.fk();
     this.rig.write();
     this.primed = true;
+  }
+
+  /** Carries each pole's grip and tip with its hand as the hand is finally drawn (after a blend moved it). */
+  private polesToHands(): void {
+    for (let k = 0; k < 2; k++) {
+      const arm = this.arms[k] as PoleArm;
+      const turn = this.q1.copy(this.rig.modelQ[arm.hand] as Quaternion).multiply(this.q2.copy(this.rig.bindQ[arm.hand] as Quaternion).invert());
+      const grip = (this.grips[k] as Vector3).copy(arm.gripOffset).applyQuaternion(turn).add(this.rig.modelP[arm.hand] as Vector3);
+      const shaft = this.v1.copy(arm.shaftBind).applyQuaternion(turn).normalize();
+      (this.tips[k] as Vector3).copy(grip).addScaledVector(shaft, POLE.gripToTip);
+    }
   }
 
   /** How far the chest would turn (+ left) from the skis' heading to face down the fall line, clamped. */
@@ -418,15 +471,17 @@ export class SkiAnimator implements GearAnimator {
     this.e.set(pose.hipRot[0] ?? 0, pose.hipRot[1] ?? 0, pose.hipRot[2] ?? 0, 'YXZ');
     this.qPelvis.copy(this.bodyQ).multiply(this.q1.setFromEuler(this.e));
     // Both feet must reach their bindings: lower the hips until they do.
-    for (let iter = 0; iter < 3; iter++) {
+    // Each leg's allowed reach is its soft length (fixed before the hips move), as on the board.
+    for (let iter = 0; iter < 4; iter++) {
       let excess = 0;
       for (const leg of this.legs) {
         const sole = this.soleTarget(leg, this.soleTargets[leg.k] as Vector3, this.q3);
         const hipJoint = this.v2.subVectors(rig.bindP[leg.thigh] as Vector3, rig.bindP[this.pelvis] as Vector3).applyQuaternion(this.qPelvis).add(this.hipP);
-        excess = Math.max(excess, legExcess(leg, hipJoint, sole, this.q3));
+        if (iter === 0) this.legWant[leg.k] = softLegLength(leg, legDistance(leg, hipJoint, sole, this.q3));
+        excess = Math.max(excess, legExcess(leg, hipJoint, sole, this.q3, this.legWant[leg.k]));
       }
-      if (excess <= 0) break;
-      this.hipP.addScaledVector(this.up.set(0, 1, 0).applyQuaternion(this.bodyQ), -(excess + 0.004));
+      if (excess <= 1e-5) break;
+      this.hipP.addScaledVector(this.up.set(0, 1, 0).applyQuaternion(this.bodyQ), -excess);
     }
     rig.setModelPosition(this.pelvis, this.hipP);
     rig.setDelta(this.pelvis, this.qPelvis);
@@ -488,6 +543,7 @@ export class SkiAnimator implements GearAnimator {
     const plantK = s.poleSide > 0 ? 1 : s.poleSide < 0 ? 0 : -1;
     const planting = plantK >= 0 && s.mode === 'ground' && !this.plantDone;
     const bodyFwd = this.v3.set(0, 0, 1).applyQuaternion(this.bodyQ);
+    const bodyLeft = this.bodyLeft.set(1, 0, 0).applyQuaternion(this.bodyQ);
 
     for (let k = 0; k < 2; k++) {
       const arm = this.arms[k] as PoleArm;
@@ -517,41 +573,52 @@ export class SkiAnimator implements GearAnimator {
       tip.copy(grip).addScaledVector(shaft, POLE.gripToTip);
 
       if (planting && k === plantK) {
-        this.carryTip.copy(tip);
         this.touch.set(s.poleX - s.pos.x, ground.heightAt(s.poleX, s.poleZ) - s.pos.y, s.poleZ - s.pos.z);
         const t = s.poleTime;
         // The hand reaches forward as the tip swings in.
         grip.addScaledVector(bodyFwd, SKI_ANIM.plantReach * smoothstep(0, lead, t) * (this.releaseAt < 0 ? 1 : 1 - smoothstep(0, SKI_ANIM.plantReturn, t - this.releaseAt)));
+        // Planted, the tip is on `planted` and the grip one pole length from it, towards where the hand
+        // wants to be. The hand blends from its carry to that hold and back, grip and shaft together, so the
+        // tip swings in on an arc and the wrist turns evenly. (Moving the tip in a straight line and pushing
+        // the grip along to keep the pole's length shoved the hand 10 cm and turned it 40 degrees a frame.)
+        let planted = this.touch;
+        let b: number;
+        const returning = this.releaseAt >= 0;
         if (t < lead) {
-          tip.lerpVectors(this.carryTip, this.touch, smoothstep(0, lead, t));
-        } else if (this.releaseAt < 0) {
-          tip.copy(this.touch);
-          const across = Math.hypot(grip.x - tip.x, grip.z - tip.z);
+          b = smoothstep(0, lead, t);
+        } else if (!returning) {
+          b = 1;
+          const across = Math.hypot(grip.x - this.touch.x, grip.z - this.touch.z);
           if (t > lead + SKI_ANIM.plantHold || across > SKI_ANIM.plantRelease) {
             this.releaseAt = t;
             this.releaseTip.copy(this.touch);
           }
         } else {
-          const b = smoothstep(0, SKI_ANIM.plantReturn, t - this.releaseAt);
-          tip.lerpVectors(this.releaseTip, this.carryTip, b);
-          tip.y += 0.12 * Math.sin(Math.PI * b);
+          planted = this.releaseTip;
+          b = 1 - smoothstep(0, SKI_ANIM.plantReturn, t - this.releaseAt);
         }
-        // The grip sits one pole length from the tip, towards where the hand wants to be.
-        this.v1.subVectors(grip, tip);
+        this.v1.subVectors(grip, planted);
         if (this.v1.lengthSq() < 1e-8) this.v1.copy(Y);
-        grip.copy(tip).addScaledVector(this.v1.normalize(), POLE.gripToTip);
-        shaft.subVectors(tip, grip).normalize();
+        this.v1.normalize();
+        grip.lerp(this.v2.copy(planted).addScaledVector(this.v1, POLE.gripToTip), b);
+        shaft.lerp(this.v1.negate(), b);
+        if (shaft.lengthSq() < 1e-8) shaft.copy(this.v1);
+        shaft.normalize();
+        // Pulled out, the tip swings back clear of the snow.
+        if (returning) this.keepTipUp(s, grip, shaft, ground);
+        tip.copy(grip).addScaledVector(shaft, POLE.gripToTip);
       }
 
-      // Hand: its pole along `shaft`, fingers on round the grip towards the forearm's line.
-      const fingers = this.v2.subVectors(grip, shoulder);
-      fingers.addScaledVector(shaft, -fingers.dot(shaft));
-      if (fingers.lengthSq() < 1e-8) fingers.copy(bodyFwd);
+      // Hand: its pole along `shaft`, fingers round the grip across the shaft in the body's fore-aft plane
+      // (forward and down on a carried pole). The line from the shoulder, used before, lies along the shaft
+      // partway through a plant, so the hand turned half round the pole there in a frame or two (140 degrees).
+      const fingers = this.v2.crossVectors(shaft, bodyLeft);
+      if (fingers.lengthSq() < 1e-6) fingers.copy(bodyFwd).addScaledVector(shaft, -bodyFwd.dot(shaft));
       const handQ = alignFrames(arm.shaftBind, arm.fingerBind, shaft, fingers, this.q2);
       this.wrist.copy(arm.gripOffset).applyQuaternion(handQ);
       this.wrist.subVectors(grip, this.wrist);
       this.pole.set(sigma * (pose.elbow[0] ?? 0), pose.elbow[1] ?? 0, pose.elbow[2] ?? 0).applyQuaternion(this.qChest);
-      solveArm(rig, arm, this.wrist, this.pole, this.v1);
+      solveArm(rig, arm, this.wrist, this.pole, this.v1, ARM_SOFT);
       rig.setModelRotation(arm.hand, this.q1.copy(handQ).multiply(rig.bindQ[arm.hand] as Quaternion));
       // Where the hand actually ended up carries the grip and the tip with it.
       this.v1.sub(this.wrist);

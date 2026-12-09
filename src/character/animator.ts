@@ -1,17 +1,28 @@
 // Procedural snowboard animation on the real skeleton, driven by the physics.
 //
 // Every frame:
-// 1. Pose weights from the physics state (poseWeights.ts), eased over time,
-//    blend the pose library (poses.ts) into one pose.
-// 2. Layers go on top: lean into the turn, wind-up and spin lead in the chest,
-//    a spring-damper in the knees for landings and terrain, springy arms, and a
-//    head that looks along the travel line and spots the landing in spins.
+// 1. Pose weights from the physics state (poseWeights.ts) blend the pose
+//    library (poses.ts) into one pose. Between transitions each weight follows
+//    its target on a critically damped spring; at a transition (take-off,
+//    landing, a grab, a crash, a stance switch) the new pose plays at once and
+//    step 5 blends into it.
+// 2. A procedural layer of critically damped springs on a fixed 120 Hz clock
+//    (springs.ts) goes on top: the bank from the turn's g, a crouch from speed
+//    and the legs' compression (the physics' `absorb` and the knee spring),
+//    the hips' shift, the shoulders counter-rotating against the hips, the head
+//    looking ahead into the turn, the arms catching balance in a wobble, and
+//    the inside hand reaching for the snow in a hard carve. Wind-up and spin
+//    lead in the chest, springy arms, and a head that spots the landing.
 // 3. The board frame comes from the heading, the snow under it and the edge
-//    angle; the body frame from the heading, gravity and the lean. The board
-//    may roll against the body only as far as the knees are bent.
+//    angle; the body frame from the heading, gravity and the bank; both follow
+//    their targets on quaternion springs in the heading's frame. The board may
+//    roll against the body only as far as the knees are bent.
 // 4. Hips, spine, neck and head are set from the pose; both legs are solved
 //    with two-bone IK so the boot soles sit on the bindings; arms reach their
-//    targets (or grab points on the board) with two-bone IK; fingers curl.
+//    targets (or grab points on the board) with soft two-bone IK; fingers curl.
+// 5. Inertialization (inertialize.ts): at a transition each joint keeps the
+//    offset from where the old pose left it, decaying to zero; the legs are
+//    then solved again from the blended hips and board.
 //
 // Model space is the armature's: world axes, origin at the board centre on the
 // snow (the physics position). docs/MOVEMENT.md has the numbers. The skier's
@@ -31,8 +42,12 @@ import {
   gripFrame,
   KneeSpring,
   legChain,
+  blendAboutShoulder,
+  legDistance,
   legExcess,
+  softLegLength,
   MOTION,
+  ARM_SOFT,
   solveArm,
   solveLeg,
   TurnMeter,
@@ -47,12 +62,14 @@ import {
   type GroundSampler,
   type LegChain,
 } from './animatorCore.ts';
-import { DrawnTilt, keepAbove } from './airTilt.ts';
+import { DrawnTilt, headingYaw, keepAbove } from './airTilt.ts';
 import { BOARD, edgeHalfWidth } from './board.ts';
 import { alignFrames } from './ik.ts';
+import { PoseInertializer } from './inertialize.ts';
 import { blendPoses, emptyPose, POSE_NAMES, zeroWeights, type BlendedPose, type PoseWeights } from './poses.ts';
-import { easeWeights, targetWeights } from './poseWeights.ts';
+import { normaliseWeights, springWeights, targetWeights } from './poseWeights.ts';
 import type { Rig } from './rig.ts';
+import { smoothMin, SpringClock, TickedQuatSpring, TickedSpring } from './springs.ts';
 import { TRICK, TrickMotion } from './trickMotion.ts';
 
 export type { GroundSampler } from './animatorCore.ts';
@@ -71,12 +88,68 @@ export const STANCE = {
 } as const;
 
 export const ANIM = {
-  /** Weight easing rate (1/s). */
-  blendRate: 11,
-  /** Board and body orientation smoothing (1/s). */
-  boardRateGround: 18,
-  boardRateAir: 10,
-  bodyRate: 9,
+  /** Half-life of the pose weights' springs between transitions (s). */
+  weightHalflife: 0.06,
+  /** Half-lives of the board's and the body's orientation springs (s). */
+  boardHalflifeGround: 0.04,
+  boardHalflifeAir: 0.07,
+  bodyHalflife: 0.08,
+  /** Half-life of the bank (s), on top of the turn meter. */
+  bankHalflife: 0.1,
+  /**
+   * Crouch: the legs' compression (the physics' `absorb`, followed at
+   * crouchHalflife s) and a lower stance with speed (up to speedCrouch m,
+   * from speedCrouchFrom to speedCrouchFull m/s). The deeper of it and the
+   * knee spring wins, blended over crouchBlend m so neither snaps in.
+   */
+  crouchHalflife: 0.03,
+  speedCrouch: 0.06,
+  speedCrouchFrom: 6,
+  speedCrouchFull: 20,
+  crouchBlend: 0.05,
+  /** Hips shift fore and aft with a press (m per unit of press), and the springs' half-life (s). */
+  pressShift: 0.09,
+  shiftHalflife: 0.12,
+  /**
+   * Shoulders against hips in a carve: the hips turn with the board into the
+   * turn by hipTurn, the chest counter-rotates by counter (rad per g of turn,
+   * capped at counterMax), at counterHalflife s.
+   */
+  hipTurn: 0.08,
+  counter: 0.16,
+  counterMax: 0.28,
+  counterHalflife: 0.15,
+  /** Head looks ahead into the turn: aheadTime s of the travel line's turn rate, capped (rad), at aheadHalflife s. */
+  aheadTime: 0.35,
+  aheadMax: 0.5,
+  aheadHalflife: 0.2,
+  /**
+   * Arms catch balance in a wobble: hands out and up by balanceOut / balanceUp
+   * (m) at a full wobble, windmilling at balanceHz, on balanceHalflife s
+   * springs.
+   */
+  balanceOut: 0.14,
+  balanceUp: 0.22,
+  balanceHz: 1.7,
+  balanceHalflife: 0.07,
+  /**
+   * Hand drag: on a hard carve (dragFrom to dragFull g of turn, little skid)
+   * the inside hand reaches for the snow, the bank opens up to dragBank more
+   * (rad) and the hips drop dragDrop (m), at dragHalflife s.
+   */
+  dragFrom: 1.0,
+  dragFull: 1.6,
+  dragBank: 0.3,
+  dragDrop: 0.1,
+  dragHalflife: 0.15,
+  /** Half-life of the knees' push towards the toe edge (the knee pole) between poses (s). */
+  kneePoleHalflife: 0.08,
+  /** Half-life of a hand's reach to its grab and back (s). */
+  grabReachHalflife: 0.13,
+  /** Half-life of a free hand's place (off the shoulder, chest frame) between poses (s). */
+  handHalflife: 0.07,
+  /** Half-life of the elbow's swing round the shoulder-to-hand line (s). */
+  elbowSwingHalflife: 0.1,
   /**
    * Bank: from the turn the rider is actually making (the travel line's
    * curvature times speed), not from the edge's grip, which on a traverse only
@@ -182,6 +255,42 @@ export class RiderAnimator implements GearAnimator {
   private readonly fingers: FingerBone[];
   private readonly grips: readonly [GripFrame, GripFrame];
   private readonly target = zeroWeights();
+  /** The weights' springs: raw values (may dip a hair below 0) and velocities; `weights` is them normalised. */
+  private readonly raw = zeroWeights();
+  private readonly rawVel = zeroWeights();
+  private readonly clock = new SpringClock();
+  private readonly springs = {
+    bank: new TickedSpring(ANIM.bankHalflife),
+    crouch: new TickedSpring(ANIM.crouchHalflife),
+    shiftX: new TickedSpring(ANIM.shiftHalflife),
+    shiftZ: new TickedSpring(ANIM.shiftHalflife),
+    counter: new TickedSpring(ANIM.counterHalflife),
+    ahead: new TickedSpring(ANIM.aheadHalflife),
+    drag: new TickedSpring(ANIM.dragHalflife),
+    dragHand: [new TickedSpring(ANIM.dragHalflife), new TickedSpring(ANIM.dragHalflife)] as const,
+    knees: new TickedSpring(ANIM.kneePoleHalflife),
+    hands: [0, 1, 2, 3, 4, 5].map(() => new TickedSpring(ANIM.handHalflife)),
+    leadGrab: new TickedSpring(ANIM.grabReachHalflife),
+    rearGrab: new TickedSpring(ANIM.grabReachHalflife),
+    balance: [0, 1, 2, 3, 4, 5].map(() => new TickedSpring(ANIM.balanceHalflife)),
+  };
+  private readonly bodySpring = new TickedQuatSpring(ANIM.bodyHalflife);
+  /** Each elbow's swing round its shoulder-to-hand line (chest frame), lead then rear. */
+  private readonly swingSprings = [new TickedQuatSpring(ANIM.elbowSwingHalflife), new TickedQuatSpring(ANIM.elbowSwingHalflife)] as const;
+  private readonly boardSpring = new TickedQuatSpring(ANIM.boardHalflifeGround);
+  private readonly inertia: PoseInertializer;
+  /** What the last frame's transition check saw. */
+  private lastMode = 'ground';
+  private lastGrab: string | null = null;
+  private lastStance = 1;
+  /** The arms' balance offsets this frame (chest frame), lead then rear. */
+  private readonly balance = [new Vector3(), new Vector3()] as const;
+  private drag = 0;
+  /** Each hand's reach for the snow (0..1), lead then rear: each eases in and out on its own. */
+  private readonly dragHand = [0, 0];
+  private turnG = 0;
+  /** Each leg's allowed hip-to-ankle reach this frame (m). */
+  private readonly legWant = [0, 0];
   private readonly turn = new TurnMeter();
   private readonly knee = new KneeSpring();
   private readonly armSpring = new ArmSprings();
@@ -206,6 +315,9 @@ export class RiderAnimator implements GearAnimator {
   private readonly edgeOut = new Vector3();
   private readonly q4 = new Quaternion();
   private readonly qa = new Quaternion();
+  private readonly qSwing = new Quaternion();
+  /** The body frame the knees point by (bodyQ, turned with the hips while a transition blends). */
+  private readonly legBodyQ = new Quaternion();
   private readonly r1 = new Vector3();
   private readonly r2 = new Vector3();
   private readonly r3 = new Vector3();
@@ -216,9 +328,7 @@ export class RiderAnimator implements GearAnimator {
   private step = 1 / 60;
   private timeToLand = 3;
   private bodyRoll = 0;
-  private lastHeading = 0;
   private readonly rollAxis = new Vector3();
-  private readonly carry = new Quaternion();
 
   constructor(rig: Rig, soles: { lead: BindingSpec; rear: BindingSpec }) {
     this.rig = rig;
@@ -235,41 +345,89 @@ export class RiderAnimator implements GearAnimator {
     this.fingers = fingerBones(rig);
     this.grips = [gripFrame(rig, 'l'), gripFrame(rig, 'r')];
     this.contacts = [{ q: this.boardQ, pos: this.boardPos, halfWidth: STANCE.waistHalf, front: 0.72, back: 0.39 }];
+    const legBones = new Set<number>();
+    for (const leg of this.legs) for (const b of [leg.thigh, leg.calf, leg.foot]) legBones.add(b);
+    this.inertia = new PoseInertializer(rig, this.pelvis, legBones, [{ q: this.boardQ, p: this.boardPos }]);
   }
 
   /** Snaps smoothing state to the current physics state (after a restart). */
   reset(): void {
     this.primed = false;
     this.trick.reset();
+    this.inertia.reset();
+    this.clock.reset();
+  }
+
+  /** Pose transitions blended so far (inertialize.ts). */
+  get transitions(): number {
+    return this.inertia.transitions;
   }
 
   update(s: RiderState, smoothedNormal: Vector3, dt: number, ground: GroundSampler, timeToLand: number): void {
     const step = Math.min(0.1, Math.max(1e-4, dt));
     this.step = step;
     this.timeToLand = timeToLand;
+    this.clock.advance(step);
     this.trick.update(s, timeToLand, step, this.primed);
+    // A transition: the new pose plays from now, and the inertializer blends into it.
+    const stance = s.stance < 0 ? -1 : 1;
+    const transition = this.primed && (s.mode !== this.lastMode || s.grab !== this.lastGrab || stance !== this.lastStance);
+    const crash = transition && s.mode === 'crashed' && this.lastMode !== 'crashed';
+    this.lastMode = s.mode;
+    this.lastGrab = s.grab;
+    this.lastStance = stance;
+
     // 1. Weights and the blended pose.
     targetWeights({ state: s, timeToLand, stomp: this.trick.stomp(s) }, this.target);
-    if (!this.primed) {
-      for (const n of POSE_NAMES) this.weights[n] = this.target[n];
+    if (!this.primed || transition) {
+      for (const n of POSE_NAMES) {
+        this.raw[n] = this.target[n];
+        this.rawVel[n] = 0;
+      }
     } else {
-      easeWeights(this.weights, this.target, ANIM.blendRate, step);
+      springWeights(POSE_NAMES, this.raw, this.rawVel, this.target, ANIM.weightHalflife, step);
     }
+    normaliseWeights(POSE_NAMES, this.raw, this.weights);
     const pose = blendPoses(this.weights, this.pose);
 
-    // 2. Frames.
+    // 2. The turn, the springs that follow it, and the board and body frames.
     const turnG = this.turn.update(s, step, this.primed);
-    this.computeFrames(s, smoothedNormal, step, pose, turnG);
+    this.turnG = turnG;
+    this.updateSprings(s);
+    // (A fall snaps them: the legs fold whichever way the body goes down, and must fold forwards.)
+    if (this.primed && !crash) this.springs.knees.update(this.clock, pose.knees);
+    else this.springs.knees.snap(pose.knees);
+    // Each hand reaches for its grab on its own spring, a little slower than the pose blends: an arm
+    // swinging from out front round to the heel edge behind takes a moment, it does not teleport.
+    for (const [spring, key] of [[this.springs.leadGrab, 'leadGrab'], [this.springs.rearGrab, 'rearGrab']] as const) {
+      if (this.primed) spring.update(this.clock, pose[key]);
+      else spring.snap(pose[key]);
+      pose[key] = Math.max(0, spring.value);
+    }
+    // The free hands' places off the shoulders, on springs too: a pose that throws an arm from up in front
+    // to out behind swings it there rather than flinging it in a few frames.
+    for (let k = 0; k < 6; k++) {
+      const arm = k < 3 ? pose.lead : pose.rear;
+      const spring = this.springs.hands[k] as TickedSpring;
+      if (this.primed) spring.update(this.clock, arm[k % 3] as number);
+      else spring.snap(arm[k % 3] as number);
+      arm[k % 3] = spring.value;
+    }
+    this.computeFrames(s, smoothedNormal, pose, turnG);
 
     // 3. Layers.
     this.armSpring.update(s, this.bodyQ, step, this.primed);
     const knee = this.knee.update(s, smoothedNormal, step, this.primed, TRICK.stompKick * this.trick.flipLand);
-    const lean = s.mode === 'ground' ? Math.max(-1, Math.min(1, turnG)) : 0;
-    pose.hip[2] += ANIM.angulation * lean;
-    pose.hip[1] += knee;
-    pose.chest[0] -= ANIM.absorbChest * Math.min(0, knee);
-    pose.chest[1] += ANIM.windupChest * s.windup - Math.max(-0.6, Math.min(0.6, ANIM.spinLead * s.spinRate));
-    pose.hipRot[1] += ANIM.windupHips * s.windup;
+    const sp = this.springs;
+    // The deeper of the knee spring and the crouch (speed and the legs' compression), blended.
+    const drop = smoothMin(knee, sp.crouch.value, ANIM.crouchBlend) - ANIM.dragDrop * this.drag;
+    pose.hip[0] += sp.shiftX.value;
+    pose.hip[2] += sp.shiftZ.value;
+    pose.hip[1] += drop;
+    pose.chest[0] -= ANIM.absorbChest * Math.min(0, drop);
+    pose.chest[1] += ANIM.windupChest * s.windup - Math.max(-0.6, Math.min(0.6, ANIM.spinLead * s.spinRate)) + sp.counter.value;
+    pose.hipRot[1] += ANIM.windupHips * s.windup - (ANIM.hipTurn / ANIM.counter) * sp.counter.value;
+    pose.head[1] += sp.ahead.value;
     // Flips and corks: the chest leads the rotation (a forward somersault folds it towards the toes,
     // a cartwheel tips the head towards the nose or tail), and in a cork the leading shoulder, the
     // one the chest turns towards, drops: the rear one for a positive spin.
@@ -282,16 +440,71 @@ export class RiderAnimator implements GearAnimator {
     // 4. Skeleton.
     this.rig.clear();
     this.solveBody(s, pose, ground);
-    const bend = this.solveLegs(pose);
-    this.kneeBend = this.primed ? this.kneeBend + (bend - this.kneeBend) * (1 - Math.exp(-MOTION.bendRate * step)) : bend;
+    this.legBodyQ.copy(this.bodyQ);
+    let bend = this.solveLegs();
     this.solveArms(s, pose, ground);
     curlFingers(this.rig, this.fingers, pose.fist);
+    // 5. Inertialization: blend from where the last pose left each joint; the legs follow the blended hips and board.
+    this.rig.fk();
+    this.qSwing.copy(this.rig.modelQ[this.pelvis] as Quaternion).invert();
+    if (this.inertia.apply(this.rig, s.heading, step, transition, crash)) {
+      // The knees point by the body as it is drawn: turned with the blended hips away from the new pose's.
+      this.legBodyQ.copy(this.rig.modelQ[this.pelvis] as Quaternion).multiply(this.qSwing).multiply(this.bodyQ);
+      bend = this.solveLegs();
+    }
+    this.kneeBend = this.primed ? this.kneeBend + (bend - this.kneeBend) * (1 - Math.exp(-MOTION.bendRate * step)) : bend;
     this.rig.fk();
     this.rig.write();
     this.primed = true;
   }
 
-  private computeFrames(s: RiderState, n: Vector3, dt: number, pose: BlendedPose, turnG: number): void {
+  /** The procedural springs on the fixed clock, their targets from the state and the turn. */
+  private updateSprings(s: RiderState): void {
+    const sp = this.springs;
+    const ground = s.mode === 'ground';
+    const speed = Math.hypot(s.vel.x, s.vel.y, s.vel.z);
+    const g = this.turnG;
+    const lean = ground ? Math.max(-1, Math.min(1, g)) : 0;
+    // Hand drag on a hard, clean carve; not while braking or charging an ollie.
+    const dragT = ground ? smoothstep(ANIM.dragFrom, ANIM.dragFull, Math.abs(g)) * (1 - s.skid) * (1 - s.brake) * (1 - Math.min(1, s.charge * 2)) : 0;
+    // The legs' compression (the physics' landing spring, + = lower) and a lower stance with speed.
+    const absorb = Math.max(-0.15, Math.min(0.45, s.absorb));
+    const crouchT = ground ? -absorb - ANIM.speedCrouch * smoothstep(ANIM.speedCrouchFrom, ANIM.speedCrouchFull, speed) : -Math.max(0, absorb);
+    const counterT = ground ? Math.max(-ANIM.counterMax, Math.min(ANIM.counterMax, ANIM.counter * g * s.stance)) : 0;
+    // The travel line's turn rate (rad/s, + as the heading grows) turns the head ahead into the turn.
+    const omega = ground ? (g * 9.81 * s.stance) / Math.max(3, speed) : 0;
+    const aheadT = Math.max(-ANIM.aheadMax, Math.min(ANIM.aheadMax, -ANIM.aheadTime * omega));
+    const shiftXT = ground ? ANIM.pressShift * s.press : 0;
+    const shiftZT = ANIM.angulation * lean;
+    // A wobble: both hands thrown out and up, windmilling out of step with each other.
+    const wob = ground ? Math.max(0, Math.min(1, s.wobble)) : 0;
+    const phase = 2 * Math.PI * ANIM.balanceHz * s.time;
+    const swingL = 0.65 + 0.35 * Math.sin(phase);
+    const swingR = 0.65 + 0.35 * Math.sin(phase + 2.3);
+    const balT = [ANIM.balanceOut * wob * swingL, ANIM.balanceUp * wob * swingL, 0.04 * wob, -ANIM.balanceOut * wob * swingR, ANIM.balanceUp * wob * swingR, 0.04 * wob];
+    const set = (spring: TickedSpring, goal: number): void => {
+      if (this.primed) spring.update(this.clock, goal);
+      else spring.snap(goal);
+    };
+    set(sp.drag, dragT);
+    // The inside hand: the lead one on the toe side, the rear one on the heel side.
+    const inside = g * s.stance > 0 ? 0 : 1;
+    sp.dragHand.forEach((h, k) => set(h, k === inside ? dragT : 0));
+    set(sp.crouch, crouchT);
+    set(sp.shiftX, shiftXT);
+    set(sp.shiftZ, shiftZT);
+    set(sp.counter, counterT);
+    set(sp.ahead, aheadT);
+    sp.balance.forEach((b, k) => set(b, balT[k] ?? 0));
+    this.drag = sp.drag.value;
+    this.dragHand[0] = Math.max(0, sp.dragHand[0].value);
+    this.dragHand[1] = Math.max(0, sp.dragHand[1].value);
+    const b = sp.balance;
+    this.balance[0].set(b[0]?.value ?? 0, b[1]?.value ?? 0, b[2]?.value ?? 0);
+    this.balance[1].set(b[3]?.value ?? 0, b[4]?.value ?? 0, b[5]?.value ?? 0);
+  }
+
+  private computeFrames(s: RiderState, n: Vector3, pose: BlendedPose, turnG: number): void {
     const ch = Math.cos(s.heading);
     const sh = Math.sin(s.heading);
     // Board: nose along the heading in the snow's plane, then rolled onto its edge.
@@ -314,38 +527,42 @@ export class RiderAnimator implements GearAnimator {
     this.e.set(pose.board[0] + edge, pose.board[2], pose.board[1], 'XYZ');
     this.boardTarget.multiply(this.q1.setFromEuler(this.e));
 
-    // Body: along the board's pitch, upright across it, leaning into the turn.
+    // Body: along the board's pitch, upright across it, banked into the turn.
     const bodyFwd = this.v1.copy(this.fwd);
     if (s.mode !== 'ground') bodyFwd.set(ch, 0, sh);
     const bodyUp = this.v2.copy(Y).addScaledVector(bodyFwd, -bodyFwd.y).normalize();
     const bodySide = this.v3.crossVectors(bodyFwd, bodyUp);
     basisQuat(bodyFwd, bodyUp, bodySide, this.bodyTarget);
-    const leanVis = s.mode === 'ground' ? Math.max(-ANIM.leanMax, Math.min(ANIM.leanMax, Math.atan(turnG) * ANIM.leanShare)) * (1 - ANIM.skidUnbank * s.skid) : 0;
-    this.bodyTarget.multiply(this.q1.setFromAxisAngle(X, leanVis));
+    // The bank: a share of the turn's own, opened further while the inside hand drags; on a spring.
+    const leanMax = ANIM.leanMax + ANIM.dragBank * this.drag;
+    const leanT = s.mode === 'ground' ? Math.max(-leanMax, Math.min(leanMax, Math.atan(turnG) * (ANIM.leanShare + 0.25 * this.drag))) * (1 - ANIM.skidUnbank * s.skid) : 0;
+    const bankSpring = this.springs.bank;
+    if (this.primed) bankSpring.update(this.clock, leanT);
+    else bankSpring.snap(leanT);
+    const leaned = this.q3.copy(this.bodyTarget).multiply(this.q1.setFromAxisAngle(X, leanT));
 
     // The board may roll against the body only as far as the knees allow: a
     // straight leg barely tips it, a deep crouch swings it far (a hard carve,
     // a tweaked grab). So a hard edge on a steep traverse never stands the
     // bindings up on their side.
-    if (s.mode !== 'crashed') capGearRoll(this.boardTarget, this.bodyTarget, this.fwd, gearTiltMax(this.kneeBend));
+    if (s.mode !== 'crashed') capGearRoll(this.boardTarget, leaned, this.fwd, gearTiltMax(this.kneeBend));
 
-    // In the air the smoothing runs in the heading's frame: the board and body turn with the spin
-    // exactly, and only ease into the pose. (Eased in world space they trailed a full spin by about a
-    // radian, and by more at lower frame rates.)
-    if (this.primed && s.mode === 'air') {
-      this.carry.setFromAxisAngle(Y, -(s.heading - this.lastHeading));
-      this.boardQ.premultiply(this.carry);
-      this.bodyQ.premultiply(this.carry);
-    }
-    this.lastHeading = s.heading;
+    // Both follow their targets on springs in the heading's frame: they turn with the heading exactly
+    // (a spin, a carve) and only ease into the pose, the slope and the bank. (Eased in world space
+    // they trailed a fast spin by about a radian.)
+    const yaw = headingYaw(s.heading, this.qa);
+    const yawInv = this.q4.copy(yaw).invert();
+    this.boardTarget.premultiply(yawInv);
+    this.bodyTarget.premultiply(yawInv);
     if (!this.primed) {
-      this.boardQ.copy(this.boardTarget);
-      this.bodyQ.copy(this.bodyTarget);
+      this.boardSpring.snap(this.boardTarget);
+      this.bodySpring.snap(this.bodyTarget);
     } else {
-      const br = s.mode === 'air' ? ANIM.boardRateAir : ANIM.boardRateGround;
-      this.boardQ.slerp(this.boardTarget, 1 - Math.exp(-br * dt));
-      this.bodyQ.slerp(this.bodyTarget, 1 - Math.exp(-ANIM.bodyRate * dt));
+      this.boardSpring.update(this.clock, this.boardTarget, s.mode === 'air' ? ANIM.boardHalflifeAir : ANIM.boardHalflifeGround);
+      this.bodySpring.update(this.clock, this.bodyTarget);
     }
+    this.boardQ.copy(yaw).multiply(this.boardSpring.value);
+    this.bodyQ.copy(yaw).multiply(this.bodySpring.value).multiply(this.q1.setFromAxisAngle(X, bankSpring.value));
     // On edge the board rests on its low edge: lift the centre by the waist times the roll.
     if (s.mode === 'air') this.boardPos.set(0, 0, 0);
     else {
@@ -362,17 +579,20 @@ export class RiderAnimator implements GearAnimator {
     this.hipP.copy(hip);
     this.e.set(pose.hipRot[0], pose.hipRot[1], -pose.hipRot[2], 'YXZ');
     this.qPelvis.copy(this.bodyQ).multiply(this.q1.setFromEuler(this.e));
-    // Legs must reach the bindings: lower the hips until both feet can.
-    for (let iter = 0; iter < 3; iter++) {
+    // Legs must reach the bindings: lower the hips until both feet can. Each leg's allowed reach is
+    // its soft length for where the pose put the hips (fixed before they move), so a leg nearing
+    // straight eases into it instead of the knee locking with a snap.
+    for (let iter = 0; iter < 4; iter++) {
       let excess = 0;
       for (let k = 0; k < 2; k++) {
         const leg = this.legs[k] as BoardLeg;
         const sole = this.soleTarget(leg, this.soleTargets[k] as Vector3, this.q3);
         const hipJoint = this.v2.subVectors(rig.bindP[leg.thigh] as Vector3, rig.bindP[this.pelvis] as Vector3).applyQuaternion(this.qPelvis).add(this.hipP);
-        excess = Math.max(excess, legExcess(leg, hipJoint, sole, this.q3));
+        if (iter === 0) this.legWant[k] = softLegLength(leg, legDistance(leg, hipJoint, sole, this.q3));
+        excess = Math.max(excess, legExcess(leg, hipJoint, sole, this.q3, this.legWant[k]));
       }
-      if (excess <= 0) break;
-      this.hipP.addScaledVector(this.up.set(0, 1, 0).applyQuaternion(this.bodyQ), -(excess + 0.004));
+      if (excess <= 1e-5) break;
+      this.hipP.addScaledVector(this.up.set(0, 1, 0).applyQuaternion(this.bodyQ), -excess);
     }
     rig.setModelPosition(this.pelvis, this.hipP);
     rig.setDelta(this.pelvis, this.qPelvis);
@@ -385,10 +605,14 @@ export class RiderAnimator implements GearAnimator {
       rig.setDelta(this.spine[k] as number, q);
     }
     this.qChest.copy(this.spineQ[2]);
-    const reachK = pose.leadGrab >= pose.rearGrab ? 0 : 1;
-    const reachW = Math.min(1, Math.max(pose.leadGrab, pose.rearGrab));
+    // Each hand reaches by its own grab weight, the lead hand first. (Reaching only with whichever weighed
+    // more swung the spine from one side to the other in a single frame when a grab handed over to a tuck
+    // holding the other hand's grab: a 13 cm jump of the head; agent 11, 8178bf8.)
     // The head lifts against most of a grab's extra bend, to keep spotting the landing.
-    const bent = reachW > 0 ? this.reachForGrab(reachK, reachK === 0 ? pose.leadGrabAt : pose.rearGrabAt, reachW) : 0;
+    const leadW = Math.min(1, pose.leadGrab);
+    const rearW = Math.min(1, pose.rearGrab);
+    let bent = leadW > 0 ? this.reachForGrab(0, pose.leadGrabAt, leadW) : 0;
+    if (rearW > 0) bent += this.reachForGrab(1, pose.rearGrabAt, rearW);
     const pitch = pose.head[0] + (s.mode === 'air' ? 0.15 : 0) - pose.chest[0] * 0.5 - pose.hipRot[0] * 0.6 - ANIM.grabHeadLift * bent;
     if (s.mode === 'air') {
       rig.fk();
@@ -422,7 +646,8 @@ export class RiderAnimator implements GearAnimator {
       const d = this.soleTarget(leg, this.r3, this.q3).sub(hipJoint);
       room = Math.min(room, liftRoom(d, dir, ANIM.grabLegMin * (leg.lenA + leg.lenB), 0.98 * (leg.lenA + leg.lenB)));
     }
-    const lift = Math.max(0, Math.min(miss, room)) * weight;
+    // A smooth minimum: the lift eases off as a leg nears its fold limit instead of stopping dead there.
+    const lift = Math.max(0, Math.min(room, smoothMin(miss, room, 0.05))) * weight;
     if (lift > 0) {
       this.boardPos.addScaledVector(dir, lift);
       target = this.grabWrist(k, at, this.q4);
@@ -468,7 +693,7 @@ export class RiderAnimator implements GearAnimator {
   }
 
   /** Solves both legs; returns their mean knee bend (rad). */
-  private solveLegs(pose: BlendedPose): number {
+  private solveLegs(): number {
     this.rig.fk();
     let bend = 0;
     for (let k = 0; k < 2; k++) {
@@ -476,7 +701,16 @@ export class RiderAnimator implements GearAnimator {
       const sole = this.soleTarget(leg, this.soleTargets[k] as Vector3, this.q3);
       // Knees track over the toes and towards the toe edge.
       const toe = this.v2.set(Math.sin(leg.angle), 0, Math.cos(leg.angle)).applyQuaternion(this.boardQ);
-      this.pole.copy(Z).applyQuaternion(this.bodyQ).multiplyScalar(pose.knees).add(toe);
+      // The knees' push towards the toe edge follows the pose on a spring: a pose that snaps in at a transition would swing them.
+      // The toe direction counts at full strength across the hip-to-ankle line even when the leg lies
+      // nearly along it (a fall flat on the back), so the knee still folds over the toes.
+      const line = this.r3.copy(leg.soleOffset).applyQuaternion(this.q3).sub(sole).negate().sub(this.rig.modelP[leg.thigh] as Vector3);
+      if (line.lengthSq() > 1e-8) {
+        line.normalize();
+        const across = toe.addScaledVector(line, -toe.dot(line));
+        if (across.lengthSq() > 1e-8) across.normalize();
+      }
+      this.pole.copy(Z).applyQuaternion(this.legBodyQ).multiplyScalar(this.springs.knees.value).add(toe);
       bend += solveLeg(this.rig, leg, sole, this.q3, this.pole, this.knees, this.anklesReached[k] as Vector3) / 2;
     }
     return bend;
@@ -490,14 +724,40 @@ export class RiderAnimator implements GearAnimator {
       const lead = k === 0;
       const shoulder = rig.modelP[arm.upper] as Vector3;
       const offset = lead ? pose.lead : pose.rear;
-      const target = this.v1.set(offset[0], offset[1], offset[2]).add(this.armSpring.x[k] as Vector3);
+      const target = this.v1.set(offset[0], offset[1], offset[2]).add(this.armSpring.x[k] as Vector3).add(this.balance[k] as Vector3);
       this.trickReach(target);
       target.applyQuaternion(this.qChest).add(shoulder);
+      // A hard carve: the inside hand reaches for the snow beside the board.
+      const drag = this.dragHand[k] ?? 0;
+      if (drag > 1e-3) {
+        const at = this.r2.set(k === 0 ? 0.3 : -0.3, 0, k === 0 ? 0.6 : -0.55).applyQuaternion(this.bodyQ);
+        at.y = ground.heightAt(s.pos.x + at.x, s.pos.z + at.z) - s.pos.y + ANIM.handClearance;
+        blendAboutShoulder(target, at, shoulder, drag, arm.lenA + arm.lenB);
+      }
       const grab = Math.min(1, lead ? pose.leadGrab : pose.rearGrab);
-      if (grab > 0) target.lerp(this.grabWrist(k, lead ? pose.leadGrabAt : pose.rearGrabAt, this.q4), grab);
+      if (grab > 0) blendAboutShoulder(target, this.grabWrist(k, lead ? pose.leadGrabAt : pose.rearGrabAt, this.q4), shoulder, grab, arm.lenA + arm.lenB);
       else keepAbove(this.tilt, target, s.pos, (x, z) => ground.heightAt(x, z), ANIM.handClearance, this.r1);
       this.pole.set(pose.elbow[0] * arm.side, pose.elbow[1], pose.elbow[2]).applyQuaternion(this.qChest);
-      solveArm(rig, arm, target, this.pole, this.wrist);
+      // The elbow's swing round the shoulder-to-hand line, on a spring: where that line passes close to
+      // the pose's elbow direction (a hand swung down under the shoulder) the side the elbow points to
+      // turns a quarter turn in a frame or two; the spring carries it round instead.
+      const along = this.r1.subVectors(target, shoulder);
+      if (along.lengthSq() > 1e-8) {
+        along.normalize();
+        this.pole.addScaledVector(along, -this.pole.dot(along));
+      }
+      this.pole.applyQuaternion(this.qSwing.copy(this.qChest).invert());
+      // As a turn of straight up (where an elbow never points) onto the side it points to, so that the
+      // spring turns it the short way round and never through nothing.
+      const swing = this.swingSprings[k] as TickedQuatSpring;
+      if (this.pole.lengthSq() > 1e-6) this.qSwing.setFromUnitVectors(Y, this.pole.normalize());
+      else this.qSwing.copy(swing.value);
+      if (this.primed) swing.update(this.clock, this.qSwing);
+      else swing.snap(this.qSwing);
+      this.pole.copy(Y).applyQuaternion(swing.value);
+      this.pole.applyQuaternion(this.qChest);
+      // Soft IK eases an arm reaching out instead of snapping it straight; a grabbing fist reaches its edge exactly.
+      solveArm(rig, arm, target, this.pole, this.wrist, ARM_SOFT * (1 - grab) ** 1.5);
       if (grab > 0) {
         // The hand turns from following the forearm to its grip on the edge.
         rig.fk();
@@ -548,4 +808,9 @@ export class RiderAnimator implements GearAnimator {
     for (const n of POSE_NAMES) sum += w[n];
     return sum;
   }
+}
+
+function smoothstep(a: number, b: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
 }

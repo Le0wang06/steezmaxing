@@ -44,9 +44,6 @@ The rider's look was studied, not copied. No image, mesh, texture, pattern or gr
 | Board graphics in general | A bold, flat, two-colour topsheet that reads from the chase camera. The mountain-ridge graphic, the sun and the "steez" wordmark are our own, drawn on a canvas in `board.ts`. |
 
 Palette since 2026-12-09: cobalt `#22409a` with a navy `#1f2a58` yoke, sand `#b09a72` pants, a rust `#c4521f` beanie and lime `#c8f03c` details (`src/character/palette.ts`; it was cobalt `#2650e0`, near-black `#1b1c20` and charcoal), chosen so the rider pops against white snow and a blue-grey sky and each garment reads as one piece of cloth; the reasons are in docs/CHARACTER.md (Look).
-||||||| 133914d
-Palette: cobalt `#2650e0`, near-black `#1b1c20` and lime `#c8f03c` (`src/character/palette.ts`), chosen so the rider pops against white snow and a blue-grey sky; the reasons are in docs/CHARACTER.md (Look).
-Palette: cobalt `#2650e0`, near-black `#1b1c20` and lime `#c8f03c` (`src/character/palette.ts`), chosen so the rider pops against white snow and a blue-grey sky; the reasons are in docs/CHARACTER.md (Look).
 
 ## Look references (2026-12-09 terrain and environment art pass)
 

@@ -19,8 +19,15 @@ const mTo = new Matrix4();
  * pulled in to just short of full reach, and `reached` gets the end point the
  * chain actually reaches. The joint always lies on the pole side of the
  * root-target line, so a knee cannot bend backwards.
+ *
+ * `soft` (m) is soft IK (Andy Nicholas, "Soft IK", 2009): within `soft` of
+ * full reach the chain stops following the target straight and approaches full
+ * reach exponentially instead. A plain solve snaps the last few degrees of a
+ * bend straight as the target nears full reach (the bend goes as the square
+ * root of the distance left), so an arm reaching out pops; a soft one eases
+ * out and never locks. The end then falls a little short of the target.
  */
-export function solveTwoBone(root: Vector3, target: Vector3, a: number, b: number, pole: Vector3, mid: Vector3, reached: Vector3): void {
+export function solveTwoBone(root: Vector3, target: Vector3, a: number, b: number, pole: Vector3, mid: Vector3, reached: Vector3, soft = 0): void {
   const axis = tmpAxis.copy(target).sub(root);
   let d = axis.length();
   if (d < 1e-6) {
@@ -31,7 +38,9 @@ export function solveTwoBone(root: Vector3, target: Vector3, a: number, b: numbe
   }
   const maxReach = (a + b) * 0.9995;
   const minReach = Math.abs(a - b) + 1e-4;
-  const dc = Math.min(maxReach, Math.max(minReach, d));
+  const knee = maxReach - soft;
+  const ds = soft > 0 && d > knee ? knee + soft * (1 - Math.exp(-(d - knee) / soft)) : d;
+  const dc = Math.min(maxReach, Math.max(minReach, ds));
   reached.copy(root).addScaledVector(axis, dc);
   const along = (a * a - b * b + dc * dc) / (2 * dc);
   const h = Math.sqrt(Math.max(0, a * a - along * along));

@@ -10,6 +10,11 @@
 // game. &seq=8 lays eight moments of the whole trick, landing included, out
 // on one sheet. &view=chase (the game's chase distance), side or close.
 //
+// Scripted motions (motionScripts.ts): /studio.html?motion=carve&seq=8 rides
+// one of the smoothness checks' motions (carve, ollieGrab, spin360, backflip,
+// flipGrab, crash) and lays its eight moments out on one sheet, from a chase
+// camera 4.5 m behind the travel line; &t=<s> stops at one moment instead.
+//
 // &bench=300 renders a still 300 more times and puts the median ms per frame in
 // window.__studio.benchMs, to compare the rider's draw cost between builds.
 
@@ -22,6 +27,7 @@ import { SnowSpray } from '../effects/riderEffects.ts';
 import { SUN_DIR, World } from '../rendering/world.ts';
 import { headingYaw, PIVOT } from './airTilt.ts';
 import { slopeHeight, timeAtShare, TRICKS, trickState, trickTimeToLand, type TrickSpec } from './trickDriver.ts';
+import { MOTION_NAMES, MOTION_SLOPE, MOTIONS, MotionPlayer, type MotionName } from './motionScripts.ts';
 
 /** Slope of the studio hill (rad); the fall line runs towards +x. */
 const SLOPE = 0.3;
@@ -324,6 +330,8 @@ async function main(): Promise<void> {
   const discipline = parseDiscipline(params.get('discipline')) ?? 'snowboard';
   const trick = params.get('trick');
   if (trick !== null) return trickMain(params, discipline, trick);
+  const motion = params.get('motion');
+  if (motion !== null) return motionMain(params, discipline, motion);
   const key = params.get('pose') ?? (discipline === 'ski' ? 'neutral' : 'ride');
   const shot = discipline === 'ski' ? (SKI_SHOTS[key as SkiKey] ?? SKI_SHOTS.neutral) : (SHOTS[key as PoseKey] ?? SHOTS.ride);
   const view = params.get('view') ?? 'default';
@@ -578,6 +586,87 @@ async function trickMain(params: URLSearchParams, discipline: 'snowboard' | 'ski
     ctx.fillText(`${title}, ${view} view`, 12, 30);
   }
   if (label) label.textContent = seq > 0 ? '' : `${title} at ${single.toFixed(2)} s`;
+  (window as unknown as { __studio: { ready: boolean; width: number; height: number } }).__studio = { ready: true, width: sheet.width, height: sheet.height };
+}
+
+/** A scripted motion (motionScripts.ts), ridden at 60 frames a second, as a sheet of its moments or one still. */
+async function motionMain(params: URLSearchParams, discipline: 'snowboard' | 'ski', name: string): Promise<void> {
+  const motion: MotionName = (MOTION_NAMES as readonly string[]).includes(name) ? (name as MotionName) : 'carve';
+  const spec = MOTIONS[motion];
+  const canvas = document.getElementById('c') as HTMLCanvasElement;
+  const label = document.getElementById('label');
+  const seq = Number(params.get('seq') ?? 0) > 0 ? spec.sheet.length : 0;
+  const tileW = seq > 0 ? 480 : window.innerWidth;
+  const tileH = seq > 0 ? 480 : window.innerHeight;
+  const world = new World(canvas);
+  world.resize(tileW, tileH);
+  // The motions ride round x = -500 (motionScripts.ts) on the same 0.3 rad slope.
+  const snow = new Mesh(new PlaneGeometry(2400, 2400, 1, 1), new MeshStandardMaterial({ color: 0xffffff, emissive: 0x6b7a90, roughness: 0.85 }));
+  snow.rotation.set(-Math.PI / 2, 0, 0);
+  snow.rotateOnWorldAxis(new Vector3(0, 0, 1), -MOTION_SLOPE);
+  snow.receiveShadow = true;
+  world.scene.add(snow);
+  const asset = await loadRiderAsset();
+  const model = new RiderModel(asset, world.renderer, SUN_DIR, discipline);
+  world.scene.add(model.root);
+  const player = new MotionPlayer(motion, discipline);
+  const times = seq > 0 ? spec.sheet : [Number(params.get('t') ?? spec.sheet[Math.floor(spec.sheet.length / 2)] ?? 1)];
+
+  const sheet = document.createElement('canvas');
+  const cols = Math.min(4, Math.max(1, seq));
+  const rows = Math.max(1, Math.ceil(Math.max(1, seq) / cols));
+  sheet.width = tileW * cols;
+  sheet.height = tileH * rows;
+  const ctx = sheet.getContext('2d');
+  if (!ctx) throw new Error('No 2D context for the sheet');
+  const n = new Vector3();
+  const pivot = new Vector3();
+  const travel = new Vector3();
+  const fps = 60;
+  for (let k = 0; k < times.length; k++) {
+    const until = times[k] ?? 0;
+    while (player.t < until - 1e-9) {
+      const st = player.advance(1 / fps);
+      n.set(st.normal.x, st.normal.y, st.normal.z);
+      model.update(st, n, 1 / fps, player.ground, player.timeToLand);
+    }
+    const st = player.state;
+    pivot.set(st.pos.x, st.pos.y, st.pos.z).add(PIVOT);
+    // The chase view: 4.5 m back along the travel line, 0.26 rad up, looking at the pivot.
+    travel.set(st.vel.x, 0, st.vel.z);
+    if (travel.lengthSq() < 0.25) travel.set(1, 0, 0);
+    travel.normalize();
+    const cam = world.camera;
+    cam.fov = 62;
+    const back = 4.5;
+    cam.position.copy(pivot).addScaledVector(travel, -back * Math.cos(0.26));
+    cam.position.y = Math.max(pivot.y + back * Math.sin(0.26), player.ground.heightAt(cam.position.x, cam.position.z) + 1.2);
+    cam.updateProjectionMatrix();
+    cam.lookAt(pivot);
+    world.followWithShadow(pivot);
+    world.render();
+    if (seq > 0) {
+      const x = (k % cols) * tileW;
+      const y = Math.floor(k / cols) * tileH;
+      ctx.drawImage(canvas, x, y, tileW, tileH);
+      ctx.fillStyle = 'rgba(16, 32, 48, 0.8)';
+      ctx.font = '600 17px system-ui, sans-serif';
+      ctx.fillText(`t ${player.t.toFixed(2)} s  ${st.mode}${st.grab ? ` ${st.grab}` : ''}`, x + 12, y + tileH - 14);
+    }
+  }
+  const title = `${discipline === 'ski' ? 'Ski: ' : ''}${spec.label}`;
+  if (seq > 0) {
+    canvas.style.display = 'none';
+    sheet.style.width = `${sheet.width}px`;
+    sheet.style.height = `${sheet.height}px`;
+    sheet.style.display = 'block';
+    document.body.style.overflow = 'auto';
+    document.body.appendChild(sheet);
+    ctx.fillStyle = 'rgba(16, 32, 48, 0.85)';
+    ctx.font = '700 22px system-ui, sans-serif';
+    ctx.fillText(`${title}, chase view`, 12, 30);
+  }
+  if (label) label.textContent = seq > 0 ? '' : `${title} at ${player.t.toFixed(2)} s`;
   (window as unknown as { __studio: { ready: boolean; width: number; height: number } }).__studio = { ready: true, width: sheet.width, height: sheet.height };
 }
 

@@ -36,6 +36,8 @@ export const MOTION = {
   armInertia: 0.02,
   armKickMax: 2.5,
   armMax: 0.18,
+  /** Time constant over which a kick goes into the hands (s). */
+  armKickTime: 0.035,
   /** Smoothing of the turn meter (1/s). */
   turnRate: 6,
   /** Head look: largest yaw from the chest (rad) and share taken by the neck. */
@@ -180,20 +182,90 @@ export function solveLeg(rig: Rig, leg: LegChain, sole: Vector3, footDelta: Quat
   return jointBend(hipJoint, knee, reached);
 }
 
-/** How far a leg's hip joint is beyond reach of its ankle target (m, <= 0 when it reaches). */
-export function legExcess(leg: LegChain, hipJoint: Vector3, sole: Vector3, footDelta: Quaternion): number {
+/**
+ * How close to its longest (m) a leg starts to give: the hips come down to
+ * keep the knees from snapping straight (soft IK, ik.ts), so a rider rising
+ * tall eases into a straight leg and folds out of it without a jolt.
+ */
+export const LEG_SOFT = 0.05;
+
+const reachScratch = { a: new Vector3(), b: new Vector3(), axis: new Vector3(), q: new Quaternion() };
+
+/**
+ * Moves a hand target `from` the fraction `w` of the way to `to`, about the
+ * shoulder: its direction from the shoulder turns (the shorter way) and its
+ * distance changes evenly. A straight line between two reaches can pass
+ * through the shoulder (a hand swung from out front round to the heel edge
+ * behind), where an arm's IK folds flat and flips over in a frame; this path
+ * keeps the hand at arm's length all the way. Distances count only up to
+ * `reach` (the arm's length): a grab still out of reach would otherwise
+ * straighten the arm in the first part of the blend and fling the hand. Written
+ * into `from`.
+ */
+export function blendAboutShoulder(from: Vector3, to: Vector3, shoulder: Vector3, w: number, reach = Infinity): Vector3 {
+  if (w <= 0) return from;
+  if (w >= 1) return from.copy(to);
+  const { a, b, axis, q } = reachScratch;
+  a.subVectors(from, shoulder);
+  b.subVectors(to, shoulder);
+  const la = a.length();
+  const lb = b.length();
+  if (la < 1e-6 || lb < 1e-6) return from.lerp(to, w);
+  a.divideScalar(la);
+  b.divideScalar(lb);
+  const from0 = Math.min(la, reach);
+  const to0 = Math.min(lb, reach);
+  const angle = Math.acos(Math.max(-1, Math.min(1, a.dot(b))));
+  axis.crossVectors(a, b);
+  // Straight through: turn about any axis across the reach (downwards first, as an arm drops to swing round).
+  if (axis.lengthSq() < 1e-10) axis.set(0, 1, 0).cross(a).normalize();
+  if (axis.lengthSq() < 1e-10) axis.set(1, 0, 0);
+  axis.normalize();
+  a.applyQuaternion(q.setFromAxisAngle(axis, angle * w));
+  return from.copy(shoulder).addScaledVector(a, from0 + (to0 - from0) * w);
+}
+
+/** Distance from a leg's hip joint to the ankle that puts its sole on `sole` (m). */
+export function legDistance(leg: LegChain, hipJoint: Vector3, sole: Vector3, footDelta: Quaternion): number {
   const ankle = legScratch.ankle.copy(leg.soleOffset).applyQuaternion(footDelta);
   ankle.subVectors(sole, ankle);
-  return hipJoint.distanceTo(ankle) - (leg.lenA + leg.lenB) * 0.985;
+  return hipJoint.distanceTo(ankle);
+}
+
+/**
+ * The hip-to-ankle distance a leg is given for an asked distance `d` (m): `d`
+ * itself until within LEG_SOFT of the leg's longest, then eased towards the
+ * longest without reaching it, so the knee never locks straight with a snap.
+ */
+export function softLegLength(leg: LegChain, d: number): number {
+  const longest = (leg.lenA + leg.lenB) * 0.985;
+  const knee = longest - LEG_SOFT;
+  return d > knee ? knee + LEG_SOFT * (1 - Math.exp(-(d - knee) / LEG_SOFT)) : d;
+}
+
+/**
+ * How far a leg's hip joint is beyond its allowed reach of its ankle target
+ * (m, <= 0 when it reaches): `want` is that reach, the leg's longest unless
+ * given (a soft length from softLegLength, fixed before the hips move).
+ */
+export function legExcess(leg: LegChain, hipJoint: Vector3, sole: Vector3, footDelta: Quaternion, want = (leg.lenA + leg.lenB) * 0.985): number {
+  return legDistance(leg, hipJoint, sole, footDelta) - want;
 }
 
 const armScratch = { mid: new Vector3(), reached: new Vector3(), upper: new Vector3(), lower: new Vector3(), hinge: new Vector3(), q: new Quaternion() };
 
-/** Solves one arm from its shoulder (needs a fresh FK pass) to `target`, the elbow towards `pole`. Returns the wrist reached. */
-export function solveArm(rig: Rig, arm: ArmChain, target: Vector3, pole: Vector3, wrist: Vector3): Vector3 {
+/** How close to full reach (m) an arm starts to ease out instead of following its target straight (soft IK, ik.ts). */
+export const ARM_SOFT = 0.1;
+
+/**
+ * Solves one arm from its shoulder (needs a fresh FK pass) to `target`, the
+ * elbow towards `pole`, softly within `soft` of full reach. Returns the wrist
+ * reached.
+ */
+export function solveArm(rig: Rig, arm: ArmChain, target: Vector3, pole: Vector3, wrist: Vector3, soft = 0): Vector3 {
   const t = armScratch;
   const shoulder = rig.modelP[arm.upper] as Vector3;
-  solveTwoBone(shoulder, target, arm.lenA, arm.lenB, pole, t.mid, wrist);
+  solveTwoBone(shoulder, target, arm.lenA, arm.lenB, pole, t.mid, wrist, soft);
   const upperDir = t.upper.subVectors(t.mid, shoulder);
   const lowerDir = t.lower.subVectors(wrist, t.mid);
   t.hinge.crossVectors(upperDir, lowerDir);
@@ -320,6 +392,9 @@ export class ArmSprings {
   private readonly lastVel = new Vector3();
   private readonly kick = new Vector3();
   private readonly inv = new Quaternion();
+  /** Velocity change still to be fed into the hands, and this step's share of it. */
+  private readonly pending = new Vector3();
+  private readonly push = new Vector3();
 
   update(s: RiderState, bodyQ: Quaternion, dt: number, primed: boolean): void {
     if (!primed) {
@@ -330,24 +405,36 @@ export class ArmSprings {
     this.kick.set(s.vel.x - this.lastVel.x, s.vel.y - this.lastVel.y, s.vel.z - this.lastVel.z).clampLength(0, MOTION.armKickMax);
     this.lastVel.set(s.vel.x, s.vel.y, s.vel.z);
     const local = this.kick.applyQuaternion(this.inv.copy(bodyQ).invert());
+    // The kick goes in as a push over armKickTime rather than all in one frame: a landing jolts the
+    // hands, but their speed then builds over a few hundredths of a second instead of jumping.
+    if (!primed) this.pending.set(0, 0, 0);
+    this.pending.add(local);
     const ka = MOTION.armStiffness;
     const ca = 2 * Math.sqrt(ka) * MOTION.armDamping;
     const n = springSteps(dt);
     const h = dt / n;
+    const take = 1 - Math.exp(-h / MOTION.armKickTime);
+    for (let i = 0; i < n; i++) {
+      this.push.copy(this.pending).multiplyScalar(take);
+      this.pending.sub(this.push);
+      for (let k = 0; k < 2; k++) (this.v[k] as Vector3).addScaledVector(this.push, -MOTION.armInertia * ka);
+      this.integrate(ka, ca, h);
+    }
+  }
+
+  /** One fixed step of both hands' springs. */
+  private integrate(ka: number, ca: number, h: number): void {
     for (let k = 0; k < 2; k++) {
       const x = this.x[k] as Vector3;
       const v = this.v[k] as Vector3;
-      v.addScaledVector(local, -MOTION.armInertia * ka);
-      for (let i = 0; i < n; i++) {
-        v.addScaledVector(x, -ka * h).addScaledVector(v, -ca * h);
-        x.addScaledVector(v, h);
-        const len = x.length();
-        if (len > MOTION.armMax) {
-          x.multiplyScalar(MOTION.armMax / len);
-          // At full reach the hand stops moving further out, so it does not stick there.
-          const out = v.dot(x) / (MOTION.armMax * MOTION.armMax);
-          if (out > 0) v.addScaledVector(x, -out);
-        }
+      v.addScaledVector(x, -ka * h).addScaledVector(v, -ca * h);
+      x.addScaledVector(v, h);
+      const len = x.length();
+      if (len > MOTION.armMax) {
+        x.multiplyScalar(MOTION.armMax / len);
+        // At full reach the hand stops moving further out, so it does not stick there.
+        const out = v.dot(x) / (MOTION.armMax * MOTION.armMax);
+        if (out > 0) v.addScaledVector(x, -out);
       }
     }
   }
