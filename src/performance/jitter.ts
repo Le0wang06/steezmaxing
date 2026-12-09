@@ -140,3 +140,56 @@ export function countFiniteOver(values: ArrayLike<number>, limit: number): numbe
   }
   return n;
 }
+
+/**
+ * The display's own beat under a stream of frame timestamps (seconds): each frame moved to its vsync
+ * tick. Browsers stamp a frame when its work begins, and on the studio's 120 Hz Mac that stamp wobbles
+ * by up to a millisecond either side of the steady refresh (about one frame in nine comes 7.4 ms after
+ * the last and the next 9.3 ms after it) while the screen still shows each frame on the beat. Motion
+ * judged against the stamps then looks smooth when it is not: a world advanced by the wobbling gap
+ * reaches the glass a millisecond early or late, 26 mm at 94 km/h. Each gap counts as whole refreshes
+ * of the median gap (a dropped frame counts two), and the beat's phase and period are the least-squares
+ * fit of the stamps to those counts. A gap over `restartGap` seconds (a pause) starts a new fit.
+ */
+export function displayBeat(t: ArrayLike<number>, restartGap = 0.25): Float64Array {
+  const n = t.length;
+  const out = new Float64Array(n);
+  const gaps: number[] = [];
+  for (let i = 1; i < n; i++) {
+    const g = at(t, i) - at(t, i - 1);
+    if (g > 0 && g < restartGap) gaps.push(g);
+  }
+  if (gaps.length === 0) {
+    for (let i = 0; i < n; i++) out[i] = at(t, i);
+    return out;
+  }
+  gaps.sort((a, b) => a - b);
+  const median = gaps[Math.floor(gaps.length / 2)] as number;
+  let start = 0;
+  while (start < n) {
+    let end = start + 1;
+    while (end < n && at(t, end) - at(t, end - 1) < restartGap) end++;
+    // Ticks counted from the segment's first frame.
+    const k = new Float64Array(end - start);
+    for (let i = start + 1; i < end; i++) k[i - start] = (k[i - start - 1] as number) + Math.max(1, Math.round((at(t, i) - at(t, i - 1)) / median));
+    let mk = 0;
+    let mt = 0;
+    for (let i = start; i < end; i++) {
+      mk += k[i - start] as number;
+      mt += at(t, i);
+    }
+    mk /= end - start;
+    mt /= end - start;
+    let sxy = 0;
+    let sxx = 0;
+    for (let i = start; i < end; i++) {
+      const dk = (k[i - start] as number) - mk;
+      sxy += dk * (at(t, i) - mt);
+      sxx += dk * dk;
+    }
+    const period = sxx > 0 ? sxy / sxx : median;
+    for (let i = start; i < end; i++) out[i] = mt + ((k[i - start] as number) - mk) * period;
+    start = end;
+  }
+  return out;
+}

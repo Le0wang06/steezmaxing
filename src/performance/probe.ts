@@ -15,7 +15,7 @@
 // reset), registered once the game's debug hook exists.
 
 import { Vector3, type Camera, type Object3D, type WebGLRenderer } from 'three';
-import { countFiniteOver, pathDeviation, rotationDeviation, type Track3, type TrackQuat } from './jitter.ts';
+import { countFiniteOver, displayBeat, pathDeviation, rotationDeviation, type Track3, type TrackQuat } from './jitter.ts';
 import { countOver, distribution, HITCH_MS, rounded, SEVERE_MS, slope, type Distribution } from './stats.ts';
 
 /** True when the page asked for the probe (`?perf=1`). */
@@ -204,6 +204,12 @@ export interface JitterSummary {
   readonly cameraMrad: Distribution;
   readonly eyeMm: Distribution;
   readonly lookMrad: Distribution;
+  /**
+   * The eye judged on the display's beat (jitter.ts displayBeat) instead of the frame stamps: what the
+   * glass shows when the game is advanced by stamps that wobble while the screen refreshes steadily.
+   */
+  readonly eyeBeatMm: Distribution;
+  readonly eyeBeatOver5mm: number;
   /** The rider root (the whole rider), its rotation, the head and hand within the body, and the head on screen. */
   readonly riderMm: Distribution;
   readonly riderMrad: Distribution;
@@ -651,6 +657,7 @@ class PerfProbe {
     const cameraMm = scale(pathDeviation(track('camX', 'camY', 'camZ'), ok), 1000);
     const cameraMrad = scale(rotationDeviation(quat('camQx', 'camQy', 'camQz', 'camQw'), ok), 1000);
     const eyeMm = scale(pathDeviation(track('eyeX', 'eyeY', 'eyeZ'), ok), 1000);
+    const eyeBeatMm = scale(pathDeviation({ t: displayBeat(t), x: ex, y: ey, z: ez }, ok), 1000);
     const lookMrad = scale(pathDeviation({ t, x: dx, y: dy, z: dz }, ok), 1000);
     const riderMm = scale(pathDeviation(track('rootX', 'rootY', 'rootZ'), ok), 1000);
     const riderMrad = scale(rotationDeviation(quat('rootQx', 'rootQy', 'rootQz', 'rootQw'), ok), 1000);
@@ -684,6 +691,8 @@ class PerfProbe {
       cameraMrad: d(cameraMrad),
       eyeMm: d(eyeMm),
       lookMrad: d(lookMrad),
+      eyeBeatMm: d(eyeBeatMm),
+      eyeBeatOver5mm: countFiniteOver(eyeBeatMm, 5),
       riderMm: d(riderMm),
       riderMrad: d(riderMrad),
       headPoseMm: d(headPoseMm),

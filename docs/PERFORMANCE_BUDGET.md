@@ -76,3 +76,23 @@ Measured by agent 11 with `PERF=1 npx playwright test perf -g benchmark`: an aut
 - Garbage while riding on high: 15.5 MB/s (15 s allocation sample, 1 run). The terrain streamer's update makes 7.3 MB/s of it and the render path 4.5 MB/s.
 - Build: index 314.3 kB (109.5 kB gzip), three.js 688.1 kB (172.5 kB gzip), globe 71.1 kB, no chunk warning.
 - Known source of judder, not measured here: the frame loop draws the latest physics step without blending, so at display rates other than 60 and 120 Hz the rider advances unevenly. Phase 1 fixes it with the FrameView blend (see INTERFACES).
+
+## Smoothness (9 December 2026)
+
+Measured by agent 11 on the same 60 s autopilot race (Matterhorn, high, headed Chromium, 1512x860 at ratio 2, 120 Hz) with `PERF=1 PERF_HEADED=1 PERF_PRESETS=high PERF_TRACE=1 STEEZ_PORT=5211 npx playwright test perf -g benchmark` against `vite preview`. The probe now records motion every frame (`summary.jitter`): each frame's distance off the straight line between its neighbours, in mm, mrad and screen px (src/performance/jitter.ts). `PERF_TRACE=1` adds a Chrome trace: GC pauses and long tasks from the moment the ride starts. `PERF_QUERY=pace=0` runs the same ride with frame pacing off.
+
+| 60 s ride, high | Runs | p50 | p95 | p99 | Worst frame | Frames over 20 ms | Long tasks in the ride | Eye on the display beat, p50 / p95 | Eye frames over 5 mm |
+|---|---|---|---|---|---|---|---|---|---|
+| Before (d0ae6db) | 2 | 8.3 ms | 8.9-9.2 ms | 9.2-9.3 ms | 57.5 ms (first ridden frame) | 1 | one 47-50 ms task | 1.35-1.48 / 13.9-19.1 mm | 1811-2554 of 7713-7722 |
+| Corridor fix | 2 | 8.3 ms | 8.9-9.2 ms | 9.3-9.4 ms | 9.4 ms | 0 | none | 1.38-1.49 / 14.2-20.5 mm | 2000-2648 of 7712-7728 |
+| Pacing off (`pace=0`), machine under load | 2 | 8.3-8.4 ms | 11.6-20.8 ms | 16.8-26.3 ms | 18.9-36 ms | 0-358 | | 1.68-2.64 / 18.0-18.9 mm | 1060-1945 of 3342-4981 |
+| Pacing on, machine under load | 4 | 8.3-9.4 ms | 9.4-19 ms | 16.7-20.8 ms | 18.8-27.9 ms | 0-115 | | 0.34-0.71 / 1.2-22.2 mm | 66-401 of 576-5906 |
+
+The eye columns count only frames in stretches with no dropped frame (every gap within two frames either side under 1.5 refreshes), judged on the display's beat (`displayBeat` in src/performance/jitter.ts), so the stamps' wobble is the only thing they measure; the probe's own `eyeBeatMm` counts every ridden frame.
+
+- The 50-58 ms hitch was the first terrain tile baked with the race corridor: `keepTree` rebuilt the corridor's lengths and segment index for every rock and tree it tested (about 35 ms of a 47-50 ms worker message on the main thread). It now builds them once per corridor list. The loading step fell from 520-566 ms to 217-256 ms.
+- GC is not a hitch on this machine: 455-636 collections a minute, 44-63 ms in all, none over 5 ms.
+- The biggest motion error was world judder from the frame stamps. Chrome stamps one frame in nine 7.4 ms after the last and the next 9.3 ms after it while the screen refreshes every 8.333 ms; the game advanced by the stamps and put the world a millisecond early, then late, up to 28 mm at 94 km/h. Judged against the stamps the camera looked smooth (eye p95 0.7 mm), so the earlier figures missed it. `FramePacer` (src/performance/framePacer.ts) snaps each gap within 1.5 ms of a whole number of refreshes onto it and pays the rounding back a tenth a frame; game time never strays more than two refreshes from wall time.
+- The last three rows ran while other work kept the GPU busy (GPU p95 33-65 ms), so their frame times are load, not the change. Frames that arrive 1.2-1.6 refreshes late pass the pacer unsnapped, because whether the screen showed them one or two refreshes after the last cannot be told from the stamps; they make the p99 that is left.
+- Fixed-step interpolation was already in place: the frame view blends the last two 120 Hz steps (position lerp, rotation nlerp, heading on the short arc), at most 12 steps a frame, a frame's time capped at 0.1 s. Over a ride 98% of frames ran one step at 120 Hz. The camera springs are exact critically damped solutions with dt and read the blended rider.
+- Still open: the camera eye sits 8-12 mm off its path on a handful of ground frames at 94 km/h (eye p99 2.7-2.9 mm against the stamps), not traced to its source; the hard floor and the rising sight lift in src/camera/camera.ts are the suspects. Pose blending (a 13 cm head pop when a grab handed over to a flip tuck) is fixed in its own commit and is otherwise agent 05's.

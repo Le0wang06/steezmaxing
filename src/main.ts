@@ -28,6 +28,7 @@ import { findStart, findSummit } from './geospatial/startPoint.ts';
 import { validateLonLat } from './geospatial/terrainSpec.ts';
 import { moveFocus, trapTab } from './ui/focus.ts';
 import { Hud } from './ui/hud.ts';
+import { FramePacer } from './performance/framePacer.ts';
 import type { PerfTap } from './performance/probe.ts';
 import { Onboarding } from './ui/onboarding.ts';
 import { MountainPicker } from './ui/picker.ts';
@@ -582,10 +583,16 @@ world.camera.position.set(0, 2000, 0);
 world.camera.lookAt(1000, 2100, 1000);
 
 let lastTime: number | null = null;
+/**
+ * Advances the game on the display's beat rather than by the wobble in the rAF stamps
+ * (src/performance/framePacer.ts). `?pace=0` turns it off, for A/B measurement of the same ride.
+ */
+const pacer = params.get('pace') === '0' ? null : new FramePacer();
 function loop(time: number): void {
-  const elapsed = lastTime === null ? 1 / 60 : (time - lastTime) / 1000;
+  const raw = lastTime === null ? 1 / 60 : (time - lastTime) / 1000;
   lastTime = time;
-  frameTimes.push(elapsed * 1000);
+  frameTimes.push(raw * 1000);
+  const elapsed = pacer ? pacer.pace(raw) : raw;
   if (frameTimes.length > 600) frameTimes.shift();
   qualityController.frame(time);
   trackGlobe();

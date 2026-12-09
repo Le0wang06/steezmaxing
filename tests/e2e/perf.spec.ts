@@ -37,6 +37,8 @@ const step = Number(process.env['PERF_STEP'] ?? 1);
 const outDir = process.env['PERF_OUT'] ?? join('test-results', 'perf');
 const label = process.env['PERF_LABEL'] ?? '';
 const trace = process.env['PERF_TRACE'] === '1';
+/** Extra query for an A/B of the same ride, such as `pace=0` (frame pacing off). */
+const extraQuery = process.env['PERF_QUERY'] ? `&${process.env['PERF_QUERY']}` : '';
 
 /** Garbage collections and long main-thread tasks in a Chrome trace (the renderer's main thread only). */
 interface TraceFindings {
@@ -223,7 +225,7 @@ test.describe('benchmark', () => {
         if (trace) await browser.startTracing(page, { path: tracePath, categories: ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'v8.gc', 'blink.user_timing'] });
         const load0 = Date.now();
         const loadAvgBefore = loadavg();
-        await page.goto(`/?peak=${peak}&autopilot=1&mode=race&quality=${preset}&perf=1`);
+        await page.goto(`/?peak=${peak}&autopilot=1&mode=race&quality=${preset}&perf=1${extraQuery}`);
         await page.waitForFunction(() => document.body.dataset['state'] === 'playing', null, { timeout: 180_000 });
         const loadMs = Date.now() - load0;
         // Ride until enough riding time is measured, restarting after each finish.
@@ -315,6 +317,8 @@ test.describe('benchmark', () => {
             screenPx: [summary.jitter.screenPx.p50, summary.jitter.screenPx.p95, summary.jitter.screenPx.p99],
             screenOver1px: summary.jitter.screenOver1px,
             eyeMm: [summary.jitter.eyeMm.p50, summary.jitter.eyeMm.p95, summary.jitter.eyeMm.p99],
+            eyeBeatMm: [summary.jitter.eyeBeatMm.p50, summary.jitter.eyeBeatMm.p95, summary.jitter.eyeBeatMm.p99, summary.jitter.eyeBeatMm.max],
+            eyeBeatOver5mm: summary.jitter.eyeBeatOver5mm,
             lookMrad: [summary.jitter.lookMrad.p50, summary.jitter.lookMrad.p95, summary.jitter.lookMrad.p99],
             cameraMrad: [summary.jitter.cameraMrad.p50, summary.jitter.cameraMrad.p95, summary.jitter.cameraMrad.p99],
             riderMm: [summary.jitter.riderMm.p50, summary.jitter.riderMm.p95, summary.jitter.riderMm.p99],
