@@ -95,7 +95,7 @@ One data file, `src/character/poses.ts`. Each pose gives: pelvis position in the
 | wipeout | 0, 0.22, -0.52 | -0.55, 0.15, 0.10 | -0.45, 0.10, 0.10 | 0 / 0 | -0.9, 0, 0.1 | 0.80 |
 | getup | 0, 0.55, -0.12 | 0.85, 0.30, 0 | 0.45, 0.25, 0 | 0 / 0 | 0 | 0.40 |
 
-Hand targets and elbow poles are in the file.
+Hand targets and elbow poles are in the file. The riding poses (ride, the two edges, brake, landing) keep their hand targets well inside the arm's 0.49 m reach, so the elbows stay bent like a rider's instead of locking straight like a mannequin's (changed 2026-12-08).
 
 ## Blend rules
 

@@ -20,7 +20,7 @@ import { jointPositions, slimBody } from '../../src/character/physique.ts';
 import { Rig } from '../../src/character/rig.ts';
 import { buildRider } from '../../src/character/riderBuild.ts';
 import { gripFrame, POLE, SKI } from '../../src/character/skiAnimator.ts';
-import { skinVisible } from '../../src/character/wardrobe.ts';
+import { FACE_OPEN, skinVisible } from '../../src/character/wardrobe.ts';
 import { PHYS, SKI_PHYS } from '../../src/physics/physics.ts';
 import { loadRiderFixture } from '../../tests/unit/riderFixture.ts';
 
@@ -86,6 +86,7 @@ const reference = {
   },
   // The body triangles left uncovered: the face between the gaiter and the goggles.
   face: Array.from(exposedBodyIndex(body, skinVisible)),
+  faceOpen: FACE_OPEN,
   skinTexture: 'skin.jpg',
   soles,
   grips,

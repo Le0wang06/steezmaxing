@@ -2,7 +2,7 @@
 // pose from the studio, turntables of the gear alone, and the chase camera in a real autopilot
 // run on a paused clock (deterministic frames). Only runs with GSTILLS_DIR set:
 //   GSTILLS_DIR=/path GSTILLS_TAG=before STEEZ_PORT=5187 npx playwright test gear-stills
-// GSTILLS_ONLY=board,ski,turntable,chase picks the groups (default: all four).
+// GSTILLS_ONLY=board,ski,turntable,dressed,quarter,chase picks the groups (default: all six).
 
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -10,7 +10,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 const dir = process.env['GSTILLS_DIR'];
 const tag = process.env['GSTILLS_TAG'] ?? 'after';
-const only = (process.env['GSTILLS_ONLY'] ?? 'board,ski,turntable,chase').split(',');
+const only = (process.env['GSTILLS_ONLY'] ?? 'board,ski,turntable,dressed,quarter,chase').split(',');
 
 const BOARD_POSES = ['ride', 'heelside', 'toeside', 'tuck', 'brake', 'charge', 'grab', 'method', 'landing', 'wipeout', 'getup'];
 const SKI_POSES = ['neutral', 'carveLeft', 'carveRight', 'tuck', 'plough', 'hockey', 'plant', 'charge', 'pop', 'air', 'safety', 'mute', 'tail', 'landing', 'wipeout', 'getup'];
@@ -77,6 +77,61 @@ test('turntables of the gear alone', async ({ page }) => {
       await studio(page, `${at}&focus=feet&orbit=45&dist=1.1&lift=0.4`, `${prefix}-${discipline}-feet`);
       await studio(page, `${at}&focus=feet&orbit=160&dist=1.1&lift=0.3`, `${prefix}-${discipline}-feet-back`);
     }
+  }
+  expect(errors).toEqual([]);
+});
+
+test('turntables of the dressed rider', async ({ page }) => {
+  test.skip(!only.includes('dressed'));
+  mkdirSync(dir as string, { recursive: true });
+  const errors = watchErrors(page);
+  for (const [discipline, pose] of [
+    ['snowboard', 'ride'],
+    ['ski', 'neutral'],
+  ] as const) {
+    for (let a = 0; a < 360; a += 45) {
+      await studio(page, `discipline=${discipline}&pose=${pose}&orbit=${a}&dist=3&ty=0.9&lift=0.25&fov=38`, `dressed-${discipline}-${String(a).padStart(3, '0')}`);
+    }
+    await studio(page, `discipline=${discipline}&pose=${pose}&focus=head&orbit=60&dist=1.6&lift=0.1&fov=17`, `dressed-${discipline}-head`);
+    await studio(page, `discipline=${discipline}&pose=${pose}&focus=hands&orbit=100&dist=1.8&lift=0.2&fov=28`, `dressed-${discipline}-hands`);
+  }
+  expect(errors).toEqual([]);
+});
+
+/**
+ * Studio poses from behind and above, as the chase camera sees them once it frames the rider at about a
+ * quarter of the frame height (1080 p, 62 degree field of view, 5.4 m back, 1.7 m up).
+ */
+const QUARTER: ReadonlyArray<readonly [string, string]> = [
+  ['snowboard', 'heelside'],
+  ['snowboard', 'toeside'],
+  ['snowboard', 'tuck'],
+  ['snowboard', 'grab'],
+  ['snowboard', 'method'],
+  ['snowboard', 'landing'],
+  ['ski', 'carveRight'],
+  ['ski', 'mute'],
+];
+
+test('quarter-frame chase stills', async ({ page }) => {
+  test.skip(!only.includes('quarter'));
+  mkdirSync(dir as string, { recursive: true });
+  const errors = watchErrors(page);
+  for (const [discipline, pose] of QUARTER) {
+    await studio(page, `discipline=${discipline}&pose=${pose}&orbit=250&dist=5.4&lift=1.7&ty=0.7&fov=62`, `quarter-${discipline}-${pose}`);
+  }
+  expect(errors).toEqual([]);
+});
+
+/** GSTILLS_SHOTS="name:query;name:query" takes any other studio shots (studio.ts lists the parameters). */
+test('named studio shots', async ({ page }) => {
+  const shots = (process.env['GSTILLS_SHOTS'] ?? '').split(';').filter((s) => s.includes(':'));
+  test.skip(shots.length === 0, 'set GSTILLS_SHOTS');
+  mkdirSync(dir as string, { recursive: true });
+  const errors = watchErrors(page);
+  for (const shot of shots) {
+    const at = shot.indexOf(':');
+    await studio(page, shot.slice(at + 1), shot.slice(0, at));
   }
   expect(errors).toEqual([]);
 });

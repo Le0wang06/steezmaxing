@@ -29,6 +29,7 @@ import { Document, NodeIO, type Accessor, type Material, type Node, type TypedAr
 import { EXTMeshoptCompression, KHRMeshQuantization } from '@gltf-transform/extensions';
 import { quantize, reorder, simplify, weld } from '@gltf-transform/functions';
 import { MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer';
+import { PALETTE } from '../../src/character/palette.ts';
 
 type V3 = [number, number, number];
 
@@ -62,70 +63,73 @@ interface Finish {
   readonly coat?: number;
 }
 
-/** The colourway of src/character/riderLook.ts, per Blender material name. */
-const MUSTARD = '#e3a933';
-const SLATE = '#2b323c';
+/** The colourway of src/character/palette.ts, per Blender material name. */
+const ACCENT = PALETTE.accent;
+const DARK = PALETTE.dark;
 const FINISHES: Readonly<Record<string, Finish>> = {
-  helmet_shell: { color: '#30353c', rough: 0.4, coat: 0.6 },
-  helmet_rim: { color: '#1b1d21', rough: 0.55 },
-  helmet_liner: { color: '#2a2d31', rough: 0.95 },
-  helmet_vent: { color: '#0e0f11', rough: 0.8 },
-  helmet_pad: { color: '#1d1f22', rough: 0.95 },
-  helmet_clip: { color: MUSTARD, rough: 0.45, coat: 0.3 },
-  goggle_frame: { color: '#202328', rough: 0.55, coat: 0.15 },
-  goggle_foam: { color: '#141518', rough: 1 },
-  goggle_strap: { color: MUSTARD, rough: 0.85 },
-  goggle_strap_edge: { color: '#2a2622', rough: 0.85 },
-  goggle_slider: { color: '#bfc4ca', rough: 0.3, metal: 0.9 },
-  glove_shell: { color: '#1c1e21', rough: 0.62 },
-  glove_leather: { color: '#4b4440', rough: 0.78 },
-  glove_cuff: { color: '#25282c', rough: 0.7 },
-  glove_lining: { color: '#101113', rough: 1 },
-  glove_pad: { color: '#30343a', rough: 0.55 },
-  glove_strap: { color: '#121315', rough: 0.75 },
-  glove_tab: { color: MUSTARD, rough: 0.6 },
-  boot_upper: { color: '#2e2622', rough: 0.68 },
-  boot_rubber: { color: '#17181a', rough: 0.7 },
-  boot_panel: { color: SLATE, rough: 0.68 },
-  boot_collar: { color: '#1d1f22', rough: 0.85 },
-  boot_outsole: { color: '#1a1b1d', rough: 0.9 },
-  boot_midsole: { color: '#a19c94', rough: 0.8 },
-  boot_tongue: { color: SLATE, rough: 0.75 },
-  boot_lace: { color: '#b98c55', rough: 0.85 },
+  // A matte shell in the jacket colour: a glossy one read as a plastic toy with a hot spot from the
+  // sun, and a black one merged with the gaiter and the yoke into one dark mass round the head.
+  helmet_shell: { color: PALETTE.jacket, rough: 0.66 },
+  helmet_rim: { color: '#121316', rough: 0.7 },
+  helmet_liner: { color: '#26282c', rough: 0.95 },
+  // Vent floors a deep shade of the shell, so they read as recessed slots, not black holes.
+  helmet_vent: { color: '#14245c', rough: 0.8 },
+  helmet_pad: { color: '#18191c', rough: 0.95 },
+  helmet_clip: { color: ACCENT, rough: 0.45, coat: 0.3 },
+  goggle_frame: { color: '#141518', rough: 0.5, coat: 0.15 },
+  goggle_foam: { color: '#101113', rough: 1 },
+  goggle_strap: { color: ACCENT, rough: 0.85 },
+  goggle_strap_edge: { color: '#141518', rough: 0.85 },
+  goggle_slider: { color: '#2a2c31', rough: 0.6 },
+  glove_shell: { color: DARK, rough: 0.72 },
+  glove_leather: { color: '#38342f', rough: 0.82 },
+  glove_cuff: { color: '#17181b', rough: 0.78 },
+  glove_lining: { color: '#0e0f11', rough: 1 },
+  glove_pad: { color: '#30333a', rough: 0.55 },
+  glove_strap: { color: '#101113', rough: 0.75 },
+  glove_tab: { color: ACCENT, rough: 0.6 },
+  boot_upper: { color: '#202125', rough: 0.72 },
+  boot_rubber: { color: '#131416', rough: 0.75 },
+  boot_panel: { color: PALETTE.jacket, rough: 0.68 },
+  boot_collar: { color: '#18191c', rough: 0.88 },
+  boot_outsole: { color: '#151618', rough: 0.9 },
+  boot_midsole: { color: '#d8d4cb', rough: 0.8 },
+  boot_tongue: { color: '#17181b', rough: 0.78 },
+  boot_lace: { color: ACCENT, rough: 0.85 },
   boot_metal: { color: '#9ea3a9', rough: 0.35, metal: 1 },
   boot_boa: { color: '#141517', rough: 0.4, coat: 0.5 },
-  boot_boa_ring: { color: MUSTARD, rough: 0.4, coat: 0.4 },
-  skiboot_shell: { color: '#ecebe7', rough: 0.22, coat: 0.7 },
-  skiboot_cuff: { color: SLATE, rough: 0.28, coat: 0.6 },
+  boot_boa_ring: { color: ACCENT, rough: 0.4, coat: 0.4 },
+  skiboot_shell: { color: '#ecebe7', rough: 0.3, coat: 0.5 },
+  skiboot_cuff: { color: PALETTE.jacket, rough: 0.32, coat: 0.5 },
   skiboot_liner: { color: '#1d1f22', rough: 0.9 },
   skiboot_sole: { color: '#1d1f22', rough: 0.85 },
   skiboot_metal: { color: '#b7bcc2', rough: 0.3, metal: 1 },
-  skiboot_buckle: { color: MUSTARD, rough: 0.35, metal: 0.6, coat: 0.3 },
+  skiboot_buckle: { color: ACCENT, rough: 0.35, metal: 0.6, coat: 0.3 },
   skiboot_strap: { color: '#121315', rough: 0.8 },
-  binding_base: { color: '#2a2f36', rough: 0.5, coat: 0.12 },
-  binding_pedal: { color: '#1a1c1f', rough: 0.85 },
-  binding_frame: { color: '#2a2f36', rough: 0.5, coat: 0.12 },
-  binding_highback: { color: '#23272d', rough: 0.5, coat: 0.12 },
-  binding_highback_pad: { color: '#3a3f46', rough: 0.9 },
-  binding_strap: { color: '#1b1d21', rough: 0.6 },
-  binding_toestrap: { color: '#1b1d21', rough: 0.55 },
-  binding_ratchet: { color: MUSTARD, rough: 0.35, metal: 0.7 },
+  binding_base: { color: '#18191c', rough: 0.55, coat: 0.1 },
+  binding_pedal: { color: '#121315', rough: 0.85 },
+  binding_frame: { color: '#18191c', rough: 0.55, coat: 0.1 },
+  binding_highback: { color: '#18191c', rough: 0.55, coat: 0.1 },
+  binding_highback_pad: { color: '#2c2e33', rough: 0.9 },
+  binding_strap: { color: '#141518', rough: 0.65 },
+  binding_toestrap: { color: '#141518', rough: 0.6 },
+  binding_ratchet: { color: ACCENT, rough: 0.35, metal: 0.6 },
   board_edge: { color: '#b9bcc0', rough: 0.25, metal: 0.85 },
-  board_sidewall: { color: '#d9dce1', rough: 0.45 },
-  board_top_edge: { color: '#18243b', rough: 0.4, coat: 0.3 },
-  ski_top: { color: '#ffffff', rough: 0.24, coat: 0.6 },
+  board_sidewall: { color: '#141518', rough: 0.45 },
+  board_top_edge: { color: '#141518', rough: 0.4, coat: 0.3 },
+  ski_top: { color: '#ffffff', rough: 0.3, coat: 0.5 },
   ski_base: { color: '#15171b', rough: 0.5 },
   ski_edge: { color: '#b9bcc0', rough: 0.25, metal: 0.85 },
-  ski_sidewall: { color: '#d9dce1', rough: 0.4 },
+  ski_sidewall: { color: '#141518', rough: 0.4 },
   skibinding_plate: { color: '#5b636e', rough: 0.45, metal: 0.4 },
-  skibinding_body: { color: '#2a2f36', rough: 0.45, coat: 0.2 },
+  skibinding_body: { color: '#1c1e22', rough: 0.45, coat: 0.2 },
   skibinding_accent: { color: '#ecebe7', rough: 0.35, coat: 0.4 },
   skibinding_metal: { color: '#b7bcc2', rough: 0.3, metal: 1 },
-  skibinding_lever: { color: MUSTARD, rough: 0.4, coat: 0.3 },
-  pole_grip_cap: { color: MUSTARD, rough: 0.5 },
+  skibinding_lever: { color: ACCENT, rough: 0.4, coat: 0.3 },
+  pole_grip_cap: { color: ACCENT, rough: 0.5 },
   pole_grip: { color: '#1b1d21', rough: 0.75 },
   pole_shaft: { color: '#c4c9d0', rough: 0.3, metal: 1 },
-  pole_basket: { color: MUSTARD, rough: 0.55 },
+  pole_basket: { color: ACCENT, rough: 0.55 },
   pole_tip: { color: '#9ea3a9', rough: 0.35, metal: 1 },
   pole_strap: { color: '#1b1d21', rough: 0.8 },
 };
@@ -259,12 +263,12 @@ const LEG = (s: 'l' | 'r'): string[] => [`thigh_${s}`, `calf_${s}`, `foot_${s}`,
 
 /** Hood outline and the jacket hem (tools/character/blender/folds.py HOOD_W and JACKET_HEM). */
 const HOOD_W: ReadonlyArray<readonly [number, number]> = [
-  [1.3, 0.015],
-  [1.33, 0.06],
-  [1.38, 0.105],
-  [1.44, 0.135],
-  [1.5, 0.148],
-  [1.545, 0.135],
+  [1.3, 0.018],
+  [1.33, 0.07],
+  [1.37, 0.12],
+  [1.42, 0.155],
+  [1.48, 0.166],
+  [1.53, 0.148],
 ];
 function hoodWidth(y: number): number {
   const first = HOOD_W[0] as readonly [number, number];
@@ -280,7 +284,7 @@ function hoodWidth(y: number): number {
 /** How much of the hood a jacket point is: 1 inside it, 0 on the collar, the back and the sleeves. */
 function hoodWeight(p: V3): number {
   const [x, y, z] = p;
-  return (1 - smoothstep(-0.01, 0.012, Math.abs(x) - hoodWidth(y))) * smoothstep(-0.07, -0.11, z) * smoothstep(1.28, 1.3, y) * (1 - smoothstep(1.54, 1.56, y));
+  return (1 - smoothstep(-0.01, 0.012, Math.abs(x) - hoodWidth(y))) * smoothstep(-0.07, -0.11, z) * smoothstep(1.28, 1.3, y) * (1 - smoothstep(1.525, 1.545, y));
 }
 const JACKET_HEM = [0.795, 0.09] as const;
 

@@ -22,28 +22,13 @@ import {
   type WebGLRenderer,
 } from 'three';
 
-/**
- * Colourway: a warm ember jacket and olive pants read against white snow and
- * blue sky. The modelled gear's finishes (tools/character/build-gear-model.ts) use the
- * same slate, mustard and ember.
- */
-export const PALETTE = {
-  ember: '#d4562a',
-  slate: '#2b323c',
-  mustard: '#e3a933',
-  olive: '#4a5538',
-  oliveDark: '#3a4430',
-  scuff: '#1d1f22',
-  gaiter: '#8f949a',
-  lens: '#ef7a1c',
-  skin: '#ffffff',
-} as const;
+import { PALETTE } from './palette.ts';
 
 /** Garment kinds in the merged clothes mesh (the _cloth attribute's w x 4). */
 export const KIND = { pants: 1, jacket: 2, gaiter: 4 } as const;
 
 /** Full scale of the fold height map in metres: texel value v is a height of (v - 0.5) x 2 x this (garments.py H_SCALE). */
-export const FABRIC_HEIGHT_SCALE = 0.008;
+export const FABRIC_HEIGHT_SCALE = 0.01;
 
 function srgb(hex: string): string {
   const c = new Color(hex);
@@ -71,10 +56,24 @@ float sNoise(vec3 x) {
              mix(mix(sHash(i + vec3(0, 0, 1)), sHash(i + vec3(1, 0, 1)), f.x), mix(sHash(i + vec3(0, 1, 1)), sHash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
 }
 
-// A thin line where d crosses zero, antialiased by screen-space size.
+// A thin line where d crosses zero, antialiased by screen-space size (for the bump).
 float seam(float d, float width) {
   float w = max(fwidth(d), 1e-5);
   return 1.0 - smoothstep(width, width + w * 1.5, abs(d));
+}
+
+// A thin printed or stitched line: like seam(), but it fades out once it is thinner than a pixel
+// instead of spreading into a dark band at a distance.
+float fine(float d, float width) {
+  float w = max(fwidth(d), 1e-5);
+  return (1.0 - smoothstep(width, width + w * 1.5, abs(d))) * clamp(2.0 * width / w, 0.0, 1.0);
+}
+
+// A seam: the bump of the joined panels, and a darker line with a row of topstitching either side.
+void stitched(float d, float gate, inout vec3 col, inout float h) {
+  h -= seam(d, 0.0018) * gate;
+  float lines = 0.55 * fine(d, 0.0009) + 0.4 * fine(abs(d) - 0.0045, 0.0005);
+  col *= 1.0 - lines * gate;
 }
 
 // Distance from p to the segment a-b.
@@ -88,50 +87,68 @@ float segDist(vec2 p, vec2 a, vec2 b) {
 void garment(float kind, vec3 p, out vec3 col, out float rough, out float h) {
   float ax = abs(p.x);
   h = 0.0;
+  // Matte nylon is never one roughness: a slow drift where it has been worn and rubbed.
+  float wear = sNoise(p * 7.0) - 0.5;
   if (kind < 1.5) {
-    // Pants: olive, articulated knee panels, a black scuff guard above the hem (which drops at the back).
-    col = ${srgb(PALETTE.olive)};
-    rough = 0.8;
-    float knee = step(0.4, p.y) * step(p.y, 0.6) * step(-0.01, p.z);
-    col = mix(col, ${srgb(PALETTE.oliveDark)}, knee);
-    h -= seam(p.y - 0.4, 0.002) * step(-0.01, p.z) + seam(p.y - 0.6, 0.002) * step(-0.01, p.z);
+    // Pants: charcoal, articulated knee panels, a scuff guard above the hem (which drops at the back).
+    col = ${srgb(PALETTE.pants)};
+    rough = 0.86 + 0.1 * wear;
+    float front = step(-0.01, p.z);
+    col = mix(col, ${srgb(PALETTE.pantsPanel)}, step(0.4, p.y) * step(p.y, 0.6) * front);
+    stitched(p.y - 0.4, front, col, h);
+    stitched(p.y - 0.6, front, col, h);
     float guardTop = 0.095 + 0.32 * (p.z + 0.08) + 0.07;
     col = mix(col, ${srgb(PALETTE.scuff)}, 1.0 - smoothstep(guardTop - 0.003, guardTop, p.y));
-    h -= seam(p.y - guardTop, 0.002);
-    h -= seam(p.x, 0.0015) * step(0.8, p.y);
+    stitched(p.y - guardTop, 1.0, col, h);
+    // Cargo pocket on the outside of each thigh (folds.py stands it off the leg in the mesh): a
+    // dark flap and stitched edges.
+    float pocket = step(0.16, ax) * (1.0 - smoothstep(0.05, 0.053, abs(p.z - 0.02))) * step(0.55, p.y) * step(p.y, 0.708);
+    col = mix(col, ${srgb(PALETTE.pantsPanel)}, pocket * step(0.672, p.y));
+    stitched(p.y - 0.551, pocket, col, h);
+    stitched(abs(p.z - 0.02) - 0.051, step(0.16, ax) * step(0.55, p.y) * step(p.y, 0.708), col, h);
+    // Centre seam of the seat and fly, and the outseam down each leg.
+    stitched(p.x, step(0.8, p.y), col, h);
+    stitched(p.z + 0.036, step(0.17, ax) * step(p.y, 0.8), col, h);
   } else if (kind < 2.5) {
-    // Jacket: ember body, slate yoke and sleeve tops, slate cuffs and hem band, mustard zip.
-    col = ${srgb(PALETTE.ember)};
-    rough = 0.66;
-    float yokeLine = 1.385 - 0.09 * smoothstep(0.0, 0.2, ax);
-    // Slate over the shoulder caps only; the sleeves stay ember so the colour reads from any side.
-    float sleeveTop = step(0.22, ax) * step(ax, 0.36) * step(1.447, p.y);
-    float yoke = max(step(yokeLine, p.y) * step(ax, 0.22), sleeveTop);
-    col = mix(col, ${srgb(PALETTE.slate)}, yoke);
-    h -= seam(p.y - yokeLine, 0.0018) * step(ax, 0.22) + seam(p.y - 1.447, 0.0018) * step(0.22, ax) * step(ax, 0.36) + seam(ax - 0.36, 0.0018) * step(1.447, p.y);
-    // Slate cuffs where the sleeves bunch into the gauntlets, and the drawcord hem band.
-    float cuff = smoothstep(0.528, 0.532, ax);
+    // Jacket: body and sleeves in the main colour; a chevron yoke over the chest, back and dropped
+    // shoulders, the hood, the cuffs and the hem band dark; accent zip tape, piping and drawcord ends.
+    col = ${srgb(PALETTE.jacket)};
+    rough = 0.8 + 0.1 * wear;
+    float sleeve = smoothstep(0.248, 0.252, ax) * step(1.3, p.y);
+    float yokeLine = 1.3 + 0.075 * smoothstep(0.0, 0.2, ax);
+    float yoke = step(yokeLine, p.y) * (1.0 - sleeve);
+    // The cuff band: the last 3.7 cm of the sleeve (garments.py SLEEVE_END = 0.622).
+    float cuff = smoothstep(0.583, 0.587, ax);
     float hemA = p.y - (0.795 + 0.09 * p.z);
     float hem = (1.0 - smoothstep(0.029, 0.032, hemA)) * (1.0 - step(0.25, ax));
-    col = mix(col, ${srgb(PALETTE.slate)}, max(cuff, hem));
-    h -= seam(ax - 0.53, 0.002);
+    col = mix(col, ${srgb(PALETTE.yoke)}, max(max(yoke, cuff), hem));
+    // Accent piping under the yoke seam, then the seams themselves.
+    col = mix(col, ${srgb(PALETTE.accent)}, fine(p.y - yokeLine + 0.005, 0.0018) * (1.0 - sleeve) * step(p.y, 1.5));
+    stitched(p.y - yokeLine, (1.0 - sleeve) * step(p.y, 1.5), col, h);
+    stitched(ax - 0.25, step(1.3, p.y), col, h);
+    stitched(ax - 0.585, 1.0, col, h);
+    stitched(hemA - 0.0305, step(ax, 0.25), col, h);
     float front = step(0.0, p.z);
-    float zipTape = (1.0 - smoothstep(0.008, 0.01, ax)) * front * step(ax, 0.2);
-    col = mix(col, ${srgb(PALETTE.mustard)}, zipTape);
-    col = mix(col, vec3(0.06), (1.0 - smoothstep(0.0025, 0.004, ax)) * front);
+    // Zip: accent tape, dark teeth.
+    col = mix(col, ${srgb(PALETTE.accent)}, (1.0 - smoothstep(0.008, 0.01, ax)) * front);
+    col = mix(col, vec3(0.05), (1.0 - smoothstep(0.0025, 0.004, ax)) * front);
     // Zips in the chest pocket (lead side) and both hand pockets, along their welts.
     float chest = segDist(p.xy, vec2(0.07, 1.365), vec2(0.095, 1.215));
-    col = mix(col, vec3(0.07), seam(chest, 0.0022) * step(0.0, p.x) * front);
+    col = mix(col, vec3(0.05), seam(chest, 0.0022) * step(0.0, p.x) * front);
     float hand = segDist(vec2(ax, p.y), vec2(0.072, 1.035), vec2(0.152, 0.875));
-    col = mix(col, vec3(0.07), seam(hand, 0.002) * front);
+    col = mix(col, vec3(0.05), seam(hand, 0.002) * front);
+    // Drawcord ends at the hem, either side of the zip.
+    float toggle = 1.0 - smoothstep(0.006, 0.0075, length(vec2(ax - 0.085, hemA - 0.012)));
+    col = mix(col, ${srgb(PALETTE.accent)}, toggle * step(0.03, p.z));
     // Side seams.
-    h -= seam(p.z + 0.01, 0.0018) * step(ax, 0.2) * step(p.y, 1.3);
+    stitched(p.z + 0.01, step(ax, 0.2) * step(p.y, 1.3), col, h);
   } else {
-    // Neck gaiter: heather knit.
+    // Neck gaiter: a dark heather rib knit.
     float knit = sNoise(p * vec3(90.0, 40.0, 90.0));
-    col = ${srgb(PALETTE.gaiter)} * (0.93 + 0.1 * knit);
-    rough = 0.92;
-    h += 0.2 * knit;
+    float rib = 0.5 + 0.5 * sin(atan(p.x, p.z + 0.02) * 70.0);
+    col = ${srgb(PALETTE.gaiter)} * (0.88 + 0.16 * knit + 0.08 * rib);
+    rough = 0.95;
+    h += 0.2 * knit + 0.25 * rib;
   }
 }
 `;
@@ -146,6 +163,9 @@ export interface FabricMaterial {
     readonly uHood: { value: Vector3 };
     /** How far the hem flares out from the body, metres. */
     readonly uFlare: { value: number };
+    /** The front of the hem's tent over the left and right thighs, in the pelvis' bind frame, metres. */
+    readonly uTentL: { value: Vector3 };
+    readonly uTentR: { value: Vector3 };
   };
 }
 
@@ -156,16 +176,18 @@ export interface FabricMaterial {
  * _cloth attribute, and the hem and hood swung by `swing` before skinning.
  */
 export function createFabricMaterial(envMap: Texture | null, foldHeight: Texture): FabricMaterial {
-  const swing = { uHem: { value: new Vector3() }, uHood: { value: new Vector3() }, uFlare: { value: 0 } };
+  const swing = { uHem: { value: new Vector3() }, uHood: { value: new Vector3() }, uFlare: { value: 0 }, uTentL: { value: new Vector3() }, uTentR: { value: new Vector3() } };
+  // Matte nylon: rough, and a faint sheen tinted by the cloth itself (set per fragment below). A white
+  // sheen at 0.45 used to turn every colour pale and satin-shiny.
   const mat = new MeshPhysicalMaterial({
     color: 0xffffff,
-    roughness: 0.7,
+    roughness: 0.85,
     metalness: 0,
-    sheen: 0.45,
-    sheenRoughness: 0.55,
-    sheenColor: new Color('#fff3e6'),
+    sheen: 0.3,
+    sheenRoughness: 0.8,
+    sheenColor: new Color('#ffffff'),
     envMap,
-    envMapIntensity: 0.55,
+    envMapIntensity: 0.4,
     side: DoubleSide,
   });
   mat.name = 'rider-fabric';
@@ -175,11 +197,11 @@ export function createFabricMaterial(envMap: Texture | null, foldHeight: Texture
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
-        '#include <common>\nattribute vec4 _cloth;\nuniform vec3 uHem;\nuniform vec3 uHood;\nuniform float uFlare;\nvarying float vKind;\nvarying float vAo;\nvarying vec3 vRest;\nvarying vec2 vClothUv;',
+        '#include <common>\nattribute vec4 _cloth;\nuniform vec3 uHem;\nuniform vec3 uHood;\nuniform float uFlare;\nuniform vec3 uTentL;\nuniform vec3 uTentR;\nvarying float vKind;\nvarying float vAo;\nvarying vec3 vRest;\nvarying vec2 vClothUv;',
       )
       .replace(
         '#include <begin_vertex>',
-        '#include <begin_vertex>\nvKind = floor(_cloth.w * 4.0 + 0.5);\nvAo = _cloth.x;\nvRest = position;\nvClothUv = uv;\n// The hem swings and flares out from the torso axis (x = 0, z = -0.02); the hood swings.\nvec3 flareDir = normalize(vec3(position.x, 0.0, position.z + 0.02) + vec3(0.0, 0.0, 1e-4));\ntransformed += _cloth.y * (uHem + uFlare * flareDir) + _cloth.z * uHood;',
+        '#include <begin_vertex>\nvKind = floor(_cloth.w * 4.0 + 0.5);\nvAo = _cloth.x;\nvRest = position;\nvClothUv = uv;\n// The hem swings and flares out from the torso axis (x = 0, z = -0.02); the hood swings.\nvec3 flareDir = normalize(vec3(position.x, 0.0, position.z + 0.02) + vec3(0.0, 0.0, 1e-4));\ntransformed += _cloth.y * (uHem + uFlare * flareDir) + _cloth.z * uHood;\n// The front of the hem tents over each thigh (left at +x), blended across the zip.\ntransformed += _cloth.y * smoothstep(-0.07, 0.04, position.z) * mix(uTentR, uTentL, smoothstep(-0.05, 0.05, position.x));',
       );
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${FABRIC_GLSL}`)
@@ -195,9 +217,10 @@ export function createFabricMaterial(envMap: Texture | null, foldHeight: Texture
         vec2 foldD = vec2(texture2D(uFoldHeight, vClothUv + dSTdx).x - fold0, texture2D(uFoldHeight, vClothUv + dSTdy).x - fold0) * ${(2 * FABRIC_HEIGHT_SCALE).toFixed(4)};
         // Fold valleys a little darker, crowns a little glossier, where cloth rubs.
         float cavity = clamp(foldH / 0.005, -1.0, 1.0);
-        vec4 diffuseColor = vec4( gCol * mix(0.55, 1.0, vAo) * (1.0 + 0.12 * cavity), opacity );`,
+        vec4 diffuseColor = vec4( gCol * mix(0.45, 1.0, vAo) * (1.0 + 0.2 * cavity), opacity );`,
       )
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = gRough - 0.06 * max(cavity, 0.0);')
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(gRough - 0.08 * max(cavity, 0.0), 0.0, 1.0);')
+      .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\n#ifdef USE_SHEEN\nmaterial.sheenColor = sheenColor * gCol;\n#endif')
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
@@ -214,26 +237,45 @@ export function createFabricMaterial(envMap: Texture | null, foldHeight: Texture
       )
       .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= mix(0.45, 1.0, vAo);');
   };
-  mat.customProgramCacheKey = () => 'rider-fabric-v4';
+  mat.customProgramCacheKey = () => 'rider-fabric-v6';
   return { material: mat, swing };
 }
 
-/** Mirrored goggle lens: a warm gold mirror coating over a dark lens. */
+/** Bind-pose height of the lens opening's bottom and top (tools/character/blender/head_gear.py GOGGLE_Y +- OPEN_HH). */
+const LENS_Y = [1.669, 1.741] as const;
+
+/**
+ * Mirrored goggle lens: a gradient mirror coating, deep red at the top running into gold at the
+ * bottom, as fire-iridium lenses are. The coating's colour multiplies what it reflects, mostly pale
+ * snow and horizon, so a single mid orange read as flat salmon; the gradient keeps it a mirror.
+ */
 export function createLensMaterial(envMap: Texture | null): MeshPhysicalMaterial {
   const mat = new MeshPhysicalMaterial({
-    color: new Color(PALETTE.lens),
+    color: 0xffffff,
     metalness: 1,
-    roughness: 0.06,
-    clearcoat: 1,
-    clearcoatRoughness: 0.02,
-    iridescence: 0.85,
-    iridescenceIOR: 1.6,
-    iridescenceThicknessMinimum: 300,
-    iridescenceThicknessMaximum: 700,
+    roughness: 0.1,
+    clearcoat: 0.4,
+    clearcoatRoughness: 0.08,
     envMap,
-    envMapIntensity: 2.2,
+    envMapIntensity: 1.5,
   });
   mat.name = 'rider-lens';
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying float vLensY;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLensY = position.y;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vLensY;')
+      .replace(
+        'vec4 diffuseColor = vec4( diffuse, opacity );',
+        `float lensT = smoothstep(${LENS_Y[0].toFixed(3)}, ${LENS_Y[1].toFixed(3)}, vLensY);
+        vec4 diffuseColor = vec4( mix(${srgb(PALETTE.lensLow)}, ${srgb(PALETTE.lens)}, lensT), opacity );`,
+      )
+      // A mirror catches the sun as a highlight far brighter than anything round it, which blooms
+      // into a white star when the lens turns edge-on (the brake pose, seen from behind). Cap it.
+      .replace('#include <opaque_fragment>', 'outgoingLight = min(outgoingLight, vec3(1.1));\n#include <opaque_fragment>');
+  };
+  mat.customProgramCacheKey = () => 'rider-lens-v3';
   return mat;
 }
 

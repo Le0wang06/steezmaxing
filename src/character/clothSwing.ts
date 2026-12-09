@@ -3,7 +3,10 @@
 // the rider's body does that the cloth does not: the anchor's acceleration
 // (a landing drops the hem, freefall lets it float, a hard edge change swings
 // it out), the wind of the rider's own speed (the hem and hood stream back,
-// fluttering), and spin (the hem flares out from the body).
+// fluttering), and spin (the hem flares out from the body). The front of the
+// hem also tents over each thigh as it swings forward (a kinematic offset, no
+// spring): the jacket follows the pelvis only, so without it the pants' thighs
+// push through the hem whenever the hips flex.
 //
 // The fabric shader adds the offsets before skinning, weighted per vertex by
 // the swing weights baked into the _cloth attribute, so they are expressed in
@@ -31,6 +34,23 @@ export const HOOD_SPRING: SwingSpring = { freq: 1.8, damping: 0.3, max: 0.06, dr
 /** The hem's flare per (rad/s)^2 of spin, metres, and its cap. */
 const FLARE_PER_SPIN2 = 0.0011;
 const FLARE_MAX = 0.05;
+/** How far the front of the hem tents forward and up over a thigh swung fully forward, metres. */
+export const HEM_TENT = { forward: 0.2, up: 0.06 } as const;
+const THIGH_BIND_DIR = new Vector3(0, -1, 0);
+const tentQ = new Quaternion();
+
+/**
+ * The tent of the hem's front over one thigh, in the pelvis' bind frame: zero
+ * while the thigh hangs straight down from the pelvis or swings back, growing
+ * with the sine of its swing forward. Rotations are each bone's from its bind
+ * pose to now, in the same (model) space.
+ */
+export function hemTent(pelvis: Quaternion, thigh: Quaternion, out: Vector3): Vector3 {
+  const d = out.copy(THIGH_BIND_DIR).applyQuaternion(tentQ.copy(pelvis).invert().multiply(thigh));
+  const forward = Math.max(0, Math.min(1, d.z));
+  return out.set(0, HEM_TENT.up * forward, HEM_TENT.forward * forward);
+}
+
 /** Accelerations beyond this are clamped (teleports, restarts, single-frame spikes), m/s^2. */
 const MAX_ACCEL = 45;
 /** An anchor that lands further than this from where its last velocity was taking it was teleported (a restart, a respawn): the cloth starts at rest. */

@@ -41,11 +41,18 @@ PART = {'jacket': 1, 'pants': 2, 'gaiter': 3}
 
 # Height map: stored as 0.5 + h / (2 * H_SCALE), so H_SCALE metres is full scale
 # (src/character/riderLook.ts decodes it with the same scale).
-H_SCALE = 0.008
+H_SCALE = 0.01
 ATLAS = 1024
 
 # Game-mesh budgets, in QuadriFlow quads.
-QUADS = {'jacket': 5200, 'pants': 3600}
+QUADS = {'jacket': 6000, 'pants': 3600}
+
+# Sleeve radius floor by |x| along the arm: full from the dropped shoulder, ending over the
+# glove's gauntlet (its open cuff is about 0.068 m round at |x| 0.566). SLEEVE_END is the cuff's cut.
+SLEEVE_STYLE = ([0.15, 0.22, 0.30, 0.40, 0.46, 0.52, 0.56, 0.60, 0.645], [0.090, 0.097, 0.094, 0.089, 0.087, 0.087, 0.086, 0.084, 0.082])
+SLEEVE_END = 0.622
+# The collar's cut at the back (it rises 0.16 m per metre forward): low enough to show the chin.
+COLLAR_TOP = 1.565
 
 
 # ---------------------------------------------------------------- profiles
@@ -385,11 +392,12 @@ class Garments:
             R = fill_empty(tube.profile(b, 0.012, lambda p, i, sx=sx: p[:, 0] * sx > 0.015))
             Rb = tube.profile(boots[boots[:, 0] * sx > 0], 0.01)
             R = np.maximum(smooth_theta(R, 3), Rb + 0.012)
-            R = drape(R, 0.024, 0.16, 0.5, step)
+            R = drape(R, 0.03, 0.12, 0.5, step)
             y = ys[:, None]
             th = tube.th[None, :]
-            # Baggy: never under these radii, flared over the boots, fuller in front of the shin.
-            floor = 0.084 + 0.012 * sstep(0.62, 0.80, y) + 0.006 * (1 - sstep(0.12, 0.34, y))
+            # Baggy: never under these radii (a wide, nearly straight leg), flared over the boots,
+            # fuller in front of the shin.
+            floor = 0.097 + 0.01 * sstep(0.62, 0.80, y) + 0.008 * (1 - sstep(0.12, 0.34, y))
             floor = floor * (1 + 0.07 * np.maximum(0, np.sin(th)) * (1 - sstep(0.3, 0.6, y)))
             R = smooth_rows(smooth_theta(np.maximum(R, floor), 4), 6)
             tube.R = R
@@ -426,14 +434,21 @@ class Garments:
 
         R = smooth_theta(fill_empty(tube.profile(b, 0.012, torso_mask)), 3)
         y = ys[:, None]
-        ease = 0.026 + 0.010 * (1 - sstep(0.95, 1.25, y))
-        R = drape(R, ease, 0.10, 0.35, step)
+        # Oversized: a lot of ease, most of it below the chest, and it hangs almost straight down
+        # from the chest and shoulder blades (a boxy cut, not a fitted waist).
+        ease = 0.04 + 0.016 * (1 - sstep(0.95, 1.25, y))
+        R = drape(R, ease, 0.05, 0.35, step)
+        # Boxier in section: fuller at the four corners than a round tube.
+        R = R * (1 + 0.05 * np.sin(2 * tube.th)[None, :] ** 2)
+        # Square shoulders: the shoulder seam runs out level from the collar to the dropped shoulder
+        # instead of sloping into the neck, so the rider stands tall in the jacket, not hunched in it.
+        R = R + 0.03 * np.cos(tube.th)[None, :] ** 2 * band(y, 1.33, 1.39, 1.45, 1.49)
         # Clear the pants wherever they overlap.
         for i, yy in enumerate(ys):
             k = int(round((yy - self.hip.c[0, 1]) / 0.01))
             if 0 <= k < self.hip.n:
-                R[i] = np.maximum(R[i], self.hip.R[k] + 0.016)
-        R = drape(R, 0.0, 0.10, 0.35, step)
+                R[i] = np.maximum(R[i], self.hip.R[k] + 0.016 + 0.01 * np.maximum(0, np.sin(tube.th)))
+        R = drape(R, 0.0, 0.05, 0.35, step)
         # The hem blouses over its drawcord: fuller above the band, gathered at it.
         R = R * (1 + 0.03 * band(y, 0.80, 0.85, 0.89, 0.96)) - 0.005 * band(y, 0.76, 0.78, 0.815, 0.83)
         R = smooth_rows(smooth_theta(R, 5), 10)
@@ -456,19 +471,19 @@ class Garments:
             # Out along the arm is "down" the sleeve: it hangs from the shoulder.
             Rs = drape(Rs[::-1], 0.02, 0.12, 0.5, 0.01)[::-1]
             x = xs[:, None]
-            style = np.interp(xs, [0.15, 0.22, 0.30, 0.40, 0.46, 0.50, 0.535, 0.56, 0.59, 0.645], [0.066, 0.079, 0.076, 0.071, 0.069, 0.068, 0.066, 0.058, 0.053, 0.050])[:, None]
+            # Oversized sleeves from a dropped shoulder, worn over the glove's gauntlet (the gauntlet
+            # rides the forearm like the sleeve's end, so it stays inside when the wrist bends).
+            style = np.interp(xs, SLEEVE_STYLE[0], SLEEVE_STYLE[1])[:, None]
             Rs = np.maximum(Rs, style)
-            # Inside the gauntlet the sleeve is tucked in: never wider than the style.
-            Rs = np.where(x > 0.55, np.minimum(Rs, style), Rs)
-            # A little fuller underneath, where a baggy sleeve sags.
-            Rs = Rs * (1 + 0.05 * np.maximum(0, -np.cos(sv.th))[None, :] * band(x, 0.18, 0.26, 0.42, 0.52))
+            # Fuller underneath, where a baggy sleeve sags.
+            Rs = Rs * (1 + 0.08 * np.maximum(0, -np.cos(sv.th))[None, :] * band(x, 0.18, 0.26, 0.44, 0.54))
             Rs = smooth_rows(smooth_theta(Rs, 3), 3)
             sv.R = Rs
             self.sleeve[sx] = sv
             parts.append(sv.volume(Rs, 'jacket-sleeve'))
 
         # High collar round the neck (the gaiter sits inside it).
-        col, nys = self.vertical_tube(1.44, 1.62, -0.03)
+        col, nys = self.vertical_tube(1.44, 1.60, -0.03)
         Rn = fill_empty(col.profile(b, 0.012, lambda p, i: (np.abs(p[:, 0]) < 0.11) & (p[:, 2] < 0.05)))
         Rc = np.maximum(smooth_theta(np.maximum(Rn, 0.05), 8) + 0.036, 0.088)
         Rc = smooth_rows(smooth_theta(Rc, 12), 6)
@@ -482,7 +497,7 @@ class Garments:
         laplacian(jacket, 6, 0.5)
         # Openings: the hem (dropped at the back), the cuffs inside the gauntlets, the collar top.
         hy, rise = folds.JACKET_HEM
-        self.cuts['jacket'] = [(Vector((0, hy, 0)), Vector((0, -1, rise)).normalized()), (Vector((0.638, 0, 0)), Vector((1, 0, 0))), (Vector((-0.638, 0, 0)), Vector((-1, 0, 0))), (Vector((0, 1.585, 0)), Vector((0, 1, 0.16)).normalized())]
+        self.cuts['jacket'] = [(Vector((0, hy, 0)), Vector((0, -1, rise)).normalized()), (Vector((SLEEVE_END, 0, 0)), Vector((1, 0, 0))), (Vector((-SLEEVE_END, 0, 0)), Vector((-1, 0, 0))), (Vector((0, COLLAR_TOP, 0)), Vector((0, 1, 0.16)).normalized())]
         self.jacket = jacket
         return jacket
 
@@ -492,7 +507,7 @@ class Garments:
         back = 1.5 * math.pi
         rings = []
         hys = np.arange(1.30, folds.HOOD_TOP + 1e-9, 0.01)
-        thick = np.interp(hys, [1.30, 1.33, 1.40, 1.47, 1.52, folds.HOOD_TOP], [0.008, 0.02, 0.032, 0.042, 0.052, 0.05])
+        thick = np.interp(hys, [1.30, 1.33, 1.39, 1.45, 1.50, folds.HOOD_TOP], [0.01, 0.024, 0.036, 0.046, 0.052, 0.048])
         for y, tk in zip(hys, thick):
             i = int(round((y - t.c[0, 1]) / 0.01))
             w = float(folds.hood_width(np.array([y]))[0])
@@ -535,21 +550,33 @@ class Garments:
         R = smooth_rows(smooth_theta(R + 0.0075 + 0.008 * (1 - sstep(1.50, 1.58, y)), 3), 2)
         # The top hem hugs the face.
         R -= 0.003 * sstep(1.62, 1.66, y)
+        # Smoothing round the tube rounds off the narrow nose peak, which then pokes through the knit
+        # as a skin-coloured dot under the goggles: keep the knit clear of the face everywhere.
+        R = np.maximum(R, actual + 0.004 * sstep(1.56, 1.60, y))
         for i, yy in enumerate(ys):
             k = int(round((yy - self.collar.c[0, 1]) / 0.01))
             if 0 <= k < self.collar.n and yy < 1.59:
                 R[i] = np.minimum(R[i], self.collar.R[k] - 0.007)
         tube.R = R
         self.gaiter_tube = tube
-        # Top edge: over the nose in front, under the goggles, low under the helmet behind.
         th = tube.th
-        top = 1.596 + 0.066 * sstep(-0.1, 0.92, np.sin(th))
+        bottom = ys[0]
+        if self.ref.data.get('faceOpen', 'eyes') == 'lower':
+            # Pulled down: a rolled neck under the jaw line (low under the chin, up to the helmet
+            # behind), so the chin and mouth show. Shorter, so it starts higher inside the collar,
+            # clear of the base of the neck.
+            top = 1.605 - 0.04 * sstep(0.3, 0.95, np.sin(th))
+            bottom = 1.505
+        else:
+            # Up: over the cheeks to the goggles and over the nose into the frame's nose cut-out (no
+            # strip of bare skin between them), lower under the helmet behind.
+            top = 1.62 + 0.044 * sstep(-0.6, 0.5, np.sin(th)) + 0.012 * sstep(0.85, 0.99, np.sin(th))
         bm = g.Builder()
         rows = 18
         grid = []
         cols = range(0, NT, 2)
         for k in range(rows + 1):
-            yy = ys[0] + (top - ys[0]) * (k / rows)
+            yy = bottom + (top - bottom) * (k / rows)
             ring = []
             for j in cols:
                 fi = (yy[j] - ys[0]) / 0.005

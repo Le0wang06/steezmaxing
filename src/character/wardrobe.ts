@@ -76,7 +76,18 @@ export const SKI_BOOTS: GarmentSpec = {
   },
 };
 
+/**
+ * How much face the gaiter leaves open: 'lower' rolls it down under the jaw so the chin and mouth
+ * show, 'eyes' pulls it up over the nose to the goggles. The Blender build reads it from the
+ * fitting reference (tools/character/blender/garments.py), so the gaiter and the face mesh agree.
+ */
+export const FACE_OPEN: 'lower' | 'eyes' = 'lower';
+
 /** Body skin left visible: the face between gaiter and goggles (everything else is covered). */
 export function skinVisible(p: Vec3): boolean {
-  return isHead(p) && p.y > 1.6 && p.y < 1.75 && p.z > -0.02;
+  if (!isHead(p) || p.y >= 1.75 || p.z <= -0.02) return false;
+  // Lower: from just under the gaiter's top (1.565 under the chin), the sides of the neck excepted,
+  // up to the middle of the goggles (above it the frame, lens and helmet hide the face).
+  if (FACE_OPEN === 'lower') return p.y > 1.56 && p.y < 1.715 && (p.y > 1.6 || Math.abs(p.x) < 0.08);
+  return p.y > 1.6;
 }

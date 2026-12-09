@@ -68,14 +68,16 @@ export type PoseName = (typeof POSE_NAMES)[number];
 const ELBOW: V3 = [0.25, -0.45, -1];
 
 export const POSES: Readonly<Record<PoseName, Pose>> = {
-  // Relaxed athletic stance: knees soft, chest open a little to the nose, arms low and loose.
+  // Relaxed athletic stance: knees soft, chest open a little to the nose, arms low and loose. Hand
+  // targets sit well inside the arm's 0.49 m reach, so the elbows stay bent like a rider's, never
+  // locked straight like a mannequin's (the same for the edges, the brake and the landing).
   ride: {
     hip: [0.0, 0.8, 0.03],
     hipRot: [0.22, 0.28, 0],
     chest: [0.12, 0.18, 0],
     head: [0.05, 0],
-    lead: [0.3, -0.38, 0.22],
-    rear: [-0.26, -0.4, 0.16],
+    lead: [0.24, -0.32, 0.2],
+    rear: [-0.21, -0.35, 0.14],
     leadGrab: 0,
     rearGrab: 0,
     leadGrabAt: [0, 0],
@@ -91,8 +93,8 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     hipRot: [0.2, 0.3, 0],
     chest: [0.04, 0.22, 0],
     head: [0.05, 0.05],
-    lead: [0.26, -0.34, 0.3],
-    rear: [-0.16, -0.36, 0.28],
+    lead: [0.22, -0.3, 0.27],
+    rear: [-0.14, -0.32, 0.26],
     leadGrab: 0,
     rearGrab: 0,
     leadGrabAt: [0, 0],
@@ -108,7 +110,7 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     hipRot: [0.06, 0.26, 0],
     chest: [0.0, 0.2, 0],
     head: [0.08, 0.05],
-    lead: [0.3, -0.5, 0.22],
+    lead: [0.24, -0.38, 0.2],
     rear: [-0.24, -0.4, 0.0],
     leadGrab: 0,
     rearGrab: 0,
@@ -142,8 +144,8 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     hipRot: [0.4, 0.2, 0],
     chest: [0.3, 0.18, 0],
     head: [-0.1, 0.25],
-    lead: [0.34, -0.22, 0.36],
-    rear: [-0.3, -0.24, 0.34],
+    lead: [0.3, -0.2, 0.32],
+    rear: [-0.26, -0.22, 0.3],
     leadGrab: 0,
     rearGrab: 0,
     leadGrabAt: [0, 0],
@@ -264,8 +266,8 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     hipRot: [0.5, 0.22, 0],
     chest: [0.25, 0.15, 0],
     head: [-0.2, 0],
-    lead: [0.36, -0.3, 0.26],
-    rear: [-0.32, -0.3, 0.2],
+    lead: [0.32, -0.26, 0.24],
+    rear: [-0.28, -0.27, 0.18],
     leadGrab: 0,
     rearGrab: 0,
     leadGrabAt: [0, 0],

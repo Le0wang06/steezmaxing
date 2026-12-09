@@ -16,9 +16,13 @@ from mathutils import Vector
 import gearlib as g
 
 FINGERS = ('index', 'middle', 'ring', 'pinky')
-GLOVE = 0.0028  # glove thickness over the skin
-# Insulated fingers are fat: at least this radius, nearly touching at the base (2.5 cm apart).
-MIN_RADIUS = {'index': 0.0112, 'middle': 0.0116, 'ring': 0.0110, 'pinky': 0.0099, 'thumb': 0.0124}
+GLOVE = 0.0035  # glove thickness over the skin
+# Insulated fingers are fat: at least this radius, touching at the base (2.5 cm apart). Fat fingers
+# also read shorter, which keeps the gloved hand from looking like a mannequin's long thin one.
+MIN_RADIUS = {'index': 0.0128, 'middle': 0.0132, 'ring': 0.0126, 'pinky': 0.0114, 'thumb': 0.0140}
+MAX_RADIUS = 0.0148
+# Glove finger length from the knuckle, against the hand's own.
+SHORTEN = {'finger': 0.9, 'thumb': 0.95}
 
 
 class HandFrame:
@@ -81,8 +85,8 @@ def profile(lx, f):
         (-0.085, 0.064, 0.061, -0.007, 0.010, 2.0),
         (-0.040, 0.049, 0.043, -0.006, 0.002, 2.1),
         (-0.010, 0.040, 0.030, -0.006, -0.004, 2.3),
-        (0.030, 0.048, 0.031, -0.007, -0.003, 2.7),
-        (k - 0.004, 0.053, 0.028, -0.006, -0.003, 3.0),
+        (0.030, 0.051, 0.034, -0.007, -0.002, 2.7),
+        (k - 0.004, 0.056, 0.031, -0.006, -0.002, 3.0),
     ]
     if lx <= keys[0][0]:
         return keys[0][1:]
@@ -104,7 +108,7 @@ def section(f, lx, sides, grow=0.0, scale=1.0):
 
 def build_glove(ref, s):
     f = HandFrame(ref, s)
-    sides = 28
+    sides = 22
     parts = []
 
     # Gauntlet and palm: outer loft from the open cuff to the knuckles, rounded off.
@@ -154,20 +158,26 @@ def build_glove(ref, s):
         pts, radii, reach = measure_finger(ref, chain)
         thumb = chain[0].startswith('thumb')
         floor = MIN_RADIUS[chain[0].split('_')[0]]
-        rad = [max(floor, min(0.0132, r + GLOVE + 0.0015)) for r in radii]
+        rad = [max(floor, min(MAX_RADIUS, r + GLOVE + 0.0015)) for r in radii]
         d0 = (pts[1] - pts[0]).normalized()
         d1 = (pts[-1] - pts[-2]).normalized()
         r_tip = rad[-1] * 0.92
         tip = pts[-1] + d1 * max(0.006, reach + GLOVE - r_tip)
         base = pts[0] - d0 * (0.022 if thumb else 0.016)
-        path = [base, pts[0], pts[1], pts[2], tip]
-        r_path = [rad[0] * (1.15 if thumb else 1.0), rad[0] * 1.04, g.lerp(rad[0], rad[1], 0.5) * 1.03, rad[1] * 1.0, r_tip]
+        # Insulated glove fingers are shorter than the hand's own (the padding fills the tip): pull
+        # the joints and the tip in towards the knuckle.
+        short = SHORTEN['thumb' if thumb else 'finger']
+        knuckle = pts[0]
+        path = [base, knuckle] + [knuckle + (p - knuckle) * short for p in (pts[1], pts[2], tip)]
+        # Flatter than round (a padded finger is wider than it is deep), swelling a little at the
+        # middle joint and narrowing before the tip, so it reads as a finger rather than a tube.
+        r_path = [rad[0] * (1.15 if thumb else 1.0), rad[0] * 1.08, rad[1] * 1.08, rad[1] * 0.97, r_tip]
         fb = g.Builder()
-        g.capsule_chain(fb, path, r_path, sides=12, up_hint=f.y, flat=0.94, steps=3, start_cap=False)
+        g.capsule_chain(fb, path, r_path, sides=10, up_hint=f.y, flat=0.8, steps=3, start_cap=False)
         finger = fb.object('glove-finger-' + s)
         g.recalc_normals(finger)
 
-        def finger_mat(c, n, tip=tip, d1=d1, thumb=thumb):
+        def finger_mat(c, n, tip=path[-1], d1=d1, thumb=thumb):
             if (c - tip).dot(d1) > -0.011:
                 return 'glove_leather'
             if n.dot(f.y) < (0.2 if thumb else -0.15):
@@ -190,9 +200,12 @@ def build_glove(ref, s):
     g.tag(thenar, 6)
     parts.append(thenar)
 
-    # Padded knuckle panel on the back of the hand.
+    # Padded knuckle panel on the back of the hand, standing proud of the shell (it used to sit
+    # just under the surface and poke through in patches).
     pb = g.Builder()
-    g.ellipsoid(pb, f.at(f.knuckle - 0.028, 0.0145, -0.003), (0.030, 0.0085, 0.045), (f.x, f.y, f.z), 20, 8)
+    lx = f.knuckle - 0.028
+    w, h, cy, cz, p = profile(lx, f)
+    g.ellipsoid(pb, f.at(lx, cy + h - 0.0035, cz), (0.030, 0.007, w * 0.8), (f.x, f.y, f.z), 24, 10)
     pad = pb.object('glove-pad-' + s)
     g.set_slots(pad, ['glove_pad'])
     g.tag(pad, 7)

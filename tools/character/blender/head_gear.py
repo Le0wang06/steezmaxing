@@ -1,9 +1,11 @@
 # Helmet and goggles, fitted to the base body's head (bind space, game axes).
 #
 # Helmet: a hard shell 22 mm thick (outer shell plus foam liner), its rim low
-# at the back and over the ears and high over the brow (no visor: a peak over
-# the goggle frame read as a ledge), eight recessed vents with a dark grille floor, soft ear pads and a goggle
-# clip at the back.
+# at the back and over the ears and high over the brow, a raised ridge from the
+# brow over the crown, a short brim that tapers into the shell at the temples
+# and clears the goggle frame (a flat, full-width peak read as a ledge), ten
+# vent slots running front to back with a dark grille floor, soft ear pads and
+# a goggle clip at the back.
 # Goggles: a wraparound frame (superellipse outline with a nose cut-out) with
 # a foam face, a separate toric lens set into it, and a strap round the back of
 # the helmet with a slider on each side.
@@ -32,16 +34,24 @@ def helmet_edge(a):
     return EDGE_BACK + (EDGE_FRONT - EDGE_BACK) * w - ear
 
 
+RIDGE = 0.006  # height of the ridge from brow to crown
+
+
 def helmet_point(a, phi, inset=0.0):
-    """Point on the shell (azimuth a, elevation phi), `inset` metres inwards."""
+    """Point on the shell (azimuth a, elevation phi), `inset` metres inwards. The outer surface
+    carries the ridge down the middle, from the brow over the crown to the back."""
     rx, ry, rf, rb = HELMET_R
     rz = rf if math.cos(a) >= 0 else rb
     c = HELMET_CENTRE
-    return Vector((
+    p = Vector((
         (rx - inset) * math.cos(phi) * math.sin(a),
         c.y + (ry - inset) * math.sin(phi),
         c.z + (rz - inset) * math.cos(phi) * math.cos(a),
     ))
+    if inset < 1e-9:
+        bump = RIDGE * math.exp(-(p.x / 0.011) ** 2) * g.smoothstep(1.735, 1.775, p.y)
+        p += (p - c).normalized() * bump
+    return p
 
 
 def phi_at(a, y, inset=0.0):
@@ -105,16 +115,15 @@ def build_helmet():
 
     # Vents: recessed slots with a grille floor, cut 8 mm into the shell.
     cut = g.Builder()
-    vents = [
-        (math.radians(-22), 0.42, 0.032, 0.010),
-        (math.radians(22), 0.42, 0.032, 0.010),
-        (math.radians(-14), 0.80, 0.055, 0.011),
-        (math.radians(14), 0.80, 0.055, 0.011),
-        (math.radians(-40), 0.70, 0.045, 0.010),
-        (math.radians(40), 0.70, 0.045, 0.010),
-        (math.radians(-160), 0.45, 0.040, 0.010),
-        (math.radians(160), 0.45, 0.040, 0.010),
-    ]
+    vents = []
+    for sgn in (-1, 1):
+        vents += [
+            (sgn * math.radians(24), 0.46, 0.046, 0.012),
+            (sgn * math.radians(30), 0.76, 0.064, 0.012),
+            (sgn * math.radians(52), 0.62, 0.05, 0.011),
+            (sgn * math.radians(150), 0.5, 0.05, 0.011),
+            (sgn * math.radians(165), 0.72, 0.05, 0.011),
+        ]
     for a, t, length, width in vents:
         phi = g.lerp(phi_at(a, helmet_edge(a)), math.pi / 2, t)
         centre = helmet_point(a, phi)
@@ -136,7 +145,7 @@ def build_helmet():
     g.assign_by_region(shell, lambda c, n: helmet_material(c))
     g.boolean(shell, cutter)
 
-    parts = [shell]
+    parts = [shell, build_brim()]
     # Ear pads: soft covers over the ears, tucked inside the shell, a sliver showing below the rim.
     for s in (1, -1):
         eb = g.Builder()
@@ -154,6 +163,36 @@ def build_helmet():
     helmet = g.join(parts, 'helmet')
     g.shade(helmet, 50)
     return helmet
+
+
+def build_brim():
+    """A short brim over the goggles: longest over the nose, tapering into the shell at the temples,
+    sloping a little down, its underside clear of the goggle frame's top (GOGGLE_Y + FRAME_HH)."""
+    b = g.Builder()
+    rings = []
+    span = math.radians(72)
+    root_y = GOGGLE_Y + 0.067
+    for k in range(29):
+        a = -span + 2 * span * k / 28
+        reach = 0.032 * math.cos(0.5 * math.pi * a / span) ** 0.8 + 0.001
+        root = helmet_radius_xz(a, root_y, -0.004)
+        out = Vector((root.x, 0, root.z - HELMET_CENTRE.z)).normalized()
+        down = Vector((0, -1, 0))
+        tip = root + out * (reach + 0.004) + down * (0.2 * reach)
+        thick = 0.0025 + 0.004 * reach / 0.033
+        # Section: root top, tip top, rounded tip, tip underside, root underside.
+        rings.append([
+            root,
+            tip - out * 0.003,
+            tip + down * (thick * 0.5),
+            tip - out * 0.003 + down * thick,
+            root + down * (thick + 0.006),
+        ])
+    b.loft(rings, cap_start='flat', cap_end='flat')
+    brim = b.object('helmet-brim')
+    g.recalc_normals(brim)
+    g.set_slots(brim, ['helmet_shell'])
+    return brim
 
 
 def helmet_material(c):

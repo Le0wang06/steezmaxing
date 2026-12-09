@@ -29,3 +29,16 @@ Mixamo is ruled out: its terms are not CC0.
 | Board topsheet and base, ski topsheet, gear atlas | Drawn on a canvas at load time (`src/character/board.ts`, `src/character/gearLook.ts`) | the repo's own |
 
 Blender itself is a tool here, not an asset: nothing from Blender's bundled assets is in the output.
+
+## Look references (2026-12-08 art pass)
+
+The rider's look was studied, not copied. No image, mesh, texture, pattern or graphic from anyone else is in the build, and no reference image was downloaded into the repo. What was taken from where, as general principles:
+
+| Studied | What we took |
+| --- | --- |
+| Real freestyle outerwear (oversized park jackets and baggy pants as sold by the big snowboard outerwear makers) | The cut: a boxy jacket with level, dropped shoulders that hangs past the hips, the way nylon folds (bunching at the cuffs and elbows, fanning from the armpits, hanging in cones at the hem, stacking over the boot), long sleeves worn over the glove gauntlet so they bunch at the cuff, a deep hood, and pants that stack over the boot with a scuff guard and articulated knees. Construction details drawn in the shader: a chevron yoke seam, contrast piping, a contrast zip tape, drawcord toggles at the hem, pocket zips and topstitched seams. |
+| Real goggles and helmets | A matte shell (a gloss one reads as a toy), a brim over the goggles and a ridge down the crown, long vent slots recessed in a darker shade of the shell, and a mirror lens graded from a deep top to a bright bottom. |
+| Well-made stylised game characters in general | Readability rules, not designs: three or four big colour blocks that hold at a quarter of the frame height, one saturated hue against a dark neutral, a small hot accent for details, matte cloth with low sheen, and no bare skin left at the edges of the gear. |
+| Board graphics in general | A bold, flat, two-colour topsheet that reads from the chase camera. The mountain-ridge graphic, the sun and the "steez" wordmark are our own, drawn on a canvas in `board.ts`. |
+
+Palette: cobalt `#2650e0`, near-black `#1b1c20` and lime `#c8f03c` (`src/character/palette.ts`), chosen so the rider pops against white snow and a blue-grey sky; the reasons are in docs/CHARACTER.md (Look).

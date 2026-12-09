@@ -10,7 +10,7 @@
 
 import { CanvasTexture, LinearMipmapLinearFilter, MeshPhysicalMaterial, SRGBColorSpace, type Texture } from 'three';
 import { PHYS } from '../physics/physics.ts';
-import { PALETTE } from './riderLook.ts';
+import { PALETTE } from './palette.ts';
 
 export const BOARD = {
   length: 1.56,
@@ -29,47 +29,71 @@ export function edgeHalfWidth(x: number): number {
   return BOARD.waistHalf + r - Math.sqrt(r * r - ax * ax);
 }
 
-/** Topsheet: contour lines of a mountain over deep navy, a nod to riding real terrain. */
-function topsheetTexture(): CanvasTexture {
-  const w = 1024;
-  const h = 256;
+function canvas2d(w: number, h: number): { c: HTMLCanvasElement; g: CanvasRenderingContext2D } {
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
   const g = c.getContext('2d');
   if (!g) throw new Error('2D canvas unavailable');
-  g.fillStyle = '#18243b';
+  return { c, g };
+}
+
+function fillPolygon(g: CanvasRenderingContext2D, pts: ReadonlyArray<readonly [number, number]>): void {
+  g.beginPath();
+  pts.forEach(([x, y], i) => (i === 0 ? g.moveTo(x, y) : g.lineTo(x, y)));
+  g.closePath();
+  g.fill();
+}
+
+/**
+ * Topsheet: one big, flat, two-colour graphic, so the board reads at chase-camera distance. An
+ * accent ground with a black ridge line of three made-up peaks across the middle, black tip and tail
+ * with chevron edges, a jacket-colour sun, and the game's name in the tail. Texture x runs from the
+ * tail (0) to the nose; y across the board.
+ */
+function topsheetTexture(): CanvasTexture {
+  const w = 1024;
+  const h = 256;
+  const { c, g } = canvas2d(w, h);
+  g.fillStyle = PALETTE.board;
   g.fillRect(0, 0, w, h);
-  // Contour lines of a made-up summit, as a height field sampled on the board.
-  const field = (x: number, y: number): number => {
-    const a = Math.exp(-((x - 640) ** 2) / 60000 - ((y - 120) ** 2) / 9000);
-    const b = 0.6 * Math.exp(-((x - 330) ** 2) / 40000 - ((y - 170) ** 2) / 12000);
-    return a + b + 0.08 * Math.sin(x * 0.013 + y * 0.02);
-  };
-  const img = g.getImageData(0, 0, w, h);
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const f = field(x, y) * 14;
-      const d = Math.abs(f - Math.round(f));
-      const major = Math.round(f) % 5 === 0;
-      const line = d < (major ? 0.09 : 0.05) ? (major ? 1 : 0.55) : 0;
-      if (line > 0) {
-        const k = (y * w + x) * 4;
-        const accent = major ? [227, 169, 51] : [212, 86, 42];
-        img.data[k] = (img.data[k] ?? 0) * (1 - line) + (accent[0] ?? 0) * line;
-        img.data[k + 1] = (img.data[k + 1] ?? 0) * (1 - line) + (accent[1] ?? 0) * line;
-        img.data[k + 2] = (img.data[k + 2] ?? 0) * (1 - line) + (accent[2] ?? 0) * line;
-      }
-    }
-  }
-  g.putImageData(img, 0, 0);
-  // A pale stripe down the middle and the name near the tail.
-  g.fillStyle = 'rgba(238, 234, 222, 0.92)';
-  g.fillRect(0, h / 2 - 5, w, 10);
-  g.font = '600 34px system-ui, sans-serif';
-  g.fillStyle = '#eeeade';
+  g.fillStyle = '#141518';
+  // Tail and nose caps.
+  fillPolygon(g, [[0, 0], [150, 0], [118, h / 2], [150, h], [0, h]]);
+  fillPolygon(g, [[w, 0], [w - 150, 0], [w - 118, h / 2], [w - 150, h], [w, h]]);
+  // The ridge: peaks rising from the heel edge towards the toe edge.
+  fillPolygon(g, [
+    [250, h],
+    [330, 150],
+    [372, 178],
+    [470, 34],
+    [548, 140],
+    [590, 104],
+    [690, 196],
+    [730, 176],
+    [790, h],
+  ]);
+  // Snow on the main peak, in the ground colour.
+  g.fillStyle = PALETTE.board;
+  fillPolygon(g, [[470, 34], [508, 90], [486, 80], [470, 98], [452, 78], [436, 84]]);
+  g.fillStyle = PALETTE.jacket;
+  g.beginPath();
+  g.arc(640, 62, 30, 0, Math.PI * 2);
+  g.fill();
+  // Pinstripes along both edges between the caps.
+  g.fillStyle = '#141518';
+  g.fillRect(150, 10, w - 300, 6);
+  g.fillRect(150, h - 16, w - 300, 6);
+  g.font = 'italic 800 50px system-ui, sans-serif';
+  g.fillStyle = PALETTE.board;
   g.textBaseline = 'middle';
-  g.fillText('steezmaxing', 120, h * 0.78);
+  g.save();
+  g.translate(24, h / 2);
+  g.rotate(-Math.PI / 2);
+  g.textAlign = 'center';
+  g.font = 'italic 800 34px system-ui, sans-serif';
+  g.fillText('steez', 0, 30);
+  g.restore();
   const tex = new CanvasTexture(c);
   tex.colorSpace = SRGBColorSpace;
   tex.anisotropy = 8;
@@ -77,23 +101,15 @@ function topsheetTexture(): CanvasTexture {
   return tex;
 }
 
-/** Base: black sintered base with an ember stripe, slightly glossy from wax. */
+/** Base: black sintered base with two diagonal stripes, accent and jacket colour, matte from wax. */
 function baseTexture(): CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 128;
-  const g = c.getContext('2d');
-  if (!g) throw new Error('2D canvas unavailable');
+  const { c, g } = canvas2d(512, 128);
   g.fillStyle = '#121315';
   g.fillRect(0, 0, 512, 128);
-  g.fillStyle = PALETTE.ember;
-  g.beginPath();
-  g.moveTo(170, 0);
-  g.lineTo(230, 0);
-  g.lineTo(330, 128);
-  g.lineTo(270, 128);
-  g.closePath();
-  g.fill();
+  g.fillStyle = PALETTE.accent;
+  fillPolygon(g, [[170, 0], [236, 0], [336, 128], [270, 128]]);
+  g.fillStyle = PALETTE.jacket;
+  fillPolygon(g, [[250, 0], [282, 0], [382, 128], [350, 128]]);
   const tex = new CanvasTexture(c);
   tex.colorSpace = SRGBColorSpace;
   return tex;
@@ -107,7 +123,7 @@ export interface BoardMaterials {
 export function createBoardMaterials(envMap: Texture | null): BoardMaterials {
   return {
     // A lacquered topsheet, but not a mirror: a broad, low clearcoat lobe.
-    top: new MeshPhysicalMaterial({ map: topsheetTexture(), roughness: 0.5, clearcoat: 0.3, clearcoatRoughness: 0.16, envMap, envMapIntensity: 0.5 }),
+    top: new MeshPhysicalMaterial({ map: topsheetTexture(), roughness: 0.55, clearcoat: 0.15, clearcoatRoughness: 0.25, envMap, envMapIntensity: 0.45 }),
     // Sintered P-tex is waxed, not lacquered: no clearcoat, a satin sheen. The old glossy coat
     // mirrored the bright snow horizon across the whole flat base whenever it tipped up into a grab.
     base: new MeshPhysicalMaterial({ map: baseTexture(), roughness: 0.52, metalness: 0.0, envMap, envMapIntensity: 0.6 }),

@@ -8,7 +8,7 @@
 // finishes.
 
 import { CanvasTexture, DoubleSide, MeshPhysicalMaterial, SRGBColorSpace, type Texture } from 'three';
-import { PALETTE } from './riderLook.ts';
+import { PALETTE } from './palette.ts';
 
 /** Where the ski topsheet starts in the atlas (texture v from here to 1); tools/character/blender/board_gear.py maps the ski tops onto it. */
 export const TOP_V0 = 0.25;
@@ -28,28 +28,16 @@ function drawAtlas(w: number, h: number): HTMLCanvasElement {
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, w, h);
   const th = Math.round(h * (1 - TOP_V0));
-  // Base: deep slate running into night blue towards the tip.
+  // Base: black running into the jacket colour towards the tip.
   const grad = ctx.createLinearGradient(0, 0, w, 0);
-  grad.addColorStop(0, '#1c2129');
-  grad.addColorStop(0.55, PALETTE.slate);
-  grad.addColorStop(1, '#141c2c');
+  grad.addColorStop(0, '#141518');
+  grad.addColorStop(0.45, '#17191d');
+  grad.addColorStop(1, PALETTE.jacket);
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, th);
-  // Contour lines, like a map of the mountain, faint.
-  ctx.lineWidth = 1.4;
-  for (let k = 0; k < 9; k++) {
-    ctx.strokeStyle = `rgba(227, 169, 51, ${0.1 + 0.025 * (k % 3)})`;
-    ctx.beginPath();
-    for (let x = 0; x <= w; x += 8) {
-      const y = th * (0.12 + k * 0.1) + Math.sin(x * 0.011 + k * 1.7) * 9 + Math.sin(x * 0.027 + k) * 4;
-      if (x === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.stroke();
-  }
-  // Ember shovel with a chevron cut into it, and a thin ember tail cap.
+  // Accent shovel with a chevron cut into it, and a thin accent tail cap.
   const tipX = w * 0.86;
-  ctx.fillStyle = PALETTE.ember;
+  ctx.fillStyle = PALETTE.accent;
   ctx.beginPath();
   ctx.moveTo(tipX, 0);
   ctx.lineTo(w, 0);
@@ -58,7 +46,7 @@ function drawAtlas(w: number, h: number): HTMLCanvasElement {
   ctx.lineTo(tipX + w * 0.035, th / 2);
   ctx.closePath();
   ctx.fill();
-  ctx.fillStyle = PALETTE.slate;
+  ctx.fillStyle = '#141518';
   ctx.beginPath();
   ctx.moveTo(tipX + w * 0.05, th * 0.18);
   ctx.lineTo(tipX + w * 0.085, th / 2);
@@ -68,10 +56,10 @@ function drawAtlas(w: number, h: number): HTMLCanvasElement {
   ctx.lineTo(tipX + w * 0.062, th * 0.18);
   ctx.closePath();
   ctx.fill();
-  ctx.fillStyle = PALETTE.ember;
+  ctx.fillStyle = PALETTE.accent;
   ctx.fillRect(0, 0, w * 0.025, th);
-  // Mustard pinstripes along both edges.
-  ctx.fillStyle = PALETTE.mustard;
+  // Accent pinstripes along both edges.
+  ctx.fillStyle = PALETTE.accent;
   ctx.fillRect(w * 0.025, th * 0.07, tipX - w * 0.025, th * 0.03);
   ctx.fillRect(w * 0.025, th * 0.9, tipX - w * 0.025, th * 0.03);
   // Wordmark ahead of the binding, reading from tail to tip.

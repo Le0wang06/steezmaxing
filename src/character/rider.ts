@@ -12,7 +12,7 @@ import { Bone, Group, Matrix4, Mesh, Quaternion, Skeleton, SkinnedMesh, Vector3,
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { RiderAnimator } from './animator.ts';
 import type { GearAnimator, GearContact, GroundSampler } from './animatorCore.ts';
-import { ClothSwing } from './clothSwing.ts';
+import { ClothSwing, hemTent } from './clothSwing.ts';
 import { Rig } from './rig.ts';
 import { SkiAnimator } from './skiAnimator.ts';
 import type { Discipline } from '../core/discipline.ts';
@@ -38,6 +38,7 @@ const BOARD_GEAR = ['board', 'binding_lead', 'binding_rear'] as const;
 /** Bones the jacket's hem and hood hang from (their swing is in these bones' bind frames). */
 const HEM_BONE = 'pelvis';
 const HOOD_BONE = 'spine_03';
+const THIGHS = ['thigh_l', 'thigh_r'] as const;
 
 /** Merges modelled pieces of one draw group into a new geometry (the asset's own stay untouched). */
 function mergePieces(gear: GearAsset, pieces: readonly string[], group: GearGroup): BufferGeometry {
@@ -76,6 +77,7 @@ export class RiderModel {
   private readonly swing = new ClothSwing();
   private readonly hemBone: number;
   private readonly hoodBone: number;
+  private readonly thighBones: readonly [number, number];
   private readonly meshes: Mesh[] = [];
   private readonly materials: Material[] = [];
   private readonly textures: Texture[] = [];
@@ -83,6 +85,7 @@ export class RiderModel {
   private readonly anchorHood = new Vector3();
   private readonly frameHem = new Quaternion();
   private readonly frameHood = new Quaternion();
+  private readonly frameThigh = new Quaternion();
 
   constructor(asset: RiderAsset, renderer: WebGLRenderer, sunDir: Vector3, discipline: Discipline = 'snowboard') {
     this.root.name = 'rider';
@@ -110,6 +113,7 @@ export class RiderModel {
     this.rig = new Rig(bones);
     this.hemBone = this.rig.index(HEM_BONE);
     this.hoodBone = this.rig.index(HOOD_BONE);
+    this.thighBones = [this.rig.index(THIGHS[0]), this.rig.index(THIGHS[1])];
     const soles = asset.gear.soles[discipline];
     const lead = { soleBind: soles.lead.clone() };
     const rear = { soleBind: soles.rear.clone() };
@@ -187,6 +191,9 @@ export class RiderModel {
     this.fabric.swing.uHem.value.copy(this.swing.hem);
     this.fabric.swing.uHood.value.copy(this.swing.hood);
     this.fabric.swing.uFlare.value = this.swing.flare;
+    // The tent is kinematic: it follows the pose even when time stands still (dt = 0).
+    hemTent(this.frameHem, rig.deltaOf(this.thighBones[0], this.frameThigh), this.fabric.swing.uTentL.value);
+    hemTent(this.frameHem, rig.deltaOf(this.thighBones[1], this.frameThigh), this.fabric.swing.uTentR.value);
   }
 
   reset(): void {

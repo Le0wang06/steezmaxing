@@ -383,6 +383,8 @@ export function aimHead(rig: Rig, neck: number, head: number, s: RiderState, che
 
 const FINGERS = ['index', 'middle', 'ring', 'pinky'] as const;
 const FINGER_CURL = [0.95, 1.2, 0.85] as const;
+/** A relaxed hand is never flat: each joint keeps a little bend (radians), so an open glove reads as a hand, not a mannequin's. */
+const FINGER_REST = [0.22, 0.3, 0.2] as const;
 
 export interface FingerBone {
   readonly index: number;
@@ -437,7 +439,7 @@ export function fingerBones(rig: Rig): FingerBone[] {
     for (const f of FINGERS) {
       for (let k = 1; k <= 3; k++) {
         const idx = rig.index(`${f}_0${k}_${s}`);
-        out.push({ index: idx, axis: localAxis(rig, idx, axisModel), curl: FINGER_CURL[k - 1] ?? 1, rest: 0, side, lead: 1 });
+        out.push({ index: idx, axis: localAxis(rig, idx, axisModel), curl: FINGER_CURL[k - 1] ?? 1, rest: FINGER_REST[k - 1] ?? 0, side, lead: 1 });
       }
     }
     // The thumb's outer joints bend towards the little finger, across the knuckles; its base
