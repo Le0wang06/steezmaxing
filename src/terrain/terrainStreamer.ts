@@ -91,6 +91,9 @@ import { TERRAIN_FEATURES, clearOfCorridors, nearAnyFeature, overlapsAny, placeS
 import { FeatureMeshes, setFeatureRange } from '../environment/snowFeatureMesh.ts';
 import { NearRocks, createTileRocks, disposeTileRocks, rockGeometries, rockRanges, setRockRanges, updateRockVisibility, type RockSource, type TileRocks } from '../environment/rocks.ts';
 import { addSnowDetail, loadSnowDetail } from './snowDetail.ts';
+import { addTerrainStyle } from './terrainStyle.ts';
+import { createSkyGlow } from '../environment/skyGlow.ts';
+import { sceneUniforms } from '../rendering/sceneUniforms.ts';
 import { startAt } from '../geospatial/startSearch.ts';
 import { MOUNTAINS } from '../geospatial/mountains.ts';
 import { loadMountainPackage } from '../geospatial/mountainPackageLoader.ts';
@@ -325,6 +328,8 @@ export class TerrainStreamer {
   private starter: SnowFeature[] = [];
   /** Every rock within the near range, from all tiles, in one mesh. */
   private readonly nearRocks = new NearRocks();
+  /** The stylised sky glow (src/environment/skyGlow.ts), off on the low level. */
+  private readonly skyGlow = createSkyGlow();
   /** The baked tiles' rocks, as the near set reads them (iterated only when it gathers). */
   private readonly rockSources: Iterable<RockSource> = { [Symbol.iterator]: () => this.rockSourceList() };
   /** Baked sun visibility for a near rock (bound once; the gather calls it per rock). */
@@ -392,6 +397,7 @@ export class TerrainStreamer {
     this.warm.name = 'terrain-warm';
     this.group.add(this.featureMeshes.group);
     this.group.add(this.nearRocks.mesh);
+    this.group.add(this.skyGlow);
     this.loadResort();
     this.applySceneryRanges(opts.settings);
     void loadSnowDetail(opts.renderer);
@@ -406,6 +412,7 @@ export class TerrainStreamer {
       { kind: 'far', low: opts.settings.low, treeLine: opts.params.treeLine, treeFade: canopyBand() },
       { far: { cover: this.cover, coverOrigin: this.coverOrigin, tileMetres: this.tileMetres, coverSize: COVER_SIZE } },
     );
+    addTerrainStyle(this.farMaterial);
     // Every zoom-13 tile the loader already fetched is in the field.
     for (const [tx, ty] of opts.field.tiles(NEAR_ZOOM)) this.state(tx, ty).fetch = 'done';
     for (const [x, y] of opts.field.tiles(FAR_ZOOM)) this.farTiles.add(`${x}/${y}`);
@@ -679,6 +686,7 @@ export class TerrainStreamer {
       { tile: { detail, canopy, origin, spacing: this.params.spacing } },
     );
     addSnowDetail(material);
+    addTerrainStyle(material);
     return { group: new Group(), material, detail, canopy, origin };
   }
 
@@ -866,6 +874,9 @@ export class TerrainStreamer {
     setRockRanges(r.rockNear, r.rockFar);
     setFeatureRange(r.features);
     this.nearRocks.invalidate();
+    // The low level draws no sky glow, so the haze takes none either (the two must meet at the horizon).
+    this.skyGlow.visible = !settings.low;
+    sceneUniforms.uSunGlow.value = settings.low ? 0 : 1;
   }
 
   /** Fetches the OpenStreetMap package of the curated mountain this window is centred on, if it has lifts or pistes. */
@@ -1360,8 +1371,10 @@ export class TerrainStreamer {
     for (const slot of this.allSlots) {
       setTerrainShaderLow(slot.material, 'tile', settings.low);
       addSnowDetail(slot.material);
+      addTerrainStyle(slot.material);
     }
     setTerrainShaderLow(this.farMaterial, 'far', settings.low);
+    addTerrainStyle(this.farMaterial);
   }
 
   dispose(): void {
@@ -1373,6 +1386,8 @@ export class TerrainStreamer {
     }
     this.featureMeshes.dispose();
     this.nearRocks.dispose();
+    this.skyGlow.geometry.dispose();
+    this.skyGlow.material.dispose();
     this.resort?.dispose();
     this.resort = null;
     this.resortPackage = null;

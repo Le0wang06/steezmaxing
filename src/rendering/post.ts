@@ -14,7 +14,7 @@ import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { HIGHLIGHT_SHAPE_GLSL } from './grade.ts';
+import { HIGHLIGHT_SHAPE_GLSL, SPLIT_TONE } from './grade.ts';
 import type { QualitySettings } from './quality.ts';
 
 /**
@@ -210,7 +210,7 @@ function gradeMaterial(o: GradeOptions): RawShaderMaterial {
         // Cool shade, a touch of warmth in the mid-tones; sunlit snow stays neutral white, not cream.
         float shade = 1.0 - smoothstep(0.05, 0.4, l);
         float warm = smoothstep(0.05, 0.3, l) * (1.0 - smoothstep(0.4, 0.75, l));
-        c *= mix(vec3(1.0), vec3(0.975, 0.99, 1.04), shade) * mix(vec3(1.0), vec3(1.012, 1.0, 0.988), warm);
+        c *= mix(vec3(1.0), vec3(${SPLIT_TONE.shade.map((v) => v.toFixed(3)).join(', ')}), shade) * mix(vec3(1.0), vec3(${SPLIT_TONE.warm.map((v) => v.toFixed(3)).join(', ')}), warm);
         // Sunlit snow a warm white (sRGB about 219, 216, 210 where it was a flat 216 grey), so the sun side
         // and the blue shade side read apart. Far too little to go cream: beige is a darker, browner tone.
         float sunlit = smoothstep(0.35, 0.65, l) * (1.0 - smoothstep(0.9, 1.0, l));

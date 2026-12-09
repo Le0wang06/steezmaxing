@@ -5,9 +5,10 @@
 // trees do, and the far one fades out with distance. Each tile's rocks are split into quarters so distance
 // and frustum culling work per quarter.
 //
-// Shading matches the terrain's rock: near-neutral grey with blotches and joints projected along the face
-// (triplanar), snow on faces turned up, the tile's baked sun visibility (a rock in a mountain's shadow is in
-// shadow) and the shared aerial perspective.
+// Shading matches the terrain's rock (src/terrain/terrainStyle.ts): flat-shaded cut faces, each painted its
+// own tone from the shared palette (artStyle.ts), warmer turned to the sun and cooler away, whole faces of
+// snow on the ones turned up, the tile's baked sun visibility (a rock in a mountain's shadow is in shadow)
+// and the shared aerial perspective.
 
 import {
   DynamicDrawUsage,
@@ -23,6 +24,7 @@ import {
 } from 'three';
 import { mulberry32 } from '../core/rng.ts';
 import { AERIAL_GLSL, sceneUniforms } from '../rendering/sceneUniforms.ts';
+import { FACET_LIGHT_TINT, PALETTE, glslRgb } from './artStyle.ts';
 import { ROCK_SPLIT, type RockInstances } from './rockPlacement.ts';
 import type { TreeTileInputs } from './trees.ts';
 
@@ -33,10 +35,11 @@ export function rockGeometry(detail: number, seed = 7): BufferGeometry {
   const rand = mulberry32(seed);
   // A few planes cut the rock (flattened faces read as fractured stone), plus low-frequency lumps.
   const cuts: Array<[number, number, number, number]> = [];
-  for (let k = 0; k < 6; k++) {
+  // Nine planes cut deep: big flat faces and hard edges, the fractured block the flat shading shows off.
+  for (let k = 0; k < 9; k++) {
     const a = rand() * Math.PI * 2;
     const b = (rand() - 0.3) * Math.PI;
-    cuts.push([Math.cos(a) * Math.cos(b), Math.sin(b), Math.sin(a) * Math.cos(b), 0.62 + rand() * 0.22]);
+    cuts.push([Math.cos(a) * Math.cos(b), Math.sin(b), Math.sin(a) * Math.cos(b), 0.5 + rand() * 0.26]);
   }
   const lumps: Array<[number, number, number, number]> = [];
   for (let k = 0; k < 5; k++) lumps.push([rand() * 2 - 1, rand() * 2 - 1, rand() * 2 - 1, 0.1 + rand() * 0.12]);
@@ -115,7 +118,8 @@ float stzRockNoise(vec3 p) {
  * per instance (instance colour b). Far: per tile, the baked sun read from the tile's detail texture.
  */
 function rockMaterial(lod: 'near' | 'far', tile: TreeTileInputs | null): MeshStandardMaterial {
-  const material = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0 });
+  // Flat shaded: each cut face lit as one plane, the stylised look (and the colour reads the face too).
+  const material = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0, flatShading: true });
   material.fog = false;
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, sceneUniforms);
@@ -162,6 +166,7 @@ varying vec2 vStzBase;
 varying vec3 vStzLook;
 ${tile ? 'uniform sampler2D uDetail;\nuniform vec2 uTileOrigin;\nuniform float uInvSpacing;' : ''}
 uniform float uSunScale;
+uniform vec3 uSunDir;
 float stzRockSnow = 0.0;
 ${ROCK_COLOUR_GLSL}
 ${AERIAL_GLSL}
@@ -186,20 +191,22 @@ float stzBayerR(vec2 p) {
         /* glsl */ `#include <color_fragment>
 {
   vec3 p = vStzWorldPos;
-  vec3 wn = normalize(vStzWorldNormal);
-  vec3 w = pow(abs(wn), vec3(4.0));
-  w /= max(w.x + w.y + w.z, 1e-4);
-  // Blotches and strata in the face's own plane, the terrain's palette: near-neutral grey.
-  float b1 = stzRockNoise(p * 0.9) * w.y + stzRockNoise(p.zyx * 0.9 + 3.1) * (w.x + w.z);
-  float b2 = stzRockNoise(p * 3.7 + 11.0);
-  float strata = 0.5 + 0.5 * sin(p.y * 2.3 + b1 * 4.0);
-  float tone = clamp(0.25 + b1 * 0.45 + b2 * 0.18 + strata * 0.12 + (vStzLook.x - 0.5) * 0.25, 0.0, 1.0);
-  vec3 rock = mix(vec3(0.085, 0.086, 0.09), vec3(0.3, 0.295, 0.285), tone);
-  rock *= mix(vec3(1.0), vec3(1.05, 0.99, 0.93), smoothstep(0.6, 0.85, b2));
-  // Snow on the faces turned up, in patches with an edge.
-  float load = wn.y + (b2 - 0.5) * 0.5 + (vStzLook.y - 0.4);
-  stzRockSnow = smoothstep(0.58, 0.68, load);
-  diffuseColor.rgb = mix(rock, vec3(0.9, 0.92, 0.96), stzRockSnow);
+  // The cut face under this pixel (flat shading), turned to agree with the smooth normal.
+  vec3 fn = normalize(cross(dFdx(p), dFdy(p)));
+  if (dot(fn, vStzWorldNormal) < 0.0) fn = -fn;
+  // Each face takes its own tone and hue from the palette (artStyle.ts), as the terrain's rock blocks do.
+  float facet = stzRockHash(floor(fn * 7.0) + floor(vStzLook.x * 13.0));
+  float grain = stzRockNoise(p * 1.3) - 0.5;
+  float tone = clamp(0.42 + (facet - 0.5) * 0.6 + (vStzLook.x - 0.5) * 0.35 + grain * 0.18, 0.0, 1.0);
+  float hue = fract(facet * 7.31 + vStzLook.x * 3.17);
+  vec3 rock = tone < 0.5 ? mix(${glslRgb(PALETTE.rockDark)}, ${glslRgb(PALETTE.rockMid)}, tone * 2.0) : mix(${glslRgb(PALETTE.rockMid)}, ${glslRgb(PALETTE.rockLight)}, tone * 2.0 - 1.0);
+  rock = mix(rock, ${glslRgb(PALETTE.rockWarm)} * (0.55 + 0.6 * tone), smoothstep(0.78, 0.95, hue) * 0.7);
+  rock = mix(rock, ${glslRgb(PALETTE.rockCool)} * (0.6 + 0.6 * tone), (1.0 - smoothstep(0.1, 0.3, hue)) * 0.7);
+  rock *= mix(${glslRgb(FACET_LIGHT_TINT.cool)}, ${glslRgb(FACET_LIGHT_TINT.warm)}, smoothstep(-0.15, 0.55, dot(fn, uSunDir)));
+  // Snow on the faces turned up, whole faces with a crisp edge (no speckle), more on rocks that hold more.
+  float load = fn.y + (vStzLook.y - 0.4) * 0.8 + (stzRockNoise(p * 0.5 + 7.0) - 0.5) * 0.12;
+  stzRockSnow = smoothstep(0.6, 0.64, load);
+  diffuseColor.rgb = mix(rock, ${glslRgb(PALETTE.ledgeSnow)}, stzRockSnow);
 }`,
       )
       .replace(
@@ -231,7 +238,7 @@ ${
 #include <opaque_fragment>`,
       );
   };
-  material.customProgramCacheKey = () => `steez-rock-v1-${lod}`;
+  material.customProgramCacheKey = () => `steez-rock-v2-${lod}`;
   return material;
 }
 

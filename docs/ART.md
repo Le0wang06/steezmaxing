@@ -44,3 +44,19 @@ The rider's look was studied, not copied. No image, mesh, texture, pattern or gr
 | Board graphics in general | A bold, flat, two-colour topsheet that reads from the chase camera. The mountain-ridge graphic, the sun and the "steez" wordmark are our own, drawn on a canvas in `board.ts`. |
 
 Palette since 2026-12-09: cobalt `#22409a` with a navy `#1f2a58` yoke, sand `#b09a72` pants, a rust `#c4521f` beanie and lime `#c8f03c` details (`src/character/palette.ts`; it was cobalt `#2650e0`, near-black `#1b1c20` and charcoal), chosen so the rider pops against white snow and a blue-grey sky and each garment reads as one piece of cloth; the reasons are in docs/CHARACTER.md (Look).
+||||||| 133914d
+Palette: cobalt `#2650e0`, near-black `#1b1c20` and lime `#c8f03c` (`src/character/palette.ts`), chosen so the rider pops against white snow and a blue-grey sky; the reasons are in docs/CHARACTER.md (Look).
+Palette: cobalt `#2650e0`, near-black `#1b1c20` and lime `#c8f03c` (`src/character/palette.ts`), chosen so the rider pops against white snow and a blue-grey sky; the reasons are in docs/CHARACTER.md (Look).
+
+## Look references (2026-12-09 terrain and environment art pass)
+
+The terrain, rocks, trees and sky were restyled from our own shaders. No image, texture, mesh or shader code from anyone else is in the build, and no reference image was downloaded into the repo. What was taken, as general principles:
+
+| Studied | What we took |
+| --- | --- |
+| Alpine landscape painting and stylised mountain games in general | Warm sun and cool shade on every surface; rock as big flat facets with a few dark joints rather than noise; layered distance, each range paler and bluer; a deep zenith and a warm glow round a low sun. |
+| Real mountain faces and snowfields | Ribs and gullies running down a face, flutes on steep snow along the fall line, wind ripples with a long windward rise and a short lee face, snow lodged on ledges and in gullies, bedded rock wider than it is tall. |
+| Real conifers seen against the light | A crown shading as one cone, darker at the base, and a bright rim where the sun comes through the needles. |
+| Voronoi (cellular) noise and ridged noise, as described in the public graphics literature | The techniques only, written here from scratch (`src/terrain/terrainStyle.ts`). |
+
+Palette (`src/environment/artStyle.ts`, linear RGB): rock dark (0.06, 0.062, 0.082), mid (0.18, 0.18, 0.195), light (0.38, 0.36, 0.335), warm ochre accent (0.3, 0.235, 0.17), cool blue-grey accent (0.15, 0.175, 0.225), joints (0.022, 0.022, 0.032), ledge snow (0.86, 0.89, 0.94); spruce deep (0.016, 0.046, 0.04) and tips (0.07, 0.125, 0.07); bark (0.09, 0.065, 0.05); sky glow warm (1.0, 0.82, 0.6).

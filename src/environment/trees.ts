@@ -30,13 +30,15 @@ import { TREE_SPLIT, type TreeInstances } from '../terrain/bake.ts';
 import type { CoursePoint, Corridor } from './corridor.ts';
 import { mulberry32 } from '../core/rng.ts';
 import { AERIAL_GLSL, sceneUniforms } from '../rendering/sceneUniforms.ts';
+import { PALETTE, TREE_SOFT } from './artStyle.ts';
 
 type RGB = readonly [number, number, number];
 
-const FOLIAGE: RGB = [0.026, 0.055, 0.03];
-const FOLIAGE_LIGHT: RGB = [0.05, 0.085, 0.045];
-const SNOW: RGB = [0.86, 0.89, 0.93];
-const BARK: RGB = [0.1, 0.075, 0.06];
+// From the shared palette (artStyle.ts): a deep teal green inside the tiers, lighter at the tips.
+const FOLIAGE: RGB = PALETTE.foliageDeep;
+const FOLIAGE_LIGHT: RGB = PALETTE.foliageTip;
+const SNOW: RGB = PALETTE.ledgeSnow;
+const BARK: RGB = PALETTE.bark;
 
 function paint(geometry: BufferGeometry, colourAt: (x: number, y: number, z: number, ny: number) => RGB): BufferGeometry {
   const pos = geometry.getAttribute('position');
@@ -254,6 +256,33 @@ const NEAR_LOW_GLSL = /* glsl */ `
   stzTreeSnow = snow;
 }`;
 
+/**
+ * Soft volume: each tree is lit partly as the rounded mass of its crown rather than as its separate tiers,
+ * the stylised trick that keeps a conifer reading as one soft shape: the normal is bent towards one that
+ * points out from the trunk and up (TREE_SOFT.volume of the way).
+ */
+const TREE_SOFT_NORMAL_GLSL = /* glsl */ `
+{
+  vec2 out2 = vStzWorldPos.xz - vStzBase;
+  float ol = length(out2);
+  vec3 vol = normalize(vec3(ol > 1e-4 ? out2 / ol : vec2(0.0), 0.0).xzy * ${TREE_SOFT.outward.toFixed(3)} + vec3(0.0, ${TREE_SOFT.up.toFixed(3)}, 0.0));
+  normal = normalize(mix(normal, normalize((viewMatrix * vec4(vol, 0.0)).xyz), ${TREE_SOFT.volume.toFixed(3)}));
+}`;
+
+/** Darker low in the crown, where the tiers above shade it, light at the top. */
+const TREE_AO_GLSL = /* glsl */ `
+diffuseColor.rgb *= mix(${TREE_SOFT.baseShade.toFixed(3)}, 1.0, smoothstep(0.05, 0.85, vStzLocal.y));`;
+
+/** Sun through the needles at the crown's edge when the tree stands against the light (in the sun only). */
+const TREE_BACKLIGHT_GLSL = /* glsl */ `
+#if NUM_DIR_LIGHTS > 0
+{
+  vec3 toEye = normalize(cameraPosition - vStzWorldPos);
+  float against = pow(max(dot(-toEye, uSunDir), 0.0), 3.0);
+  reflectedLight.directDiffuse += diffuseColor.rgb * vec3(1.0, 1.08, 0.7) * directionalLights[0].color * against * ${TREE_SOFT.backlight.toFixed(3)} * (1.0 - stzTreeSnow);
+}
+#endif`;
+
 /** True on the low quality level: near trees use the cheap shader (see NEAR_LOW_GLSL). */
 let treeLow = false;
 
@@ -335,6 +364,7 @@ uniform sampler2D uDetail;
 uniform vec2 uTileOrigin;
 uniform float uInvSpacing;
 uniform float uSunScale;
+uniform vec3 uSunDir;
 ${AERIAL_GLSL}
 float stzBayer(vec2 p) {
   ivec2 q = ivec2(mod(p, 4.0));
@@ -354,7 +384,10 @@ float stzBayer(vec2 p) {
 ${nearFull ? NEAR_BRANCH_CUT_GLSL : ''}`,
       )
       .replace('#include <color_fragment>', `#include <color_fragment>
-${lod === 'near' ? (nearFull ? NEAR_BRANCH_SHADE_GLSL + NEAR_SNOW_GLSL : NEAR_LOW_GLSL) : ''}`)
+${lod === 'near' ? (nearFull ? NEAR_BRANCH_SHADE_GLSL + NEAR_SNOW_GLSL : NEAR_LOW_GLSL) : ''}
+${TREE_AO_GLSL}`)
+      .replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
+${TREE_SOFT_NORMAL_GLSL}`)
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
@@ -363,6 +396,7 @@ roughnessFactor = mix(roughnessFactor, 0.7, stzTreeSnow);`,
       .replace(
         '#include <lights_fragment_end>',
         /* glsl */ `#include <lights_fragment_end>
+${TREE_BACKLIGHT_GLSL}
 {
   vec2 px = (vStzBase - uTileOrigin) * uInvSpacing;
   float sunVis = texture2D(uDetail, (px + 0.5) / 257.0).a;
@@ -376,7 +410,7 @@ roughnessFactor = mix(roughnessFactor, 0.7, stzTreeSnow);`,
 #include <opaque_fragment>`,
       );
   };
-  material.customProgramCacheKey = () => `steez-tree-v7-${lod}-${lod === 'near' && treeLow ? 'low' : 'full'}`;
+  material.customProgramCacheKey = () => `steez-tree-v8-${lod}-${lod === 'near' && treeLow ? 'low' : 'full'}`;
   return material;
 }
 

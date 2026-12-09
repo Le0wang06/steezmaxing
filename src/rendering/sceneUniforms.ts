@@ -3,7 +3,10 @@
 // them all.
 
 import { Vector3, Vector4, type Texture } from 'three';
+import { SKY_GLOW, SUN_GLOW_GLSL } from '../environment/artStyle.ts';
 import { LUT_COORD_GLSL } from './atmosphere.ts';
+
+const sunDir = { value: new Vector3(0, 1, 0) };
 
 export const sceneUniforms = {
   /** Sky radiance table (see atmosphere.ts). */
@@ -11,7 +14,11 @@ export const sceneUniforms = {
   /** Radiance units of the sky table to scene units. */
   uSkyScale: { value: 0.25 },
   /** Unit vector towards the sun. */
-  uSunDir: { value: new Vector3(0, 1, 0) },
+  uSunDir: sunDir,
+  /** The same vector under the name the aerial perspective declares (materials declare uSunDir themselves). */
+  uAerialSun: sunDir,
+  /** 1 where the stylised sun glow is drawn (the sky glow and the haze towards the sun), 0 on the low level, which draws no sky glow. */
+  uSunGlow: { value: 1 },
   /**
    * The sun light is dimmed by the baked shadow at the rider (so the rider and
    * other plain materials go dark in a mountain's shadow); materials that
@@ -37,14 +44,18 @@ export type SceneUniforms = typeof sceneUniforms;
  * Aerial perspective: transmittance through exponential height fog
  * (analytic integral, after Inigo Quilez's "better fog"), with the in-scattered
  * light taken from the sky table in the view direction, so distant ridges fade
- * into exactly the sky behind them and warm towards the sun.
+ * into exactly the sky behind them, plus the stylised sun glow the sky carries
+ * (src/environment/skyGlow.ts), so they warm towards the sun.
  */
 export const AERIAL_GLSL = /* glsl */ `
 uniform sampler2D uSky;
 uniform float uSkyScale;
 uniform vec4 uFog;
 uniform float uHazeSat;
+uniform vec3 uAerialSun;
+uniform float uSunGlow;
 ${LUT_COORD_GLSL}
+${SUN_GLOW_GLSL}
 vec3 stzHazeSat(vec3 c) {
   float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
   return max(mix(vec3(l), c, 1.0 + uHazeSat), 0.0);
@@ -64,6 +75,10 @@ vec3 stzAerial(vec3 color, vec3 worldPos) {
   vec3 trans = exp(-depth * vec3(0.7, 0.92, 1.3));
   vec3 skyDir = normalize(vec3(dir.x, max(dir.y, 0.015), dir.z));
   vec3 inscatter = stzHazeSat(texture2D(uSky, stzSkyUv(skyDir)).rgb * uSkyScale);
+  // Haze towards the sun glows warm, as the sky behind it does (the stylised glow, skyGlow.ts), so a ridge
+  // against the sun fades into the same glow.
+  float glowL = dot(inscatter, vec3(0.2126, 0.7152, 0.0722));
+  inscatter += (inscatter * 0.35 + glowL * 0.65) * vec3(${SKY_GLOW.warm.map((v) => v.toFixed(3)).join(', ')}) * stzSunGlow(dot(skyDir, uAerialSun)) * uSunGlow;
   return color * trans + inscatter * (1.0 - trans);
 }
 `;

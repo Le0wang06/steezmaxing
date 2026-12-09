@@ -44,3 +44,13 @@ float stzHighlightShape(float l) {
   return y <= 0.04045 ? y / 12.92 : pow((y + 0.055) / 1.055, 2.4);
 }
 `;
+
+/**
+ * Split toning after the tone curve, the gentle colour grade of the stylised look: shade (low luminance)
+ * leans cool blue and the mid-tones lean warm, each a multiplier kept close to luminance 1 so it shifts hue,
+ * not brightness. Sunlit snow (high luminance) is left neutral by the grade's own masks (post.ts).
+ */
+export const SPLIT_TONE = {
+  shade: [0.95, 0.985, 1.075],
+  warm: [1.022, 1.0, 0.976],
+} as const satisfies Record<string, readonly [number, number, number]>;
