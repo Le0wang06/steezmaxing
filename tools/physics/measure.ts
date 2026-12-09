@@ -21,7 +21,7 @@ import { RaceRun } from '../../src/gameplay/run.ts';
 import type { RiderEvent } from '../../src/physics/physics.ts';
 import { layCourse } from '../mountain-importer/mountainRide.ts';
 import { loadTerrainNode } from '../mountain-importer/nodeTiles.ts';
-import { atRealism, coast, DT, edgeToEdge, KMH, kickerRun, landing, loadApi, ollie, rough, sTurn, stop, straight, turn, type PhysicsApi } from './harness.ts';
+import { atRealism, coast, DT, edgeToEdge, flipSweep, KMH, kickerRun, landing, loadApi, ollie, rough, sTurn, stop, straight, turn, type PhysicsApi } from './harness.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, '..', '..');
@@ -181,6 +181,61 @@ if (hasRealism) {
     'The realism setting (0 arcade, 1 realistic): snowboard',
     ['realism', 'full ollie m', 'ollie air s', 'top tuck km/h on 30 deg (60 s)', '72 km/h at 40 deg onto 20 deg', 'onto 10 deg', '90 km/h at 35 deg onto flat'],
     zRows,
+  );
+}
+
+// 4c. Mobility: what the edges and the pop give a player to move with.
+const mobRows: string[][] = [];
+const mobOut: unknown[] = [];
+for (const d of disciplines) {
+  const e = edgeToEdge(api, d);
+  const radii = [30, 60, 90].map((kmh) => turn(api, d, kmh, 1));
+  const tap = ollie(api, d, 0.08);
+  const full = ollie(api, d, 0.5);
+  mobOut.push({ discipline: d, edgeToEdge: e, radii, tap, full });
+  mobRows.push([d, f(e.toFlat, 2), f(e.toEdge, 2), ...radii.map((r) => `${f(r.radius)} (${f(r.response, 2)} s)`), `${f(tap.height, 2)} m / ${f(tap.air, 2)} s`, `${f(full.height, 2)} m / ${f(full.air, 2)} s`]);
+}
+out['mobility'] = mobOut;
+table(
+  'Mobility: edge to edge at 40 km/h on 15 deg, tightest radius on flat snow (full steer; response time), ollie at 30 km/h',
+  ['gear', 'edge to flat s', 'to 90% other edge s', 'radius at 30 km/h m', 'at 60', 'at 90', 'ollie tap', 'ollie full'],
+  mobRows,
+);
+
+// 4d. Flips by realism (trees with the tricks model): one back flip on 25 deg thrown at 6 m/s, two on 30 deg at 8.6 m/s.
+if (hasRealism && flipSweep(api, 'snowboard', 1, 'wind-up', 25, 6) !== null) {
+  const fRows: string[][] = [];
+  const fOut: unknown[] = [];
+  for (const d of disciplines) {
+    for (const r of [0, 0.5, 1]) {
+      const a = atRealism(api, r);
+      for (const [turns, source, deg, pop] of [
+        [1, 'wind-up', 25, 6],
+        [1, 'air', 25, 6],
+        [2, 'wind-up', 30, 8.6],
+      ] as const) {
+        const x = flipSweep(a, d, turns, source, deg, pop);
+        if (!x) continue;
+        fOut.push({ discipline: d, realism: r, ...x });
+        fRows.push([
+          d,
+          f(r, 1),
+          turns === 1 ? 'back flip' : 'double back flip',
+          source,
+          f(x.air, 2),
+          f(x.openDegS, 0),
+          f(x.tightDegS, 0),
+          x.clean > 0 ? `yes (${x.clean} of ${x.tried})` : `no (0 of ${x.tried})`,
+          x.clean > 0 ? `${f(x.releaseFromDeg, 0)}-${f(x.releaseToDeg, 0)}` : '-',
+        ]);
+      }
+    }
+  }
+  out['flips'] = fOut;
+  table(
+    'Flips by realism: grab held until the release angle, every 5 degrees tried (wind-up = the full take-off throw; air = pitch held in the air only)',
+    ['gear', 'realism', 'trick', 'rotation from', 'air s', 'open deg/s', 'tight deg/s', 'lands clean', 'release window deg'],
+    fRows,
   );
 }
 

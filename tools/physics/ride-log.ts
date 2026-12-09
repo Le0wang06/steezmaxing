@@ -83,7 +83,7 @@ for (const m of MOUNTAINS) {
           if (e.type === 'crash') crashes++;
           if (!quiet || e.type === 'crash')
             lines.push(
-              `  t=${takeoff.t.toFixed(1)} ${where} at ${takeoff.kmh.toFixed(0)} km/h: ${e.airTime.toFixed(2)} s air, impact ${impact.toFixed(1)} m/s on ${slope.toFixed(0)} deg, ${what}${e.type === 'land' && e.spinDeg ? ` ${e.spinDeg}` : ''}`,
+              `  t=${takeoff.t.toFixed(1)} ${where} at ${takeoff.kmh.toFixed(0)} km/h: ${e.airTime.toFixed(2)} s air, impact ${impact.toFixed(1)} m/s on ${slope.toFixed(0)} deg, ${what}${e.type === 'land' && e.spinDeg ? ` ${e.spinDeg}` : ''}${e.flipDeg ? ` flip ${e.flipDeg}` : ''}`,
             );
         }
       }

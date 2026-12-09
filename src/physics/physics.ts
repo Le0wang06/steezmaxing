@@ -55,7 +55,8 @@ export interface RiderInput {
   /** Grab button held (in the air). Optional so older input sources keep working. */
   grab?: boolean;
   /**
-   * Flip input, -1..1: +1 = front flip (nose goes down first), -1 = back flip. In the air it drives the flip;
+   * Flip input, -1..1: +1 = front flip (the head goes forward over the chest side: towards the toe edge on a board,
+   * the ski tips on skis), -1 = back flip. It drives the body's somersault (`flip`) in the air;
    * on the ground while charging an ollie it winds one up. Optional so older input sources keep working.
    * Phase 2 contract (docs/INTERFACES.md, "Tricks"): physics (04) gives it meaning.
    */
@@ -91,7 +92,8 @@ export type RiderEvent =
        */
       hard?: boolean;
       /**
-       * Phase 2 tricks contract. Signed flip rounded to the nearest 180 degrees (+ = front), signed roll the same way,
+       * Phase 2 tricks contract. Signed flip (the body's somersault, + = front) rounded to the nearest 180 degrees,
+       * signed roll (the cartwheel: on a board + = tamedog, - = wildcat; on skis + = to the right) the same way,
        * how many times the rider went upside down, and whether a spin and a flip ran together (a cork, rodeo or
        * misty). Optional so events built elsewhere stay valid; physics (04) sets them.
        */
@@ -101,8 +103,17 @@ export type RiderEvent =
       offAxis?: boolean;
       /** Signed spin, degrees rounded to 180: + = frontside for the rider's stance at take-off. */
       spinSignedDeg?: number;
+      /** The rider's stance at take-off: +1 natural (riding forwards), -1 switch. */
+      takeoffStance?: number;
     }
-  | { type: 'crash'; reason: 'misaligned' | 'impact' | 'tree'; airTime: number; spinDeg: number; flipDeg?: number }
+  | {
+      type: 'crash';
+      /** 'under-rotated': a flip that came down short of upright (or head first on the way round). */
+      reason: 'misaligned' | 'under-rotated' | 'impact' | 'tree';
+      airTime: number;
+      spinDeg: number;
+      flipDeg?: number;
+    }
   | { type: 'recovered' }
   | { type: 'boundary' }
   /** Skis: a pole tip touched the snow at (x, z), on the inside of the turn starting now (+1 = right). */
@@ -155,11 +166,16 @@ export interface RiderState {
   takeoffStance: number;
   /**
    * Phase 2 tricks contract (docs/INTERFACES.md, "Tricks"). All zero / identity on the ground.
-   * `flip`: signed rotation accumulated this air about the board's width (toe-heel) axis, radians; + = front flip.
-   * `roll`: signed rotation accumulated this air about the board's length (nose-tail) axis, radians; + = toe edge goes down.
+   * Both rotations are about the rider's body axes, whatever the stance (riding switch flips about the same axes).
+   * `flip`: the somersault accumulated this air, radians, about the body's shoulder-to-shoulder axis: on a board the
+   *   board's length (nose-tail) axis, on skis the skis' width axis. + = front flip: the head goes forward over the
+   *   chest side, towards the toe edge on a board, towards the ski tips on skis. `pitch` drives it.
+   * `roll`: the cartwheel accumulated this air, radians, about the body's chest-to-back axis: on a board the board's
+   *   width axis (+ = the nose goes down, a tamedog; - = a wildcat), on skis their length axis (a side flip,
+   *   + = towards the rider's right).
    * `airTilt`: the whole rider's rotation about its centre of mass in the heading frame, applied after the heading:
-   *   drawn rotation = yaw(heading) * airTilt. It carries the flip and roll (and so corks, rodeos and misties);
-   *   the yaw spin stays in `heading` and `spin` as before.
+   *   drawn rotation = yaw(heading) * airTilt. It is composed from the flip and then the roll for the discipline
+   *   (setAirTilt), and so carries corks, rodeos and misties; the yaw spin stays in `heading` and `spin` as before.
    * `tight`: 0..1, how compact the body is in the air (tucked or grabbing). Tighter spins and flips faster,
    *   because the angular momentum set at take-off is kept.
    */
@@ -169,6 +185,17 @@ export interface RiderState {
   rollRate: number;
   airTilt: { x: number; y: number; z: number; w: number };
   tight: number;
+  /**
+   * 0..1 how far the arms are pulled in to the body (a grab), which is what slows or speeds a spin: a tuck or a
+   * flip's pull folds the hips and knees, which changes the somersault and cartwheel inertia but hardly the twist.
+   */
+  armsIn: number;
+  /** -1..1 flip wind-up built while charging (pitch held); thrown as flip at take-off. + = front flip. */
+  flipWindup: number;
+  /** Times the rider's head went below the board this air (the land event's `inversions`). 0 on the ground. */
+  inversions: number;
+  /** Seconds this air that a spin and a flip (or roll) both turned at PHYS.offAxisRate or more at once. 0 on the ground. */
+  offAxisTime: number;
   /** Grab being held now, or null. */
   grab: GrabName | null;
   /** Seconds the current grab has been held. */
@@ -191,9 +218,45 @@ export interface RiderState {
 export const PHYS = {
   /**
    * Height of the centre of mass above the feet (m): the pivot the air tilt turns the drawn rider about
-   * (phase 2 tricks contract, docs/INTERFACES.md). A standing-height estimate; physics (04) may refine it.
+   * (phase 2 tricks contract, docs/INTERFACES.md). Winter's segment tables put a standing adult's centre of
+   * mass at 0.553 of the height (0.97 m at 1.75 m); bent knees in a riding stance take about 0.15 of that off,
+   * and the boot sole and board add a few centimetres back: 0.85 m.
    */
   comHeight: 0.85,
+  /** Head above the pivot (m), open and pulled in: the point that plants first when the rider comes down upside down. */
+  headAbovePivot: 0.8,
+  headAbovePivotTight: 0.45,
+  /**
+   * Fastest flip, fully pulled in (rad/s, 435 degrees per second: a tight back flip in 0.83 s). The angular
+   * momentum is capped at flipRate / flipInertiaRatio open; pulling in turns it into this rate.
+   */
+  flipRate: 7.6,
+  /** Share of the momentum cap a full flip wind-up throws at a full pop (a tap throws 0.7 of it). */
+  flipWindupShare: 1,
+  /** In-air flip torque: momentum (rad/s at open inertia) added per second of full pitch, times Tuning.airControl. */
+  flipAirAccel: 4,
+  /** How fast the body pulls in or opens up in the air (1/s). */
+  tightRate: 8,
+  /** Twist-axis inertia, open over pulled in: grabbing brings the arms in. The board is a fixed share of it. */
+  spinInertiaRatio: 1.5,
+  /** The landing assist works over the last this many seconds before touchdown. */
+  landAssistS: 0.3,
+  /** Of the lip's rotation about the body's cartwheel axis, the share thrown as roll (the legs soak up the rest). */
+  lipCartwheelShare: 0.25,
+  /** For this long after take-off, touchdown is judged at the feet, not the rotated board (s). */
+  boardContactAfterS: 0.1,
+  /**
+   * In that time, how far the feet may sink into a ramp still rising under them (m), and how fast into it (m/s),
+   * and still ride it rather than land.
+   */
+  hopSkimM: 0.03,
+  hopSkimSpeed: 1,
+  /**
+   * A spin and a flip ran together (the land event's offAxis) when both turned at least this fast (rad/s, about
+   * 115 degrees per second) at once for offAxisS seconds, and each came to at least a half turn.
+   */
+  offAxisRate: 2,
+  offAxisS: 0.15,
   gravity: 9.81,
   /** Rider and gear (kg): what air drag pushes against. */
   mass: 80,
@@ -216,8 +279,14 @@ export const PHYS = {
   /** Edge angle below which the board runs on its base and does not carve (rad, 5 degrees). */
   edgeEngage: 0.087,
   /** Rate the edge angle builds while steering, and relaxes when released (rad/s), at Tuning.edgeResponse 1. */
-  edgeRate: 3.2,
-  edgeRelease: 5,
+  edgeRate: 4.2,
+  edgeRelease: 6.5,
+  /**
+   * Somersault-axis inertia, open over pulled in (a grab or a tuck), the board and boots included. A diver goes from
+   * about 15 kg m^2 laid out to about 4 tucked (Hay, via Hamill 1986); a rider strapped to a board cannot fold as far
+   * and carries the board's own inertia both ways (our estimate: about 20 open, 8.5 pulled in).
+   */
+  flipInertiaRatio: 2.35,
   /** Lateral grip limit of an edged board on packed snow, in g (scaled by the slope's normal load and the snow). */
   gripG: 2.4,
   /** Share of the grip available with the board flat on its base. */
@@ -294,6 +363,7 @@ export type GearPhys = Pick<
   | 'brakeEdge'
   | 'brakePivot'
   | 'brakeG'
+  | 'flipInertiaRatio'
 >;
 
 type Widen<T> = { readonly [K in keyof T]: T[K] extends number ? number : T[K] };
@@ -346,8 +416,10 @@ export const SKI_PHYS: Phys = {
   cdaTuck: 0.24,
   sidecutRadius: 15,
   maxEdge: 1.05,
-  edgeRate: 3.6,
-  edgeRelease: 5.5,
+  edgeRate: 4.6,
+  edgeRelease: 7,
+  // Longer and heavier than the board, further from the centre of mass when laid out (our estimate: 23 against 10).
+  flipInertiaRatio: 2.25,
   gripG: 2.9,
   flatGrip: 0.5,
   edgeGrip: 34,
@@ -416,17 +488,60 @@ export interface Tuning {
   /** Speed governor: above capSpeed (m/s) an extra capDrag (1/s) per m/s over it. capDrag 0 = none (realistic). */
   readonly capSpeed: number;
   readonly capDrag: number;
+  /** In-air authority of steer and pitch: multiplies the spin's build and decay and the flip torque (1 = the default). */
+  readonly airControl: number;
+  /**
+   * Body up within this angle (degrees) of an attitude the legs can set the board down from lands clean; past
+   * uprightCrashDeg it is a crash. The legs set the board on the slope from any attitude between upright to gravity
+   * and square to the slope, so the angle is measured to that arc.
+   */
+  readonly uprightCleanDeg: number;
+  readonly uprightCrashDeg: number;
+  /** Most the landing assist eases the flip and roll in the last PHYS.landAssistS before touchdown (degrees). */
+  readonly landAssistDeg: number;
+  /** How far holding a flip input in the air pulls the body in on its own (0..1 of a full tuck). */
+  readonly autoTuck: number;
+  /** Share of the snow's rotation under the board at take-off (the lip curling up or rolling away) the rider carries into the air. */
+  readonly lipShare: number;
 }
 
 /** The two ends of the realism setting. Heights in metres, impacts in m/s into the slope. */
 export const REALISM_ENDS = {
-  arcade: { ollieTapM: 0.55, ollieFullM: 1.4, softImpact: 8.5, crashImpact: 15, cleanLandingDeg: 36, gripScale: 1.15, edgeResponse: 1.15 },
+  arcade: {
+    ollieTapM: 0.55,
+    ollieFullM: 1.4,
+    softImpact: 8.5,
+    crashImpact: 15,
+    cleanLandingDeg: 36,
+    gripScale: 1.15,
+    edgeResponse: 1.15,
+    airControl: 1.5,
+    uprightCleanDeg: 40,
+    landAssistDeg: 25,
+    autoTuck: 0.7,
+    lipShare: 0.1,
+  },
   /**
    * Realistic: an ollie of 0.2 to 0.45 m (skaters' countermovement jump 44 cm, da Silva et al. 2007);
    * the legs absorb up to an equivalent fall height of 1.5 m (5.4 m/s, Minetti via Petrone et al. 2017),
    * and 3.7 m (8.5 m/s) is inside the 3 to 10 m where Petrone et al. place severe injuries.
    */
-  realistic: { ollieTapM: 0.2, ollieFullM: 0.45, softImpact: 5.4, crashImpact: 8.5, cleanLandingDeg: 22, gripScale: 0.85, edgeResponse: 0.85 },
+  realistic: {
+    ollieTapM: 0.2,
+    ollieFullM: 0.45,
+    softImpact: 5.4,
+    crashImpact: 8.5,
+    cleanLandingDeg: 22,
+    gripScale: 0.85,
+    edgeResponse: 0.85,
+    airControl: 0.5,
+    uprightCleanDeg: 20,
+    landAssistDeg: 4,
+    autoTuck: 0,
+    lipShare: 0.3,
+  },
+  /** An upright landing this many degrees past the clean tolerance is a crash (as the yaw's cleanLandingDeg + 20). */
+  uprightCrashMarginDeg: 20,
   /**
    * The speed governor: above capSpeed an extra drag of capDrag (1/s) per m/s over it. Arcade holds
    * 110 km/h firmly (capDrag 9); the default lets speed run to about 130 km/h and leans on it gently
@@ -456,6 +571,12 @@ export function tuningFor(realism: number): Tuning {
     edgeResponse: mix(a.edgeResponse, b.edgeResponse),
     capSpeed: mix(REALISM_ENDS.capSpeedArcade, REALISM_ENDS.capSpeedRealistic),
     capDrag: REALISM_ENDS.capDragArcade * (1 - r) * (1 - r),
+    airControl: mix(a.airControl, b.airControl),
+    uprightCleanDeg: mix(a.uprightCleanDeg, b.uprightCleanDeg),
+    uprightCrashDeg: mix(a.uprightCleanDeg, b.uprightCleanDeg) + REALISM_ENDS.uprightCrashMarginDeg,
+    landAssistDeg: mix(a.landAssistDeg, b.landAssistDeg),
+    autoTuck: mix(a.autoTuck, b.autoTuck),
+    lipShare: mix(a.lipShare, b.lipShare),
   };
 }
 
@@ -513,6 +634,10 @@ export function createRider(x: number, y: number, z: number, heading: number, di
     rollRate: 0,
     airTilt: { x: 0, y: 0, z: 0, w: 1 },
     tight: 0,
+    armsIn: 0,
+    flipWindup: 0,
+    inversions: 0,
+    offAxisTime: 0,
     grab: null,
     grabTime: 0,
     bestGrab: null,
@@ -566,7 +691,139 @@ export function boardOffsetDeg(heading: number, dirX: number, dirZ: number): num
   return (Math.acos(Math.min(1, dot)) * 180) / Math.PI;
 }
 
+/** Signed rotation in degrees rounded to the nearest 180 (+ stays +). */
+export function signedHalfTurnsDeg(rad: number): number {
+  return Math.round(rad / Math.PI) * 180 + 0;
+}
+
+/**
+ * How much faster a rotation runs pulled in to `tight` (0..1) than open, with the angular momentum kept:
+ * I_open / I(tight), where I falls linearly from I_open to I_open / ratio.
+ */
+export function inertiaGain(tight: number, ratio: number): number {
+  const t = Math.max(0, Math.min(1, tight));
+  return 1 / (1 - t * (1 - 1 / ratio));
+}
+
+/**
+ * Sets the air tilt from the body's somersault (flip) and cartwheel (roll), the flip applied after the roll. In the
+ * heading frame x is the nose (or the ski tips), y up, z the toe side (the rider's chest on a board, their right on
+ * skis). A rotation +a about +x takes the head towards +z; +a about +z lifts the nose.
+ * - Board: the rider stands sideways, chest to the toe edge. Flip = +flip about x (a front flip takes the head over
+ *   the toe edge); roll = -roll about z (+ drops the nose). airTilt = Rx(flip) * Rz(-roll).
+ * - Skis: the rider faces the tips. Flip = -flip about z (a front flip takes the head over the tips); roll = +roll
+ *   about x (+ to the right). airTilt = Rz(-flip) * Rx(roll).
+ */
+export function setAirTilt(s: RiderState): void {
+  const q = s.airTilt;
+  if (s.discipline === 'snowboard') {
+    const s1 = Math.sin(s.flip / 2);
+    const c1 = Math.cos(s.flip / 2);
+    const s2 = Math.sin(-s.roll / 2);
+    const c2 = Math.cos(-s.roll / 2);
+    // (+ 0 turns a -0 into 0, so an untilted rider reads exactly identity.)
+    q.x = s1 * c2 + 0;
+    q.y = -s1 * s2 + 0;
+    q.z = c1 * s2 + 0;
+    q.w = c1 * c2;
+    return;
+  }
+  const sz = Math.sin(-s.flip / 2);
+  const cz = Math.cos(-s.flip / 2);
+  const sx = Math.sin(s.roll / 2);
+  const cx = Math.cos(s.roll / 2);
+  q.x = cz * sx + 0;
+  q.y = sz * sx + 0;
+  q.z = cx * sz + 0;
+  q.w = cz * cx;
+}
+
+/** The rider's up (feet to head) in world axes from the heading and the air tilt, written into out. */
+export function bodyUp(s: RiderState, out: Vec3Like): Vec3Like {
+  const q = s.airTilt;
+  // The air tilt applied to (0, 1, 0), then the yaw: local x is the nose (cos h, sin h), local z the toe (-sin h, cos h).
+  const lx = 2 * (q.x * q.y - q.w * q.z);
+  const ly = 1 - 2 * (q.x * q.x + q.z * q.z);
+  const lz = 2 * (q.y * q.z + q.w * q.x);
+  const c = Math.cos(s.heading);
+  const sn = Math.sin(s.heading);
+  out.x = lx * c - lz * sn;
+  out.y = ly;
+  out.z = lx * sn + lz * c;
+  return out;
+}
+
+/** The board's nose in world axes from the heading and the air tilt, written into out. */
+function boardNose(s: RiderState, out: Vec3Like): Vec3Like {
+  const q = s.airTilt;
+  const lx = 1 - 2 * (q.y * q.y + q.z * q.z);
+  const ly = 2 * (q.x * q.y + q.w * q.z);
+  const lz = 2 * (q.x * q.z - q.w * q.y);
+  const c = Math.cos(s.heading);
+  const sn = Math.sin(s.heading);
+  out.x = lx * c - lz * sn;
+  out.y = ly;
+  out.z = lx * sn + lz * c;
+  return out;
+}
+
+function angleBetween(a: Vec3Like, b: Vec3Like): number {
+  return Math.acos(Math.max(-1, Math.min(1, dot(a, b))));
+}
+
+const WORLD_UP: Vec3Like = { x: 0, y: 1, z: 0 };
+const scratchC: Vec3Like = { x: 0, y: 0, z: 0 };
+const scratchP: Vec3Like = { x: 0, y: 0, z: 0 };
+
+/**
+ * How far (degrees) the body's up `up` is from an attitude the legs can set the board down from: anywhere on the
+ * arc from upright to gravity (world up) to square to the slope (its normal n). 0 on the arc.
+ */
+export function uprightErrorDeg(up: Vec3Like, n: Vec3Like): number {
+  const span = angleBetween(WORLD_UP, n);
+  if (span < 1e-4) return (angleBetween(up, WORLD_UP) * 180) / Math.PI;
+  // The great circle through world up and n has the pole c = up x n.
+  const cx = WORLD_UP.y * n.z - WORLD_UP.z * n.y;
+  const cy = WORLD_UP.z * n.x - WORLD_UP.x * n.z;
+  const cz = WORLD_UP.x * n.y - WORLD_UP.y * n.x;
+  const cl = Math.hypot(cx, cy, cz);
+  scratchC.x = cx / cl;
+  scratchC.y = cy / cl;
+  scratchC.z = cz / cl;
+  const d = dot(up, scratchC);
+  scratchP.x = up.x - scratchC.x * d;
+  scratchP.y = up.y - scratchC.y * d;
+  scratchP.z = up.z - scratchC.z * d;
+  const pl = Math.hypot(scratchP.x, scratchP.y, scratchP.z);
+  const toEnds = Math.min(angleBetween(up, WORLD_UP), angleBetween(up, n));
+  if (pl < 1e-6) return (toEnds * 180) / Math.PI;
+  scratchP.x /= pl;
+  scratchP.y /= pl;
+  scratchP.z /= pl;
+  // The foot of the perpendicular lies on the arc when it is within the arc's span of both ends.
+  const onArc = angleBetween(scratchP, WORLD_UP) <= span + 1e-6 && angleBetween(scratchP, n) <= span + 1e-6;
+  const rad = onArc ? Math.asin(Math.min(1, Math.abs(d))) : toEnds;
+  return (rad * 180) / Math.PI;
+}
+
+/**
+ * Seconds until a ballistic point at height y over (x, z) with velocity v meets the ground (drag ignored): the
+ * fall to the ground below, refined twice against the ground where the flight would be by then. Capped at 5 s.
+ */
+function fallTime(ground: Ground, x: number, y: number, z: number, vx: number, vy: number, vz: number, g: number): number {
+  let t = 0;
+  for (let k = 0; k < 3; k++) {
+    const h = y - ground.heightAt(x + vx * t, z + vz * t);
+    if (h <= 0) return 0;
+    t = Math.min(5, (vy + Math.sqrt(vy * vy + 2 * g * h)) / g);
+  }
+  return t;
+}
+
 const scratchN: Vec3Like = { x: 0, y: 1, z: 0 };
+const scratchUp: Vec3Like = { x: 0, y: 1, z: 0 };
+const scratchNose: Vec3Like = { x: 1, y: 0, z: 0 };
+const scratchBehind: Vec3Like = { x: 0, y: 1, z: 0 };
 const scratchAhead: Vec3Like = { x: 0, y: 1, z: 0 };
 const scratchF: Vec3Like = { x: 1, y: 0, z: 0 };
 const scratchFall: Vec3Like = { x: 0, y: 1, z: 0 };
@@ -848,20 +1105,28 @@ function stepGround(
     vz += f.z * 1.6 * dt * dir;
   }
 
-  // Ollie: charge while held (a held steer winds up a spin), pop on release.
+  // Ollie: charge while held (a held steer winds up a spin, a held pitch a flip), pop on release.
+  // `throwShare` is how hard the wind-ups are thrown if the rider leaves the snow this step: a full pop
+  // throws them whole, a tap 0.7 of them; riding off a lip while still charging throws them at the charge so far.
+  const pitch = Number.isFinite(input.pitch) ? Math.max(-1, Math.min(1, input.pitch ?? 0)) : 0;
   let popped = false;
+  let throwShare = 0;
   if (input.jump) {
     s.charge = Math.min(1, s.charge + dt / p.ollieChargeTime);
     s.windup = moveTowards(s.windup, steer, p.windupRate, dt);
+    s.flipWindup = moveTowards(s.flipWindup, pitch, p.windupRate, dt);
+    throwShare = 0.7 + 0.3 * s.charge;
   } else if (s.charge > 0) {
     const pop = t.ollieBase + t.ollieCharge * s.charge;
     vx += n.x * pop;
     vy += n.y * pop;
     vz += n.z * pop;
+    throwShare = 0.7 + 0.3 * s.charge;
     s.charge = 0;
     popped = true;
   } else {
     s.windup = moveTowards(s.windup, 0, p.windupRate * 1.5, dt);
+    s.flipWindup = moveTowards(s.flipWindup, 0, p.windupRate * 1.5, dt);
   }
 
   // Skis: as a turn starts (the steer commits to the other side), the pole on
@@ -885,7 +1150,7 @@ function stepGround(
     s.pos.x = nx;
     s.pos.z = nz;
     s.pos.y = Math.max(groundY, tangentY);
-    beginAir(s, f, events, true);
+    beginAir(s, f, n, ground, events, true, throwShare, p, t);
     return;
   }
 
@@ -913,7 +1178,7 @@ function stepGround(
       s.pos.x = nx;
       s.pos.z = nz;
       s.pos.y = ballisticY;
-      beginAir(s, f, events, false);
+      beginAir(s, f, n, ground, events, false, throwShare, p, t);
       return;
     }
   }
@@ -957,14 +1222,66 @@ function polePlant(s: RiderState, edgeTarget: number, input: RiderInput, vx: num
   }
 }
 
-function beginAir(s: RiderState, f: Vec3Like, events: RiderEvent[], ollie: boolean): void {
+/**
+ * Leaves the snow. The rotation is set here, as a rider sets it on the lip: the wind-ups (a steer and a pitch held
+ * while charging) are thrown by `throwShare` (0 when the rider was not charging), and the rider carries `lipShare`
+ * of the snow's own rotation under them about the body's somersault axis: on skis a ramp curling up throws a back
+ * flip and a roll falling away a front flip; on a board (standing sideways) it is a lip twisted across the board
+ * that throws a somersault. The legs soak up most of the part about the cartwheel axis (the curl of a straight
+ * kicker, for a board): PHYS.lipCartwheelShare of it is thrown as roll. `f` is the board's nose in the snow's plane,
+ * `n` the snow's normal under the rider.
+ */
+function beginAir(s: RiderState, f: Vec3Like, n: Vec3Like, ground: Ground, events: RiderEvent[], ollie: boolean, throwShare: number, p: Phys, t: Tuning): void {
   s.mode = 'air';
   s.airTime = 0;
   s.spin = 0;
   s.turnSide = 0;
-  // A wound-up ollie leaves the ground already turning.
-  s.spinRate = ollie ? s.windup * PHYS.spinRate * PHYS.windupShare : 0;
+  // A wound-up take-off leaves the ground already turning.
+  s.spinRate = throwShare > 0 ? s.windup * PHYS.spinRate * PHYS.windupShare : 0;
   s.windup = 0;
+  // The snow's rotation per metre over the last metre ridden: the normal a metre back, crossed with the one here.
+  const nx = n.x;
+  const ny = n.y;
+  const nz = n.z;
+  const fx = f.x;
+  const fy = f.y;
+  const fz = f.z;
+  const horiz = Math.hypot(s.vel.x, s.vel.z);
+  let lipFlip = 0;
+  let lipRoll = 0;
+  if (horiz > 1) {
+    const look = 1;
+    const b = ground.normalAt(s.pos.x - (s.vel.x / horiz) * look, s.pos.z - (s.vel.z / horiz) * look, scratchBehind);
+    // omega = v (b x n) / look: the axis the board turned about, at the rate it turned.
+    const k = (speedOf(s) * t.lipShare) / look;
+    const wx = (b.y * nz - b.z * ny) * k;
+    const wy = (b.z * nx - b.x * nz) * k;
+    const wz = (b.x * ny - b.y * nx) * k;
+    // Toe side = f x n. Turning about +toe lifts the nose; about +nose takes the head towards the toe side.
+    const toeX = fy * nz - fz * ny;
+    const toeY = fz * nx - fx * nz;
+    const toeZ = fx * ny - fy * nx;
+    const noseUp = wx * toeX + wy * toeY + wz * toeZ;
+    const headToToe = wx * fx + wy * fy + wz * fz;
+    if (s.discipline === 'snowboard') {
+      lipFlip = headToToe;
+      lipRoll = -noseUp * PHYS.lipCartwheelShare;
+    } else {
+      lipFlip = -noseUp;
+      lipRoll = headToToe * PHYS.lipCartwheelShare;
+    }
+  }
+  const flipCap = PHYS.flipRate / p.flipInertiaRatio;
+  s.flipRate = s.flipWindup * flipCap * PHYS.flipWindupShare * throwShare + lipFlip;
+  s.rollRate = lipRoll;
+  s.flipWindup = 0;
+  s.flip = 0;
+  s.roll = 0;
+  s.tight = 0;
+  s.armsIn = 0;
+  s.inversions = 0;
+  s.offAxisTime = 0;
+  setAirTilt(s);
   s.grab = null;
   s.grabTime = 0;
   s.bestGrab = null;
@@ -1020,13 +1337,63 @@ function stepAir(
     s.grabTime = 0;
   }
 
-  // Spin: builds towards the steered rate, coasts on its momentum when released.
+  // How compact the body is: a grab pulls it right in, a tuck most of the way, a flip input held the way the
+  // flip turns some way (Tuning.autoTuck). The angular momentum is kept, so every rotation speeds up by the
+  // inertia it loses. The spin follows the arms alone (armsIn): only a grab brings them in.
+  const pitch = Number.isFinite(input.pitch) ? Math.max(-1, Math.min(1, input.pitch ?? 0)) : 0;
+  const pushing = pitch * s.flipRate >= 0 ? Math.abs(pitch) : 0;
+  const tightTarget = Math.max(s.grab !== null ? 1 : input.tuck ? 0.75 : 0, t.autoTuck * pushing);
+  const spinGain0 = inertiaGain(s.armsIn, PHYS.spinInertiaRatio);
+  const flipGain0 = inertiaGain(s.tight, p.flipInertiaRatio);
+  s.tight = approach(s.tight, tightTarget, PHYS.tightRate, dt);
+  s.armsIn = approach(s.armsIn, s.grab !== null ? 1 : 0, PHYS.tightRate, dt);
+  const spinGain = inertiaGain(s.armsIn, PHYS.spinInertiaRatio);
+  const flipGain = inertiaGain(s.tight, p.flipInertiaRatio);
+  s.spinRate *= spinGain / spinGain0;
+  s.flipRate *= flipGain / flipGain0;
+  s.rollRate *= flipGain / flipGain0;
+
+  // Spin: steer builds it towards the steered rate (Tuning.airControl sets how fast, and how far past the
+  // take-off's own spin it can go); released, the rider checks it and it decays. A grab locks it.
   if (s.grab === null) {
-    if (steer !== 0) s.spinRate = approach(s.spinRate, steer * PHYS.spinRate, PHYS.spinResponse, dt);
-    else s.spinRate = approach(s.spinRate, 0, PHYS.spinDecay, dt);
+    const reach = PHYS.spinRate * Math.min(1, t.airControl) * spinGain;
+    if (steer !== 0) {
+      const target = steer * reach;
+      // Steering the way it already spins never slows a spin the take-off threw faster than the air can add.
+      const keep = Math.sign(steer) === Math.sign(s.spinRate) && Math.abs(s.spinRate) >= Math.abs(target);
+      if (!keep) s.spinRate = approach(s.spinRate, target, PHYS.spinResponse * t.airControl, dt);
+    } else s.spinRate = approach(s.spinRate, 0, PHYS.spinDecay * t.airControl, dt);
   }
   s.heading += s.spinRate * dt;
   s.spin += s.spinRate * dt;
+
+  // Flip: the take-off set its momentum; in the air the pitch adds a limited torque (Tuning.airControl),
+  // up to the momentum cap in the way it pushes. Nothing else slows it: open up to slow it down.
+  if (pitch !== 0) {
+    const cap = PHYS.flipRate / p.flipInertiaRatio;
+    const open = s.flipRate / flipGain + pitch * PHYS.flipAirAccel * t.airControl * dt;
+    const limited = Math.sign(open) === Math.sign(pitch) && Math.abs(open) > cap ? Math.sign(open) * Math.max(cap, Math.abs(s.flipRate / flipGain)) : open;
+    s.flipRate = limited * flipGain;
+  }
+  const upBefore = 1 - 2 * (s.airTilt.x * s.airTilt.x + s.airTilt.z * s.airTilt.z);
+  s.flip += s.flipRate * dt;
+  s.roll += s.rollRate * dt;
+
+  // The landing assist: in the last moments before touchdown the rider spots the landing and eases the last few
+  // degrees of the flip and roll onto the nearest whole turn (Tuning.landAssistDeg at most), if that is near.
+  const toLand = fallTime(ground, s.pos.x, s.pos.y + PHYS.comHeight * (1 - upBefore), s.pos.z, s.vel.x, s.vel.y, s.vel.z, G);
+  if (toLand < PHYS.landAssistS && t.landAssistDeg > 0) {
+    const most = ((t.landAssistDeg * Math.PI) / 180) * (dt / PHYS.landAssistS);
+    const near = (t.uprightCrashDeg * Math.PI) / 180;
+    const flipLeft = s.flip - 2 * Math.PI * Math.round(s.flip / (2 * Math.PI));
+    const rollLeft = s.roll - 2 * Math.PI * Math.round(s.roll / (2 * Math.PI));
+    if (Math.abs(flipLeft) < near) s.flip -= Math.sign(flipLeft) * Math.min(Math.abs(flipLeft), most);
+    if (Math.abs(rollLeft) < near) s.roll -= Math.sign(rollLeft) * Math.min(Math.abs(rollLeft), most);
+  }
+  setAirTilt(s);
+  const upAfter = 1 - 2 * (s.airTilt.x * s.airTilt.x + s.airTilt.z * s.airTilt.z);
+  if (upBefore >= 0 && upAfter < 0) s.inversions++;
+  if (Math.abs(s.spinRate) >= PHYS.offAxisRate && Math.max(Math.abs(s.flipRate), Math.abs(s.rollRate)) >= PHYS.offAxisRate) s.offAxisTime += dt;
   s.charge = 0;
   s.edge = moveTowards(s.edge, 0, p.edgeRelease, dt);
   s.carveG = approach(s.carveG, 0, 10, dt);
@@ -1038,17 +1405,75 @@ function stepAir(
   s.pos.y += s.vel.y * dt;
   s.pos.z += s.vel.z * dt;
 
-  const groundY = ground.heightAt(s.pos.x, s.pos.z);
-  if (s.pos.y > groundY) return;
+  // Where the rotated rider meets the snow. The pivot (the centre of mass, PHYS.comHeight above pos) flies the
+  // ballistic path; the board's centre hangs PHYS.comHeight down the body's own up from it, the head sits above it.
+  const up = bodyUp(s, scratchUp);
+  const c = PHYS.comHeight;
+  const bx = s.pos.x - c * up.x;
+  const by = s.pos.y + c - c * up.y;
+  const bz = s.pos.z - c * up.z;
+  const boardGround = ground.heightAt(bx, bz);
+  // Upside down, the head (or the back, on the way round) can reach the snow before the board does.
+  const headUp = PHYS.headAbovePivot + (PHYS.headAbovePivotTight - PHYS.headAbovePivot) * s.tight;
+  const hx = s.pos.x + headUp * up.x;
+  const hz = s.pos.z + headUp * up.z;
+  const headDown = up.y < 0.2 && s.pos.y + c + headUp * up.y <= ground.heightAt(hx, hz);
+  // In the first moments off the snow the board swings with the take-off's rotation close to the lip it left;
+  // only the feet count then, so a flip thrown off the lip cannot touch the ramp behind it. A ramp still rising
+  // under a rider who left it a step early (the take-off reads half a metre ahead) does not count as a landing
+  // either: up to hopSkimM deep the legs ride it to the lip, lifted onto it and turned along it.
+  let boardDown = by <= boardGround;
+  if (s.airTime < PHYS.boardContactAfterS) {
+    const feetGround = ground.heightAt(s.pos.x, s.pos.z);
+    const depth = feetGround - s.pos.y;
+    const ns = ground.normalAt(s.pos.x, s.pos.z, scratchN);
+    const vns = dot(s.vel, ns);
+    const skim = depth >= 0 && depth <= PHYS.hopSkimM && vns > -PHYS.hopSkimSpeed;
+    boardDown = depth >= 0 && !skim;
+    if (skim) {
+      s.pos.y = feetGround;
+      if (vns < 0) {
+        s.vel.x -= ns.x * vns;
+        s.vel.y -= ns.y * vns;
+        s.vel.z -= ns.z * vns;
+      }
+    }
+  }
+  if (!headDown && !boardDown) return;
 
-  // Touchdown. The legs take the speed into the slope (the impact; its equivalent
+  const flipDeg = signedHalfTurnsDeg(s.flip);
+  const rollDeg = signedHalfTurnsDeg(s.roll);
+  const spinDeg = countSpinDeg(s.spin);
+  const airTime = s.airTime;
+  if (headDown) {
+    // The head or body hits the snow first: a crash wherever the rotation was going.
+    s.pos.y = ground.heightAt(s.pos.x, s.pos.z);
+    const nh = ground.normalAt(s.pos.x, s.pos.z, scratchN);
+    const vnh = dot(s.vel, nh);
+    s.landImpact = Math.max(0, -vnh);
+    s.sinceLand = 0;
+    s.grab = null;
+    s.grabTime = 0;
+    const reason = underRotated(s.flip) ? 'under-rotated' : 'misaligned';
+    crashOut(s, (s.vel.x - nh.x * vnh) * 0.5, (s.vel.y - nh.y * vnh) * 0.5, (s.vel.z - nh.z * vnh) * 0.5);
+    events.push({ type: 'crash', reason, airTime, spinDeg, flipDeg });
+    return;
+  }
+
+  // Touchdown on the board. The legs take the speed into the slope (the impact; its equivalent
   // fall height is impact^2 / 2g); the speed along it carries on.
-  s.pos.y = groundY;
+  s.pos.x = bx;
+  s.pos.z = bz;
+  s.pos.y = boardGround;
   const n = ground.normalAt(s.pos.x, s.pos.z, scratchN);
   s.normal.x = n.x;
   s.normal.y = n.y;
   s.normal.z = n.z;
   s.surface = surfaceAt(ground, s.pos.x, s.pos.z);
+  // The board's own nose decides the heading it lands on (a half-turn flip with a half-turn roll faces it round).
+  const nose = boardNose(s, scratchNose);
+  if (Math.hypot(nose.x, nose.z) > 0.3) s.heading = Math.atan2(nose.z, nose.x);
+  const uprightErr = uprightErrorDeg(up, n);
   const vn = dot(s.vel, n);
   const impact = Math.max(0, -vn);
   const tx = s.vel.x - n.x * vn;
@@ -1056,30 +1481,27 @@ function stepAir(
   const tz = s.vel.z - n.z * vn;
   const tSpeed = Math.hypot(tx, ty, tz);
   const offset = tSpeed > 1 ? boardOffsetDeg(s.heading, tx, tz) : 0;
-  const spinDeg = countSpinDeg(s.spin);
-  const airTime = s.airTime;
   const grab = s.bestGrabTime >= PHYS.minGrabTime ? s.bestGrab : null;
   const grabTime = grab ? s.bestGrabTime : 0;
   const stillGrabbing = s.grab !== null;
+  const inversions = s.inversions;
+  const offAxisTime = s.offAxisTime;
   s.grab = null;
   s.grabTime = 0;
   s.landImpact = impact;
   s.sinceLand = 0;
 
-  if (impact > t.crashImpact || offset > t.cleanLandingDeg + 20) {
-    s.mode = 'crashed';
-    s.crashTime = 0;
-    s.edge = 0;
-    s.spinRate = 0;
-    s.vel.x = tx * 0.5;
-    s.vel.y = ty * 0.5;
-    s.vel.z = tz * 0.5;
-    events.push({ type: 'crash', reason: impact > t.crashImpact ? 'impact' : 'misaligned', airTime, spinDeg });
+  if (impact > t.crashImpact || offset > t.cleanLandingDeg + 20 || uprightErr > t.uprightCrashDeg) {
+    // Over the crash impact is 'impact'; a flip that came down short of upright is 'under-rotated'; anything else
+    // (over-rotated, sideways, the board across the travel line) is 'misaligned'.
+    const reason = impact > t.crashImpact ? 'impact' : uprightErr > t.uprightCrashDeg && underRotated(s.flip) ? 'under-rotated' : 'misaligned';
+    crashOut(s, tx * 0.5, ty * 0.5, tz * 0.5);
+    events.push({ type: 'crash', reason, airTime, spinDeg, flipDeg });
     return;
   }
 
-  // Lined up (still holding the grab at touchdown halves the tolerance) is clean.
-  const clean = offset <= t.cleanLandingDeg * (stillGrabbing ? 0.5 : 1);
+  // Lined up (still holding the grab at touchdown halves the tolerance) and upright to the slope is clean.
+  const clean = offset <= t.cleanLandingDeg * (stillGrabbing ? 0.5 : 1) && uprightErr <= t.uprightCleanDeg;
   // Past softImpact the landing is hard: more of the speed goes, the board wobbles.
   const hardness = Math.max(0, Math.min(1, (impact - t.softImpact) / Math.max(0.1, t.crashImpact - t.softImpact)));
   const hard = impact > t.softImpact;
@@ -1096,6 +1518,8 @@ function stepAir(
   s.stance = stanceNow;
   s.mode = 'ground';
   s.spinRate = 0;
+  const spin = s.spin;
+  clearAirRotation(s);
   events.push({
     type: 'land',
     clean,
@@ -1107,9 +1531,54 @@ function stepAir(
     grabTime,
     impact,
     hard,
+    flipDeg,
+    rollDeg,
+    inversions,
+    offAxis: offAxisTime >= PHYS.offAxisS && spinDeg >= 180 && (Math.abs(flipDeg) >= 180 || Math.abs(rollDeg) >= 180),
+    takeoffStance: s.takeoffStance,
+    // Frontside: a regular rider riding forwards turns the chest (the toe side) downhill first, so the heading falls.
+    spinSignedDeg: signedHalfTurnsDeg(-spin * s.takeoffStance),
   });
   s.spin = 0;
   s.airTime = 0;
+}
+
+/**
+ * True when a flip came down short: it turned at least a quarter turn, and the next whole turn on its way round is
+ * no further than the last one behind it (a half-way head plant counts as short).
+ */
+export function underRotated(flip: number): boolean {
+  const a = Math.abs(flip);
+  if (a < Math.PI / 2) return false;
+  const turn = 2 * Math.PI;
+  const behind = a - turn * Math.floor(a / turn);
+  return turn - behind <= behind;
+}
+
+/** Zeroes the flip, roll and their rates, the tightness, the inversions and the flip wind-up; the air tilt goes back to identity. */
+function clearAirRotation(s: RiderState): void {
+  s.flip = 0;
+  s.flipRate = 0;
+  s.roll = 0;
+  s.rollRate = 0;
+  s.tight = 0;
+  s.armsIn = 0;
+  s.inversions = 0;
+  s.offAxisTime = 0;
+  s.flipWindup = 0;
+  setAirTilt(s);
+}
+
+/** Puts the rider down in a wipeout, sliding at (vx, vy, vz). */
+function crashOut(s: RiderState, vx: number, vy: number, vz: number): void {
+  s.mode = 'crashed';
+  s.crashTime = 0;
+  s.edge = 0;
+  s.spinRate = 0;
+  s.vel.x = vx;
+  s.vel.y = vy;
+  s.vel.z = vz;
+  clearAirRotation(s);
 }
 
 /** Ends the run of play in a wipeout (used for collisions the physics step does not know about). */
@@ -1117,15 +1586,10 @@ export function crashRider(s: RiderState, reason: 'tree', events: RiderEvent[]):
   if (s.mode === 'crashed') return;
   const airTime = s.mode === 'air' ? s.airTime : 0;
   const spinDeg = s.mode === 'air' ? countSpinDeg(s.spin) : 0;
-  s.mode = 'crashed';
-  s.crashTime = 0;
-  s.edge = 0;
-  s.spinRate = 0;
+  const flipDeg = s.mode === 'air' ? signedHalfTurnsDeg(s.flip) : 0;
   s.grab = null;
-  s.vel.x *= -0.15;
-  s.vel.z *= -0.15;
-  s.vel.y = 0;
-  events.push({ type: 'crash', reason, airTime, spinDeg });
+  crashOut(s, s.vel.x * -0.15, 0, s.vel.z * -0.15);
+  events.push({ type: 'crash', reason, airTime, spinDeg, flipDeg });
 }
 
 function stepCrashed(s: RiderState, ground: Ground, dt: number, events: RiderEvent[]): void {
@@ -1147,6 +1611,7 @@ function stepCrashed(s: RiderState, ground: Ground, dt: number, events: RiderEve
   s.skid = approach(s.skid, 0, 6, dt);
   s.charge = 0;
   s.windup = 0;
+  s.flipWindup = 0;
   if (s.crashTime >= PHYS.crashDuration) {
     // Back on the board, facing down the fall line.
     const len = Math.hypot(n.x, n.z);

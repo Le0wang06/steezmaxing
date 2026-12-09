@@ -13,6 +13,7 @@ import {
   createRider,
   grabFor,
   gripLimit,
+  inertiaGain,
   snowFriction,
   speedOf,
   stepRider,
@@ -351,7 +352,7 @@ describe('rider physics', () => {
     expect(s.spinRate).toBeGreaterThan(before * 0.5);
   });
 
-  it('grabs: the key names the grab, holding it locks the spin, the landing reports it', () => {
+  it('grabs: the key names the grab, holding it pulls the spin in, the landing reports it', () => {
     const ground = plane(0);
     const s = createRider(0, ground.heightAt(0, 0), 0, 0);
     s.vel.x = 8;
@@ -364,7 +365,8 @@ describe('rider physics', () => {
     expect(land).toMatchObject({ type: 'land', clean: true, grab: 'method' });
     expect(land && land.type === 'land' ? land.grabTime : 0).toBeCloseTo(0.4, 1);
 
-    // Holding a grab mid-spin keeps the spin rate steady.
+    // Holding a grab mid-spin stops the steer and decay acting on it, and pulls the arms in: the angular momentum is
+    // kept, so the spin speeds up by the twist inertia it loses.
     const spinner = createRider(0, ground.heightAt(0, 0), 0, 0);
     spinner.vel.x = 8;
     run(spinner, ground, 0.6, { ...NONE, jump: true });
@@ -372,7 +374,8 @@ describe('rider physics', () => {
     run(spinner, ground, 0.2, { ...NONE, steer: 1 });
     const rate = spinner.spinRate;
     run(spinner, ground, 0.3, { ...NONE, grab: true });
-    expect(spinner.spinRate).toBe(rate);
+    expect(spinner.armsIn).toBeGreaterThan(0.85);
+    expect(spinner.spinRate / rate).toBeCloseTo(inertiaGain(spinner.armsIn, PHYS.spinInertiaRatio), 6);
     expect(grabFor({ ...NONE })).toBe('indy');
     expect(grabFor({ ...NONE, brake: true })).toBe('melon');
   });

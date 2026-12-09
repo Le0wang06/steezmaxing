@@ -24,6 +24,7 @@ import {
   PHYS,
   PHYS_BY_DISCIPLINE,
   airDensity,
+  inertiaGain,
   snowFriction,
   speedOf,
   type Ground,
@@ -292,10 +293,14 @@ export { ridePath };
 /** What the autopilot does in the air off a kicker. */
 export interface AirTrick {
   readonly name: string;
-  /** Degrees of spin: 0, or 360 (a half turn would land backwards, and the autopilot does not ride switch). */
+  /** Degrees of spin: 0, 360 or 720 (a half turn would land backwards, and the autopilot does not ride switch). */
   readonly spinDeg: number;
   /** Which grab: an indy (plain), a method (tuck held) or a melon (brake held). */
   readonly grab: 'indy' | 'method' | 'melon';
+  /** Signed flip in degrees: 0, or whole turns (+ front, - back). Optional so plain grab and spin tricks read as before. */
+  readonly flipDeg?: number;
+  /** Least air (s, predicted at the lip) the trick is tried with. */
+  readonly airNeeded?: number;
 }
 
 export const AIR_TRICKS: readonly AirTrick[] = [
@@ -307,10 +312,58 @@ export const AIR_TRICKS: readonly AirTrick[] = [
   { name: 'method 360', spinDeg: 360, grab: 'method' },
 ];
 
+/**
+ * Flips, by the air they need. A tight back flip turns in about 0.85 s, plus the pull-in and the open-up for the
+ * landing; a cork 720 adds two spins; a double needs about 2 s. Every flip here is the body's somersault (the board's
+ * length axis on a board, the skis' width axis on skis), driven by the pitch.
+ */
+export const FLIP_TRICKS: Readonly<Record<'snowboard' | 'ski', readonly AirTrick[]>> = {
+  snowboard: [
+    { name: 'backflip', spinDeg: 0, grab: 'indy', flipDeg: -360, airNeeded: 1.0 },
+    { name: 'front flip', spinDeg: 0, grab: 'method', flipDeg: 360, airNeeded: 1.0 },
+    { name: 'cork 720', spinDeg: 720, grab: 'melon', flipDeg: -360, airNeeded: 1.2 },
+  ],
+  ski: [
+    { name: 'backflip', spinDeg: 0, grab: 'indy', flipDeg: -360, airNeeded: 1.0 },
+    { name: 'misty 720', spinDeg: 720, grab: 'indy', flipDeg: 360, airNeeded: 1.2 },
+    { name: 'cork 720', spinDeg: 720, grab: 'melon', flipDeg: -360, airNeeded: 1.2 },
+  ],
+};
+
+export const DOUBLE_FLIP: AirTrick = { name: 'double backflip', spinDeg: 0, grab: 'indy', flipDeg: -720, airNeeded: 1.9 };
+
 /** The trick for a kicker: its place on the mountain picks one from the list, the same one every run. */
 export function trickFor(k: Kicker): AirTrick {
   const pick = (k.index * 5 + Math.round(k.s / 10)) % AIR_TRICKS.length;
   return AIR_TRICKS[pick] ?? AIR_TRICKS[0]!;
+}
+
+/**
+ * The flip for a kicker given the air predicted at its lip: a double from DOUBLE_FLIP.airNeeded up, else one of the
+ * flips the air allows, picked by the kicker's place (the same one every run); null when no flip fits.
+ */
+export function flipTrickFor(k: Kicker, air: number, discipline: 'snowboard' | 'ski'): AirTrick | null {
+  if (air >= (DOUBLE_FLIP.airNeeded ?? Infinity)) return DOUBLE_FLIP;
+  const fits = FLIP_TRICKS[discipline].filter((t) => air >= (t.airNeeded ?? 0));
+  if (fits.length === 0) return null;
+  return fits[(k.index * 7 + Math.round(k.s / 10)) % fits.length] ?? fits[0]!;
+}
+
+/**
+ * Flip (radians) the rider still turns through before touchdown in `toLand` seconds with open-inertia momentum `open`
+ * (rad/s), starting `tight` and pulling in towards `target` until `releaseAt` seconds before touchdown, then opening
+ * up. Mirrors the physics' tightness and inertia rules, stepped at 1/60 s.
+ */
+export function flipCoast(open: number, tight: number, target: number, toLand: number, releaseAt: number, ratio: number): number {
+  const dt = 1 / 60;
+  let t = tight;
+  let sum = 0;
+  for (let time = 0; time < toLand; time += dt) {
+    const want = toLand - time > releaseAt ? target : 0;
+    t += (want - t) * (1 - Math.exp(-PHYS.tightRate * dt));
+    sum += open * inertiaGain(t, ratio) * Math.min(dt, toLand - time);
+  }
+  return sum;
 }
 
 /** Tuning for the approach to a kicker. */
@@ -327,6 +380,14 @@ export const KICKER_RIDE = {
   popToM: 6,
   /** Air time a spin needs before it is tried, by degrees, seconds (estimated at take-off). */
   airNeeded: { 360: 1.5 } as Record<number, number>,
+  /** For a flip, the ollie is held (winding the flip up) from this many seconds of travel before the lip. */
+  windupS: 0.4,
+  /** A flip opens up (lets go of the grab) this long before touchdown, so the landing is not held tight. */
+  openUpS: 0.3,
+  /** Average speed-up from pulling in over a flip, used to size the wind-up. */
+  windupGain: 1.6,
+  /** Air a flip needs to carry a 360 as well (s): a cork 720 short of its air spins this much instead. */
+  cork360AirS: 1.0,
 } as const;
 
 export class Autopilot {
@@ -358,6 +419,13 @@ export class Autopilot {
   private planned = -1;
   private plannedSpeed = 0;
   private lipOver = 0;
+  /** The flip planned for the kicker being approached (by its index), or null for none. */
+  private flipPlan: AirTrick | null = null;
+  private flipPlanFor = -1;
+  /** The flip the current air is aiming for (radians, signed). */
+  private flipAim = 0;
+  /** Whether this air's flip trick has been checked against the air it really has (once the rider is clear of the ramp). */
+  private airChecked = false;
   landedTrick = false;
   landedGrab = false;
   /** The physics' realism setting: how hard a landing the legs absorb. Keep it the same as the sim's. */
@@ -382,6 +450,8 @@ export class Autopilot {
     this.checkStart = -Infinity;
     this.planned = -1;
     this.lipOver = 0;
+    this.flipPlan = null;
+    this.flipPlanFor = -1;
   }
 
   /** Index of the gate being aimed at, or the gate count once it is heading for the finish (0 without a course). */
@@ -403,6 +473,9 @@ export class Autopilot {
     this.checkStart = -Infinity;
     this.planned = -1;
     this.lipOver = 0;
+    this.flipPlan = null;
+    this.flipPlanFor = -1;
+    this.flipAim = 0;
     this.landedTrick = false;
     this.landedGrab = false;
   }
@@ -441,7 +514,10 @@ export class Autopilot {
     if (s.mode === 'air') {
       if (was !== 'air') this.beginKickerAir(s, ground);
       if (this.airTrick) this.readKickerAir(s, ground, input);
-      else input.steer = this.straightenInAir(s);
+      else {
+        input.steer = this.straightenInAir(s);
+        input.pitch = this.flipControl(s, 0, timeToLand(s, ground), false).pitch;
+      }
       return input;
     }
     if (s.mode === 'crashed') return input;
@@ -612,7 +688,76 @@ export class Autopilot {
     input.tuck = !input.brake && this.planned === k.index && this.lipOver < -0.03 && Math.abs(err) < COURSE_RIDE.tuckErrorRad;
     // Back-up pop: a rider still on the snow just past the lip (the ramp's curve did not launch them) pops an ollie.
     // Hold Space for the last metre of the ramp and let go a moment past the lip; it does nothing in the air.
-    if (lipU > -KICKER_RIDE.popFromM && lipU < KICKER_RIDE.popToM && speed > 8) input.jump = lipU < KICKER_RIDE.releaseAtM;
+    // A flip holds it longer, with the pitch held, to wind the flip up: the lip throws it.
+    const flip = this.planFlip(s, ground, k, lipU, speed);
+    const holdFrom = flip ? Math.max(KICKER_RIDE.popFromM, speed * KICKER_RIDE.windupS) : KICKER_RIDE.popFromM;
+    if (lipU > -holdFrom && lipU < KICKER_RIDE.popToM && speed > 8) {
+      input.jump = lipU < KICKER_RIDE.releaseAtM;
+      if (flip && input.jump) {
+        input.pitch = this.windupFor(s, flip, ground, k);
+        // A held steer would wind up a spin too: on the ramp the line is set, so hold it straight.
+        input.steer = 0;
+      }
+    }
+  }
+
+  /**
+   * The flip for kicker k, chosen once as the rider comes within the wind-up reach of its lip, from the air its
+   * predicted lip speed gives (null: no flip fits, so a grab or a spin instead).
+   */
+  private planFlip(s: RiderState, ground: Ground, k: Kicker, lipU: number, speed: number): AirTrick | null {
+    if (lipU < -Math.max(KICKER_RIDE.popFromM, speed * KICKER_RIDE.windupS) - 2) return null;
+    if (this.flipPlanFor !== k.index) {
+      this.flipPlanFor = k.index;
+      const p = PHYS_BY_DISCIPLINE[s.discipline];
+      const lipX = k.x - k.dirX * 0.05;
+      const lipZ = k.z - k.dirZ * 0.05;
+      const lip = coastSpeed(ground, p, this.tuning, s.pos.x, s.pos.z, lipX, lipZ, speedOf(s));
+      this.flipPlan = flipTrickFor(k, kickerLanding(ground, k, lip).air, s.discipline);
+    }
+    return this.flipPlan;
+  }
+
+  /** The pitch to hold while charging for `trick`: enough wind-up that the flip, pulled in part of the way, comes round in the air. */
+  private windupFor(s: RiderState, trick: AirTrick, ground: Ground, k: Kicker): number {
+    const p = PHYS_BY_DISCIPLINE[s.discipline];
+    const flip = ((trick.flipDeg ?? 0) * Math.PI) / 180;
+    const air = kickerLanding(ground, k, Math.max(8, speedOf(s))).air;
+    const cap = PHYS.flipRate / p.flipInertiaRatio;
+    const share = Math.abs(flip) / (cap * Math.max(0.3, air - KICKER_RIDE.openUpS) * KICKER_RIDE.windupGain);
+    return Math.sign(flip) * Math.min(1, Math.max(0.3, share));
+  }
+
+  /**
+   * The pitch and grab that bring the flip to `aim` (radians) by touchdown in `toLand` seconds: it compares the flip
+   * still to come pulled in (until KICKER_RIDE.openUpS before touchdown) with the flip still to come open, takes the
+   * grab when pulling in lands nearer, and pushes the pitch against what is left over. With `mayGrab` false it
+   * only pitches. If the aim is out of reach, it aims for the nearer whole turn instead (bails out of a flip).
+   */
+  private flipControl(s: RiderState, aim: number, toLand: number, mayGrab: boolean): { pitch: number; grab: boolean } {
+    const p = PHYS_BY_DISCIPLINE[s.discipline];
+    const ratio = p.flipInertiaRatio;
+    const open = s.flipRate / inertiaGain(s.tight, ratio);
+    const openUp = KICKER_RIDE.openUpS;
+    const pulled = flipCoast(open, s.tight, 1, toLand, openUp, ratio);
+    const loose = flipCoast(open, s.tight, 0, toLand, 0, ratio);
+    // What the pitch can still add, pushing all the way: half of the torque times the time left squared, pulled in.
+    const torque = PHYS.flipAirAccel * this.tuning.airControl;
+    const extra = 0.5 * torque * ratio * toLand * toLand;
+    let left = aim - s.flip;
+    const reach = (Math.sign(left) === Math.sign(pulled) ? Math.abs(pulled) : 0) + extra;
+    if (Math.abs(left) > reach + 0.3 && Math.abs(left) > Math.PI) {
+      // Short of air for the whole flip: land the turns already done instead.
+      this.flipAim = 2 * Math.PI * Math.round((s.flip + loose) / (2 * Math.PI));
+      left = this.flipAim - s.flip;
+    }
+    const grab = mayGrab && toLand > openUp && Math.abs(left - pulled) < Math.abs(left - loose);
+    const coast = grab ? pulled : loose;
+    const err = left - coast;
+    if (Math.abs(err) < 0.02) return { pitch: 0, grab };
+    const gain = inertiaGain(grab ? 1 : s.tight, ratio);
+    const t = Math.max(0.12, toLand);
+    return { pitch: Math.max(-1, Math.min(1, err / (0.5 * torque * gain * t * t))), grab };
   }
 
   /** Unplanned air (off a roll, or a check that left the board across the line): turn the board onto the travel line for the landing. */
@@ -638,7 +783,12 @@ export class Autopilot {
     const air = timeToLand(s, ground);
     const need = KICKER_RIDE.airNeeded[trick.spinDeg] ?? 0;
     if (trick.spinDeg > 0 && air < need) trick = AIR_TRICKS.find((t) => t.spinDeg === 0 && t.grab === trick.grab) ?? AIR_TRICKS[0]!;
+    // A flip wound up on the approach goes ahead: its rotation is already thrown (the controller bails to the nearer
+    // whole turn if the air is short).
+    if (this.flipPlanFor === k.index && this.flipPlan) trick = this.flipPlan;
     this.airTrick = trick;
+    this.airChecked = false;
+    this.flipAim = ((trick.flipDeg ?? 0) * Math.PI) / 180;
     this.spinAim = wrapAngle(Math.atan2(s.vel.z, s.vel.x) - (s.heading - s.spin));
   }
 
@@ -652,15 +802,50 @@ export class Autopilot {
       if (on && trick.grab === 'method') input.tuck = true;
       if (on && trick.grab === 'melon') input.brake = true;
     };
+    // Off the ramp a step before the lip, the predicted landing is the ramp itself for a moment: wait until the rider
+    // is clear of it (the physics lets the feet ride those last centimetres) before judging the flip.
+    if (s.airTime < PHYS.boardContactAfterS && toLand < KICKER_RIDE.openUpS) return;
+    if (!this.airChecked) {
+      this.airChecked = true;
+      // The take-off came up shorter than planned (it was predicted from the approach): a flip with a spin keeps
+      // the flip, already thrown, and spins only what the air has room for.
+      const air = s.airTime + toLand;
+      if (trick.flipDeg && trick.spinDeg > 0 && air < (trick.airNeeded ?? 0)) {
+        const spinDeg = air >= KICKER_RIDE.cork360AirS ? 360 : 0;
+        this.airTrick = { ...trick, name: `${trick.name} cut to ${spinDeg}`, spinDeg };
+        this.readKickerAir(s, ground, input);
+        return;
+      }
+    }
+    const flipping = this.flipAim !== 0;
+    const target = (trick.spinDeg * Math.PI) / 180;
+    const remaining = target + this.spinAim - s.spin;
+    const coast = spinCoast(s.spinRate, toLand);
+    if (flipping) {
+      // A flip: the grab pulls in to speed it up and lets go to slow it; the pitch trims what is left. With a spin as
+      // well (a cork or a misty), the first moments build the spin, and the grab only goes in once it is going.
+      // Without a spin, a stray yaw rate is stopped first (a grab would lock it in).
+      const spinning = target > 0 && remaining > 0.5;
+      const building = spinning ? s.airTime < 0.25 : Math.abs(s.spinRate) > 0.4 && s.airTime < 0.3;
+      const c = this.flipControl(s, this.flipAim, toLand, !building);
+      input.pitch = c.pitch;
+      holdGrab(c.grab);
+      // While the spin is built, the grab that follows will lock it and pull the arms in: it coasts on at the
+      // grabbed rate until the open-up, so the build stops at the rate that carries it round.
+      const ahead = building
+        ? Math.max(0, s.spinRate) * inertiaGain(1, PHYS.spinInertiaRatio) * Math.max(0, toLand - KICKER_RIDE.openUpS) + spinCoast(s.spinRate, KICKER_RIDE.openUpS)
+        : coast;
+      if (!c.grab) input.steer = target > 0 ? (remaining > ahead + 0.03 ? 1 : remaining < ahead - 0.12 ? -1 : 0) : this.straightenInAir(s);
+      return;
+    }
+    // No flip: keep the board level. The lip can throw a little rotation, which a grab would speed up.
+    input.pitch = this.flipControl(s, 0, toLand, false).pitch;
     if (trick.spinDeg === 0) {
       holdGrab(s.airTime > 0.2 && toLand > 0.3);
       return;
     }
     // Spin to the right until the remaining yaw is what the spin will coast through; check it with the opposite
     // steer if it is running long. The grab goes in early, while there is plenty of spin left to do.
-    const target = (trick.spinDeg * Math.PI) / 180;
-    const remaining = target + this.spinAim - s.spin;
-    const coast = spinCoast(s.spinRate, toLand);
     const grabbing = s.airTime > 0.15 && s.airTime < 0.5 && toLand > 0.45 && remaining > 1.2;
     holdGrab(grabbing);
     if (!grabbing) input.steer = remaining > coast + 0.03 ? 1 : remaining < coast - 0.12 ? -1 : 0;
@@ -675,6 +860,11 @@ export class Autopilot {
     const local = t - this.phaseStart;
 
     if (s.mode === 'crashed') return input;
+    // In the air, keep the board level against any rotation the take-off threw.
+    if (s.mode === 'air') {
+      this.flipAim = 0;
+      input.pitch = this.flipControl(s, 0, timeToLand(s, ground), false).pitch;
+    }
     // Unplanned air (off a natural roll): keep the board straight.
     const plannedAir = this.phase === 'air' || this.phase === 'air2' || this.phase === 'charge' || this.phase === 'charge2';
     if (s.mode === 'air' && !plannedAir) return input;

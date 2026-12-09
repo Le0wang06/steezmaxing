@@ -629,3 +629,63 @@ export function rough(api: PhysicsApi, discipline: Discipline, mode: 'straight' 
     offGround,
   };
 }
+
+// ---------------------------------------------------------------------------------------------
+// 7. Flips (trees with the phase 2 tricks model).
+
+export interface FlipResult {
+  /** Whole flips aimed for (1 or 2), and where the rotation came from. */
+  readonly turns: number;
+  readonly source: 'wind-up' | 'air';
+  /** Mean air time of the clean landings (s; NaN if none), and the flip rate open and pulled right in (degrees a second). */
+  readonly air: number;
+  readonly openDegS: number;
+  readonly tightDegS: number;
+  /** Of the grab release points tried (every 5 degrees of flip), how many landed the flips clean, and their span. */
+  readonly clean: number;
+  readonly tried: number;
+  readonly releaseFromDeg: number;
+  readonly releaseToDeg: number;
+}
+
+/**
+ * A back flip (or two) off a launch: a `slopeDeg` plane at 10 m/s, thrown `pop` m/s off it. 'wind-up' throws the
+ * full wind-up's momentum at take-off (what a fully charged ollie with the pitch held gives); 'air' throws nothing
+ * and holds the pitch in the air until the release. The grab is held until the flip has turned the release angle,
+ * then let go; every release from 30 degrees to the aim plus 60 is tried. Null for a tree without flips.
+ */
+export function flipSweep(api: PhysicsApi, discipline: Discipline, turns: 1 | 2, source: 'wind-up' | 'air', slopeDeg: number, pop: number): FlipResult | null {
+  const probe = api.physics.createRider(0, 0, 0, 0, discipline) as RiderState & { flipRate?: number };
+  if (typeof probe.flipRate !== 'number' || typeof api.physics.inertiaGain !== 'function') return null;
+  const ratio = api.physics.PHYS_BY_DISCIPLINE[discipline].flipInertiaRatio;
+  const cap = api.physics.PHYS.flipRate / ratio;
+  const ground = plane(slopeDeg, 3000);
+  const aim = -360 * turns;
+  let clean = 0;
+  let tried = 0;
+  let from = Number.NaN;
+  let to = Number.NaN;
+  let airSum = 0;
+  for (let rel = 30; rel <= 360 * turns + 60; rel += 5) {
+    tried++;
+    const s = api.physics.createRider(0, ground.heightAt(0, 0) + 0.01, 0, 0, discipline);
+    const a = slopeDeg * DEG;
+    s.vel.x = 10 * Math.cos(a) + Math.sin(a) * pop;
+    s.vel.y = -10 * Math.sin(a) + Math.cos(a) * pop;
+    s.mode = 'air';
+    s.flipRate = source === 'wind-up' ? -cap : 0;
+    const events: RiderEvent[] = [];
+    for (let k = 0; k < 900 && s.mode === 'air'; k++) {
+      const pulling = Math.abs(s.flip) < rel * DEG;
+      step(api, s, { ...NONE, grab: pulling, pitch: source === 'air' && pulling ? -1 : 0 }, ground, events);
+    }
+    const e = events.find((x) => x.type === 'land' || x.type === 'crash');
+    if (e?.type === 'land' && e.clean && e.flipDeg === aim) {
+      clean++;
+      airSum += e.airTime;
+      if (Number.isNaN(from)) from = rel;
+      to = rel;
+    }
+  }
+  return { turns, source, air: clean > 0 ? airSum / clean : Number.NaN, openDegS: cap / DEG, tightDegS: (cap * ratio) / DEG, clean, tried, releaseFromDeg: from, releaseToDeg: to };
+}
