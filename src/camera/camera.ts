@@ -502,6 +502,11 @@ export class ChaseCamera {
   private lookZ = 0;
   /** Where the eye is this frame (before shake), for tests and debugging. */
   readonly eye = { x: 0, y: 0, z: 0 };
+  /** Where the view looks this frame (before shake and rattle), for tests and the perf probe. */
+  readonly look = { x: 0, y: 0, z: 0 };
+  /** This frame's impact shake (trauma squared, scaled) and speed rattle (0..1), for the perf probe. */
+  shakeLevel = 0;
+  rattleLevel = 0;
 
   /** Adds camera trauma (0..1); shake is trauma squared, so small knocks barely show. */
   addTrauma(amount: number): void {
@@ -638,6 +643,9 @@ export class ChaseCamera {
     this.lookX = pose.lx;
     this.lookY = pose.ly;
     this.lookZ = pose.lz;
+    this.look.x = pose.lx;
+    this.look.y = pose.ly;
+    this.look.z = pose.lz;
     const roll = this.roll.x + (this.fpRoll.x - this.roll.x) * fp;
 
     // Shake, last, so it never moves the springs: trauma from impacts, and the chase view's speed rattle.
@@ -657,6 +665,8 @@ export class ChaseCamera {
     // so the world buzzes past a steady rider, and the eye only moves across the travel line. It is the
     // snow's chatter, so it fades out in the air: the horizon is still through a flip.
     const rattle = reduced ? 0 : smoothstep(CAMERA.speedShakeFrom, CAMERA.speedShakeFull, speed) * options.shake * (1 - fp) * (1 - this.air);
+    this.shakeLevel = shake;
+    this.rattleLevel = rattle;
     const cx = s.pos.x;
     const cy = s.pos.y + CAMERA.chest;
     const cz = s.pos.z;

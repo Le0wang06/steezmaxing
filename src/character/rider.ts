@@ -176,6 +176,18 @@ export class RiderModel {
     this.track(mesh, material);
   }
 
+  /**
+   * Joint `name`'s position in model space (the root's frame: world axes on the snow, turned by the air
+   * tilt in the air), valid after update; null for a joint the rig does not have. A live reference.
+   */
+  jointModelPosition(name: string): Vector3 | null {
+    try {
+      return this.rig.modelP[this.rig.index(name)] ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   /** Where the board or each ski meets the snow, relative to the rider position (valid after update). */
   get contacts(): readonly GearContact[] {
     return this.animator.contacts;

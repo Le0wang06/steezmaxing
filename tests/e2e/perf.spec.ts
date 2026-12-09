@@ -7,14 +7,19 @@
 //   PERF=1 PERF_HEADED=1 PERF_PRESETS=high PERF_RIDE_S=300 PERF_STEP=4 ...                     # 5-minute memory ride
 // Options: PERF_PEAK (default matterhorn), PERF_RIDE_S (seconds of riding, default 60), PERF_RUNS
 // (default 1), PERF_OUT (output folder, default test-results/perf), PERF_STEP (keep every n-th frame
-// in the JSON, default 1), PERF_LABEL (added to file names, e.g. "baseline").
+// in the JSON, default 1), PERF_LABEL (added to file names, e.g. "baseline"), PERF_TRACE=1 (record a
+// Chrome performance trace of the ride and report its garbage collections and long main-thread tasks).
+//
+// To measure the production build rather than the dev server, start `npx vite preview --port 5211
+// --strictPort` after `npm run build` and run with STEEZ_PORT=5211: Playwright reuses a server that is
+// already up.
 //
 // The window starts at `steez:ride-ready` (the first ridden frame), so first-time costs count. When the
 // race ends before the ride time is up, the run restarts with R and keeps measuring; only riding frames
 // count. Viewports: high on the studio machine is a near-fullscreen window at device pixel ratio 2;
 // medium and low are 1080p at ratio 1 (the reference laptop's screen).
 
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { cpus, loadavg } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
@@ -31,9 +36,84 @@ const rideS = Number(process.env['PERF_RIDE_S'] ?? 60);
 const step = Number(process.env['PERF_STEP'] ?? 1);
 const outDir = process.env['PERF_OUT'] ?? join('test-results', 'perf');
 const label = process.env['PERF_LABEL'] ?? '';
+const trace = process.env['PERF_TRACE'] === '1';
+
+/** Garbage collections and long main-thread tasks in a Chrome trace (the renderer's main thread only). */
+interface TraceFindings {
+  readonly gcCount: number;
+  readonly gcTotalMs: number;
+  readonly gcMaxMs: number;
+  /** Collections of 5 ms or more: [ms since the trace began, ms, event name]. */
+  readonly gcOver5ms: Array<[number, number, string]>;
+  readonly tasksOver25ms: number;
+  readonly tasksOver50ms: number;
+  readonly longestTasksMs: number[];
+  /** Tasks over 25 ms in the first 2 s after the ride-ready mark: [ms after it, ms]. */
+  readonly startTasks: Array<[number, number]>;
+  /** False when the trace had no ride-ready mark (the counts then run from the trace's start). */
+  readonly ridden: boolean;
+}
+
+function readTrace(path: string): TraceFindings {
+  const raw = JSON.parse(readFileSync(path, 'utf8')) as { traceEvents?: TraceEvent[] } | TraceEvent[];
+  const events = Array.isArray(raw) ? raw : (raw.traceEvents ?? []);
+  // The renderer's main thread: the thread named CrRendererMain in the process that ran the most tasks there.
+  const mains = new Set<string>();
+  for (const e of events) if (e.ph === 'M' && e.name === 'thread_name' && e.args?.name === 'CrRendererMain') mains.add(`${e.pid}:${e.tid}`);
+  const tasks = new Map<string, number[]>();
+  for (const e of events) {
+    const key = `${e.pid}:${e.tid}`;
+    if (!mains.has(key) || e.ph !== 'X' || e.name !== 'RunTask' || typeof e.dur !== 'number') continue;
+    const list = tasks.get(key) ?? [];
+    list.push(e.dur / 1000);
+    tasks.set(key, list);
+  }
+  let main = '';
+  let most = -1;
+  for (const [k, v] of tasks) if (v.length > most) [main, most] = [k, v.length];
+  // Counted from the ride-ready mark (the first ridden frame); from the trace's start when there is none.
+  const mark = events.find((e) => e.name === 'steez-ride-ready' && `${e.pid}:${e.tid}` === main);
+  const t0 = mark?.ts ?? events.reduce((m, e) => (typeof e.ts === 'number' && e.ts > 0 ? Math.min(m, e.ts) : m), Number.POSITIVE_INFINITY);
+  const gc: Array<[number, number, string]> = [];
+  for (const e of events) {
+    if (`${e.pid}:${e.tid}` !== main || e.ph !== 'X' || typeof e.dur !== 'number' || e.ts + e.dur < t0) continue;
+    if (e.name === 'MinorGC' || e.name === 'MajorGC' || e.name === 'V8.GC_MC_INCREMENTAL' || e.name === 'BlinkGC.AtomicPhase') {
+      gc.push([Math.round((e.ts - t0) / 1000), Number((e.dur / 1000).toFixed(2)), e.name]);
+    }
+  }
+  const mainTasks = events
+    .filter((e) => `${e.pid}:${e.tid}` === main && e.ph === 'X' && e.name === 'RunTask' && typeof e.dur === 'number' && e.ts + e.dur >= t0)
+    .map((e) => (e.dur ?? 0) / 1000)
+    .sort((a, b) => b - a);
+  const firstSecond = events
+    .filter((e) => `${e.pid}:${e.tid}` === main && e.ph === 'X' && e.name === 'RunTask' && typeof e.dur === 'number' && e.ts + e.dur >= t0 && e.ts < t0 + 2e6 && e.dur > 25e3)
+    .map((e): [number, number] => [Math.round((e.ts - t0) / 1000), Number(((e.dur ?? 0) / 1000).toFixed(1))]);
+  return {
+    gcCount: gc.length,
+    gcTotalMs: Number(gc.reduce((a, g) => a + g[1], 0).toFixed(1)),
+    gcMaxMs: gc.reduce((a, g) => Math.max(a, g[1]), 0),
+    gcOver5ms: gc.filter((g) => g[1] >= 5),
+    tasksOver25ms: mainTasks.filter((d) => d > 25).length,
+    tasksOver50ms: mainTasks.filter((d) => d > 50).length,
+    longestTasksMs: mainTasks.slice(0, 10).map((d) => Number(d.toFixed(1))),
+    startTasks: firstSecond,
+    ridden: Boolean(mark),
+  };
+}
+
+interface TraceEvent {
+  name: string;
+  ph: string;
+  pid: number;
+  tid: number;
+  ts: number;
+  dur?: number;
+  args?: { name?: string };
+}
 
 interface PerfApi {
   summary(): PerfSummary;
+  ridingSeconds(): number;
   hitches(limitMs?: number): Hitch[];
   frames(step?: number): Record<Column, Array<number | null>>;
   longTasks(): { longTasks: LongEntry[]; longAnimationFrames: LongEntry[] };
@@ -69,6 +149,8 @@ async function armProbe(page: Page): Promise<void> {
       const perf = (window.__steez as { perf?: { reset(): void } } | undefined)?.perf;
       perf?.reset();
       (window as unknown as { __rideReadyAt: number }).__rideReadyAt = performance.now();
+      // The trace's zero (PERF_TRACE=1): tasks and collections are counted from the first ridden frame.
+      performance.mark('steez-ride-ready');
     });
   });
 }
@@ -134,6 +216,11 @@ test.describe('benchmark', () => {
           if (m.type() === 'error' && !m.text().startsWith('Failed to load resource')) errors.push(m.text());
         });
         await armProbe(page);
+        const name = `${label ? `${label}-` : ''}${peak}-${preset}${software ? '-swiftshader' : ''}-run${run}`;
+        mkdirSync(outDir, { recursive: true });
+        const tracePath = join(outDir, `${name}.trace.json`);
+        // From before the page loads, so the switch from loading to riding is in it.
+        if (trace) await browser.startTracing(page, { path: tracePath, categories: ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'v8.gc', 'blink.user_timing'] });
         const load0 = Date.now();
         const loadAvgBefore = loadavg();
         await page.goto(`/?peak=${peak}&autopilot=1&mode=race&quality=${preset}&perf=1`);
@@ -144,13 +231,16 @@ test.describe('benchmark', () => {
         let restarts = 0;
         for (;;) {
           await page.waitForTimeout(1000);
-          const s = await hook(page, (h) => ({ state: h.state(), seconds: h.perf?.summary().seconds ?? 0 }));
+          // The cheap poll: computing the full summary every second would put its own work into the ride.
+          const s = await hook(page, (h) => ({ state: h.state(), seconds: h.perf?.ridingSeconds() ?? 0 }));
           if (s.seconds >= rideS || Date.now() > wallLimit) break;
           if (s.state === 'results') {
             await page.keyboard.press('KeyR');
             restarts++;
           }
         }
+        if (trace) await browser.stopTracing();
+        const traced = trace ? readTrace(tracePath) : null;
         const summary = await hook(page, (h) => h.perf?.summary() ?? null);
         const hitches = await hook(page, (h) => h.perf?.hitches(25) ?? []);
         const frames = await hook(page, new Function(`return (h) => h.perf.frames(${step})`)() as (h: Hook) => Record<Column, Array<number | null>>);
@@ -176,8 +266,6 @@ test.describe('benchmark', () => {
           minutes.push({ minute: m + 1, heapMB: med('heapMB'), geometries: med('geometries'), textures: med('textures'), programs: med('programs'), drawCalls: med('calls'), tilesHeld: med('tilesHeld') });
         }
 
-        const name = `${label ? `${label}-` : ''}${peak}-${preset}${software ? '-swiftshader' : ''}-run${run}`;
-        mkdirSync(outDir, { recursive: true });
         const result = {
           name,
           when: new Date().toISOString(),
@@ -199,6 +287,7 @@ test.describe('benchmark', () => {
           frames,
           errors,
           missing,
+          trace: traced,
         };
         writeFileSync(join(outDir, `${name}.json`), JSON.stringify(result));
         const svg = frameTimeChartSvg({
@@ -221,6 +310,20 @@ test.describe('benchmark', () => {
           gpuP95: summary.gpuMs?.p95 ?? null,
           over25: summary.framesOver.ms25,
           over50: summary.framesOver.ms50,
+          over20: frames.frameMs.filter((v, i) => frames.riding[i] === 1 && typeof v === 'number' && v > 20).length,
+          jitter: {
+            screenPx: [summary.jitter.screenPx.p50, summary.jitter.screenPx.p95, summary.jitter.screenPx.p99],
+            screenOver1px: summary.jitter.screenOver1px,
+            eyeMm: [summary.jitter.eyeMm.p50, summary.jitter.eyeMm.p95, summary.jitter.eyeMm.p99],
+            lookMrad: [summary.jitter.lookMrad.p50, summary.jitter.lookMrad.p95, summary.jitter.lookMrad.p99],
+            cameraMrad: [summary.jitter.cameraMrad.p50, summary.jitter.cameraMrad.p95, summary.jitter.cameraMrad.p99],
+            riderMm: [summary.jitter.riderMm.p50, summary.jitter.riderMm.p95, summary.jitter.riderMm.p99],
+            riderMrad: [summary.jitter.riderMrad.p50, summary.jitter.riderMrad.p95, summary.jitter.riderMrad.p99],
+            headPoseMm: [summary.jitter.headPoseMm.p50, summary.jitter.headPoseMm.p95, summary.jitter.headPoseMm.p99],
+            steps: summary.jitter.steps,
+          },
+          gc: traced ? { count: traced.gcCount, totalMs: traced.gcTotalMs, maxMs: traced.gcMaxMs, over5ms: traced.gcOver5ms.length } : null,
+          longTasks: traced ? { over25: traced.tasksOver25ms, over50: traced.tasksOver50ms, longest: traced.longestTasksMs.slice(0, 5), start: traced.startTasks } : summary.longTasks,
           calls: summary.drawCalls.max,
           programs: summary.programs,
           gameSpeed: summary.gameSpeed,

@@ -316,6 +316,8 @@ export class Game {
   private readonly view: RiderFrame;
   private accumulator = 0;
   private hitStop = 0;
+  /** Physics steps taken by the last frame (the perf probe reads it). */
+  lastSteps = 0;
   /** Called after every physics step with its events (race rules, audio, onboarding). */
   onStep: ((events: readonly RiderEvent[], input: RiderInput) => void) | null = null;
 
@@ -355,6 +357,26 @@ export class Game {
       this.discipline = playable(d);
     });
     this.restart();
+  }
+
+  /** The rider model on screen (the perf probe reads its root and joints). */
+  get riderModel(): RiderModel {
+    return this.model;
+  }
+
+  /** The chase camera (the perf probe reads its pose before shake). */
+  get camera(): ChaseCamera {
+    return this.chase;
+  }
+
+  /** True while a hit-stop holds the action (the drawn rider stands still on purpose). */
+  get frozen(): boolean {
+    return this.hitStop > 0;
+  }
+
+  /** The blended rider view drawn this frame (alpha and dt). */
+  get frameView(): FrameView<RiderState> {
+    return this.view;
   }
 
   /** The discipline of the character on screen (changes only at a restart). */
@@ -420,6 +442,7 @@ export class Game {
     // rebuilt, so the drawn rider (and alpha) stays exactly where the freeze caught it.
     if (this.hitStop > 0) {
       this.hitStop -= real;
+      this.lastSteps = 0;
       this.syncVisuals(0, real);
       return;
     }
@@ -454,6 +477,7 @@ export class Game {
       }
     }
     if (steps === MAX_STEPS_PER_FRAME) this.accumulator = 0;
+    this.lastSteps = steps;
     // A freeze that began this frame shows the step that caused it (the impact), not the one before.
     this.view.build(this.sim.rider, this.hitStop > 0 ? 1 : this.accumulator / SIM_DT, real);
     this.syncVisuals(real, real);

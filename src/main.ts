@@ -28,6 +28,7 @@ import { findStart, findSummit } from './geospatial/startPoint.ts';
 import { validateLonLat } from './geospatial/terrainSpec.ts';
 import { moveFocus, trapTab } from './ui/focus.ts';
 import { Hud } from './ui/hud.ts';
+import type { PerfTap } from './performance/probe.ts';
 import { Onboarding } from './ui/onboarding.ts';
 import { MountainPicker } from './ui/picker.ts';
 import { ResultsScreen, SettingsPanel } from './ui/screens.ts';
@@ -610,8 +611,25 @@ declare global {
     __steez?: unknown;
   }
 }
+/** What the perf probe reads each frame (src/performance/probe.ts): one reused object, so reading it allocates nothing. */
+const perfTap: PerfTap = { root: null, head: null, hand: null, eye: null, look: null, steps: 0, alpha: 1, frozen: false, shake: 0, rattle: 0 };
 window.__steez = {
   state: () => state,
+  perfTap: (): PerfTap | null => {
+    if (!game) return null;
+    const model = game.riderModel;
+    perfTap.root = model.root;
+    perfTap.head = model.jointModelPosition('Head');
+    perfTap.hand = model.jointModelPosition('hand_l');
+    perfTap.eye = game.camera.eye;
+    perfTap.look = game.camera.look;
+    perfTap.steps = game.lastSteps;
+    perfTap.alpha = game.frameView.alpha;
+    perfTap.frozen = game.frozen;
+    perfTap.shake = game.camera.shakeLevel;
+    perfTap.rattle = game.camera.rattleLevel;
+    return perfTap;
+  },
   frameStats: (last = 240) => {
     const slice = frameTimes.slice(-last);
     const avg = slice.reduce((a, b) => a + b, 0) / Math.max(1, slice.length);

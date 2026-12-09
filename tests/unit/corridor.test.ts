@@ -105,3 +105,31 @@ describe('clearing trees along a course', () => {
     expect(clearTrees(trees, 30_000, []).count).toBe(30_000);
   });
 });
+
+describe('keepTree', () => {
+  it('decides every point exactly as clearTrees does, for one and for two corridors', () => {
+    const one = [course()];
+    const shifted: Corridor = { points: course().points.map((p) => ({ x: p.x + 140, z: p.z + 30 })), halfWidth: 15 };
+    const two = [course(), shifted];
+    const rand = mulberry32(7);
+    for (const corridors of [one, two]) {
+      let cut = 0;
+      for (let k = 0; k < 20_000; k++) {
+        const x = -300 + rand() * 700;
+        const z = -100 + rand() * 1700;
+        const alone = clearTrees(new Float32Array([x, 0, z, 1, 1, 0]), 1, corridors).count === 1;
+        expect(keepTree(corridors, x, z)).toBe(alone);
+        if (!alone) cut++;
+      }
+      // The sample crosses the corridors, so both answers are exercised.
+      expect(cut).toBeGreaterThan(1000);
+    }
+  });
+
+  it('keeps everything with no corridor and handles a one-point corridor', () => {
+    expect(keepTree([], 0, 0)).toBe(true);
+    const dot: Corridor[] = [{ points: [{ x: 10, z: 10 }], halfWidth: 5 }];
+    expect(keepTree(dot, 10, 12)).toBe(false);
+    expect(keepTree(dot, 200, 10)).toBe(true);
+  });
+});
