@@ -17,6 +17,9 @@ import type { FrameView } from './interfaces.ts';
 import { speedOf, type RiderEvent, type RiderInput, type RiderState } from '../physics/physics.ts';
 import { GameSim, SIM_DT } from '../physics/sim.ts';
 import { polePlantStamp, trailStamps } from '../effects/trailStamps.ts';
+import { AudioEngine } from '../effects/audio.ts';
+import { crashTrauma, landingPlan, TimeWarp } from '../effects/landingFeel.ts';
+import { cameraOptions } from '../camera/camera.ts';
 
 const MAX_STEPS_PER_FRAME = 12;
 /** The streamed physics heightmap is taken only when the rider is at least this far inside it, metres. */
@@ -272,14 +275,14 @@ export class RiderFrame implements FrameView<RiderState> {
   }
 }
 
-/** Game feel on impacts: camera trauma per m/s of landing impact, and the hit-stop freeze. */
+/**
+ * Game feel on impacts. Every landing adds camera trauma per m/s of impact (the camera caps a landing's
+ * shake; the dip carries the weight). The reward on top (a hit-stop or slow-motion, the sting, the snow burst
+ * and a shake by size) goes to good landings only, and a sketchy one gets a scrape and a stagger shake: the
+ * plan and its numbers are src/effects/landingFeel.ts. A crash shakes but never freezes the game.
+ */
 export const IMPACT_FEEL = {
   traumaPerImpact: 0.07,
-  crashTrauma: 0.75,
-  /** Landings harder than this (m/s into the slope) freeze the action briefly. */
-  hitStopImpact: 7,
-  hitStopLanding: 0.07,
-  hitStopCrash: 0.11,
 } as const;
 
 export interface InputSource {
@@ -315,7 +318,8 @@ export class Game {
   /** The rider as this frame draws it: the last two physics steps blended (docs/INTERFACES.md, FrameView). */
   private readonly view: RiderFrame;
   private accumulator = 0;
-  private hitStop = 0;
+  /** Hit-stops and slow-motion on good landings (src/effects/landingFeel.ts). */
+  private readonly warp = new TimeWarp();
   /** Physics steps taken by the last frame (the perf probe reads it). */
   lastSteps = 0;
   /** Called after every physics step with its events (race rules, audio, onboarding). */
@@ -371,7 +375,12 @@ export class Game {
 
   /** True while a hit-stop holds the action (the drawn rider stands still on purpose). */
   get frozen(): boolean {
-    return this.hitStop > 0;
+    return this.warp.frozen;
+  }
+
+  /** The game clock's speed this frame: 0 in a hit-stop, below 1 in a slow-motion, else 1. */
+  get timeScale(): number {
+    return this.warp.speed;
   }
 
   /** The blended rider view drawn this frame (alpha and dt). */
@@ -420,7 +429,7 @@ export class Game {
     // Both kinds of track, so none of the last run shows after a quality change.
     this.world.trails.clear();
     this.ribbon.clear();
-    this.hitStop = 0;
+    this.warp.reset();
     this.syncVisuals(1);
   }
 
@@ -438,28 +447,31 @@ export class Game {
       if (Math.abs(hm.heightAt(r.pos.x, r.pos.z) - this.sim.near.heightAt(r.pos.x, r.pos.z)) > SWAP_SNAP_M) this.view.snap();
       this.sim.setNear(hm);
     }
-    // Hit-stop: on a big landing or a crash the action holds for a few frames. The view is not
-    // rebuilt, so the drawn rider (and alpha) stays exactly where the freeze caught it.
-    if (this.hitStop > 0) {
-      this.hitStop -= real;
+    // Hit-stop and slow-motion on a good landing: the warp says how much game time this frame is worth.
+    // While frozen the view is not rebuilt, so the drawn rider (and alpha) stays exactly where the freeze
+    // caught it; in a slow-motion the physics simply takes fewer fixed steps.
+    const scaled = this.warp.advance(real);
+    if (this.warp.frozen && scaled === 0) {
       this.lastSteps = 0;
       this.syncVisuals(0, real);
       return;
     }
-    this.accumulator += real;
+    this.accumulator += scaled;
     let steps = 0;
     while (this.accumulator >= SIM_DT && steps < MAX_STEPS_PER_FRAME) {
       this.view.remember(this.sim.rider);
       const input = this.autopilot ? this.autopilot.read(this.sim.rider, this.sim.ground) : this.input.read(this.sim.rider);
       const events = this.sim.step(input);
-      for (const c of this.sim.callouts) this.hud.callout(c, this.sim.rider.time);
+      const reduced = cameraOptions().reducedMotion;
+      for (const c of this.sim.callouts) {
+        this.hud.callout(c, this.sim.rider.time);
+        this.feelLanding(c, reduced);
+      }
       for (const e of events) {
         if (e.type === 'land') {
-          this.chase.addTrauma(e.impact * IMPACT_FEEL.traumaPerImpact);
-          if (e.impact > IMPACT_FEEL.hitStopImpact) this.hitStop = Math.max(this.hitStop, IMPACT_FEEL.hitStopLanding);
+          this.chase.addTrauma(e.impact * IMPACT_FEEL.traumaPerImpact * (reduced ? 0.4 : 1));
         } else if (e.type === 'crash') {
-          this.chase.addTrauma(IMPACT_FEEL.crashTrauma);
-          this.hitStop = Math.max(this.hitStop, IMPACT_FEEL.hitStopCrash);
+          this.chase.addTrauma(crashTrauma(reduced));
         } else if (e.type === 'polePlant') {
           this.stamps.length = 0;
           polePlantStamp(e.x, e.z, this.stamps);
@@ -471,7 +483,7 @@ export class Game {
       this.onStep?.(events, input);
       this.accumulator -= SIM_DT;
       steps++;
-      if (this.hitStop > 0) {
+      if (this.warp.frozen) {
         this.accumulator = 0;
         break;
       }
@@ -479,8 +491,20 @@ export class Game {
     if (steps === MAX_STEPS_PER_FRAME) this.accumulator = 0;
     this.lastSteps = steps;
     // A freeze that began this frame shows the step that caused it (the impact), not the one before.
-    this.view.build(this.sim.rider, this.hitStop > 0 ? 1 : this.accumulator / SIM_DT, real);
-    this.syncVisuals(real, real);
+    // The rider and effects move on game time (slow in a slow-motion); the camera keeps real time.
+    this.view.build(this.sim.rider, this.warp.frozen ? 1 : this.accumulator / SIM_DT, scaled);
+    this.syncVisuals(this.warp.frozen ? 0 : scaled, real);
+  }
+
+  /** The landing moment of a trick callout: time warp, shake, snow burst and the sting or scrape. */
+  private feelLanding(c: Parameters<Hud['callout']>[0], reduced: boolean): void {
+    const plan = landingPlan(c, reduced);
+    this.warp.trigger(plan.warp, plan.freeze);
+    if (plan.trauma > 0) this.chase.addTrauma(plan.trauma);
+    if (plan.burst > 0) this.spray.burst(this.sim.rider, plan.burst);
+    const audio = AudioEngine.current;
+    if (plan.sting > 0) audio?.sting(plan.sting);
+    if (plan.scrape) audio?.scrape(0.7);
   }
 
   /** `dt` advances the rider and effects (0 while frozen); `cameraDt` keeps the camera shaking. */
@@ -506,6 +530,7 @@ export class Game {
     this.world.followWithShadow(this.shadowTarget);
     this.world.setSpeed(speedOf(r));
     this.hud.update(speedOf(r), r.pos.y, this.sim.start.y - r.pos.y, r.time);
+    this.hud.air(this.sim.rider);
   }
 
   dispose(): void {

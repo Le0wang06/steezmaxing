@@ -1013,7 +1013,7 @@ input[type='range'] {
 .hud-callouts {
   position: absolute;
   left: 50%;
-  top: 22%;
+  top: 10%;
   transform: translateX(-50%);
   display: grid;
   justify-items: center;
@@ -1030,12 +1030,25 @@ input[type='range'] {
 }
 
 .callout-text {
-  font-size: clamp(30px, 4.2vw, 54px);
+  font-size: clamp(26px, 3.4vw, 44px);
   font-weight: 800;
   letter-spacing: -0.03em;
   line-height: 1.05;
   text-align: center;
   text-wrap: balance;
+  max-width: min(900px, calc(100vw - 48px));
+}
+
+/* A landed trick's line in parts (src/ui/hud.ts parsePopup): "PERFECT · BS 720 INDY +4,850 · STYLE ×2.4" is
+   long, so the grade and style shrink to tags around a name and points that stay large; it wraps between
+   parts, never inside the name. */
+.callout-text[data-parts='true'] {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: clamp(22px, 2.6vw, 36px);
 }
 
 /* The coloured lines sit over bright snow: a tight dark shadow keeps them readable. */
@@ -1070,9 +1083,10 @@ input[type='range'] {
 .hud-banner {
   position: absolute;
   left: 50%;
-  top: 12%;
+  top: 18px;
   transform: translateX(-50%);
-  max-width: min(560px, calc(100vw - 32px));
+  /* Between the time panel (left) and the score panel (right), which share its top line. */
+  max-width: min(560px, calc(100vw - 640px));
   padding: 8px 16px;
   border-radius: 99px;
   background: var(--chip);
@@ -1082,6 +1096,17 @@ input[type='range'] {
   font-size: 15px;
   font-weight: 650;
   text-align: center;
+}
+
+/* Too narrow for the banner between the top panels: banner and callouts drop back below them. */
+@media (max-width: 1000px) {
+  .hud-banner {
+    top: 12%;
+    max-width: min(560px, calc(100vw - 32px));
+  }
+  .hud-callouts {
+    top: 22%;
+  }
 }
 
 .hud-banner[data-tone='bad'] {
@@ -1408,13 +1433,16 @@ body[data-touch='true'] .hud-fps {
     font-size: 20px;
   }
   .callout-text {
-    font-size: 36px;
+    font-size: 26px;
+  }
+  .callout-text[data-parts='true'] {
+    font-size: 20px;
   }
   .hud-callouts {
-    top: 26%;
+    top: 16%;
   }
   .hud-banner {
-    top: 20%;
+    top: 10px;
     font-size: 13.5px;
   }
   .panel {
@@ -1879,4 +1907,314 @@ body[data-touch='true'] .hud-air {
 
 body[data-touch='true'] .air-title {
   font-size: 16px;
+}
+
+/* Landing moment and live earning (agent 08, src/ui/hud.ts; the fun/juice pass). Everything sits on a dark
+   translucent backing with heavy type, so it reads over bright snow, and the earning stack sits left of the
+   rider, out of the centre of the frame. */
+.ct-grade,
+.ct-new,
+.ct-style {
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  line-height: 1;
+  padding: 5px 9px 4px;
+  border-radius: 6px;
+  background: rgba(9, 14, 24, 0.72);
+  text-shadow: none;
+}
+
+.ct-grade {
+  color: var(--good);
+  border: 1px solid rgba(143, 227, 176, 0.55);
+}
+
+.callout[data-grade='perfect'] .ct-grade {
+  color: #ffe08a;
+  border-color: rgba(255, 224, 138, 0.7);
+}
+
+.callout[data-grade='sketchy'] .ct-grade {
+  color: var(--bad);
+  border-color: rgba(255, 155, 138, 0.6);
+}
+
+.ct-name {
+  white-space: nowrap;
+}
+
+.ct-points {
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.ct-style {
+  color: var(--ink-soft);
+}
+
+.ct-new {
+  background: var(--cool);
+  color: #08112a;
+}
+
+.callout-pill {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 5px 14px 5px;
+  border-radius: 99px;
+  background: rgba(20, 14, 2, 0.74);
+  border: 1px solid rgba(255, 224, 138, 0.75);
+  color: #ffe08a;
+  font-size: 14px;
+  font-weight: 850;
+  letter-spacing: 0.07em;
+  text-shadow: none;
+}
+
+.callout-pill b {
+  color: var(--ink);
+  font-weight: 850;
+}
+
+.callout-pill[data-chain='3'],
+.callout-pill[data-chain='4'],
+.callout-pill[data-chain='5'] {
+  background: linear-gradient(90deg, rgba(64, 40, 4, 0.86), rgba(20, 14, 2, 0.8));
+  box-shadow: 0 0 18px rgba(255, 208, 102, 0.35);
+}
+
+/* The grade word: the loudest thing on screen for a moment, in heavy italic caps with a dark rim. */
+.callout-word {
+  margin-top: 6px;
+  font-size: clamp(38px, 5vw, 66px);
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  color: var(--ink);
+  transform-origin: center;
+  -webkit-text-stroke: 1.5px rgba(8, 12, 20, 0.55);
+  text-shadow: 0 3px 0 rgba(8, 12, 20, 0.55), 0 0 22px rgba(0, 0, 0, 0.45);
+}
+
+.callout-word[data-word='great'] {
+  color: var(--good);
+}
+
+.callout-word[data-word='sick'] {
+  color: #ffe08a;
+}
+
+.callout-word[data-word='insane'] {
+  color: var(--accent);
+}
+
+.callout-word[data-word='legendary'] {
+  color: #ffd166;
+  background: linear-gradient(180deg, #fff3c4 10%, #ffb347 90%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 3px 0 rgba(8, 12, 20, 0.6)) drop-shadow(0 0 14px rgba(255, 170, 60, 0.5));
+}
+
+/* A landing's block gets a soft dark halo, and its breakdown a backing, so both read over bright snow. */
+.callout[data-grade],
+.callout.bad {
+  padding: 8px 28px 10px;
+  background: radial-gradient(closest-side, rgba(9, 14, 24, 0.42), rgba(9, 14, 24, 0));
+}
+
+.callout[data-grade] .callout-detail,
+.callout.bad .callout-detail {
+  padding: 3px 11px 4px;
+  border-radius: 99px;
+  background: rgba(9, 14, 24, 0.62);
+  text-shadow: none;
+}
+
+/* A crash: what the run kept, and what the combo lost. */
+.callout-bank {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  text-shadow: none;
+}
+
+.bank-kept,
+.bank-lost {
+  padding: 4px 11px;
+  border-radius: 99px;
+  background: rgba(9, 14, 24, 0.74);
+}
+
+.bank-kept {
+  color: var(--good);
+  border: 1px solid rgba(143, 227, 176, 0.5);
+}
+
+.bank-lost {
+  color: var(--bad);
+  border: 1px solid rgba(255, 155, 138, 0.5);
+}
+
+/* The earning stack: total, NEW, combo timer, then the pills (newest on top). */
+.hud-earn {
+  position: absolute;
+  left: calc(20px + var(--safe-l));
+  top: 34%;
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  width: 220px;
+  pointer-events: none;
+}
+
+.earn-head {
+  display: grid;
+  gap: 6px;
+  padding: 7px 12px 8px;
+  border-radius: 12px;
+  background: rgba(9, 14, 24, 0.74);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.earn-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.earn-label {
+  font-size: 10.5px;
+  font-weight: 750;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.earn-value {
+  font-size: 26px;
+  font-weight: 850;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.earn-new {
+  align-self: center;
+  padding: 3px 7px 2px;
+  border-radius: 5px;
+  background: var(--cool);
+  color: #08112a;
+  font-size: 11px;
+  font-weight: 850;
+  letter-spacing: 0.08em;
+}
+
+.earn-new[hidden],
+.earn-timer[hidden],
+.earn-pill[hidden] {
+  display: none;
+}
+
+.earn-timer {
+  height: 3px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.earn-timer i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transform-origin: left;
+  transform: scaleX(0);
+}
+
+.earn-pills {
+  display: grid;
+  justify-items: start;
+  gap: 5px;
+}
+
+.earn-pill {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 9px;
+  padding: 4px 12px 5px;
+  border-radius: 99px;
+  background: rgba(9, 14, 24, 0.74);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 15px;
+  font-weight: 850;
+  line-height: 1.1;
+  will-change: opacity, transform;
+}
+
+.pill-label {
+  color: var(--ink);
+  letter-spacing: 0.04em;
+}
+
+.pill-points {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.earn-pill[data-kind='flip'] .pill-label {
+  color: #b9cdff;
+}
+
+.earn-grab {
+  border-color: rgba(255, 224, 138, 0.55);
+}
+
+.earn-grab .pill-label {
+  color: #ffe08a;
+}
+
+.earn-grab[data-pulse='1'] {
+  border-color: rgba(255, 224, 138, 0.95);
+}
+
+body[data-touch='true'] .hud-earn {
+  top: 120px;
+}
+
+@media (max-height: 500px) {
+  .hud-earn {
+    top: 96px;
+    gap: 4px;
+  }
+  .earn-value {
+    font-size: 20px;
+  }
+  .earn-pill {
+    font-size: 13px;
+  }
+  .callout-word {
+    font-size: 34px;
+  }
+}
+
+/* Settings: the line under the landing modes. */
+.setting-landing .setting-help {
+  min-height: 2.6em;
+}
+
+.segmented-3 {
+  grid-template-columns: repeat(3, 1fr);
 }

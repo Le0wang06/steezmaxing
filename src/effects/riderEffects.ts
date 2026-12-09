@@ -61,6 +61,9 @@ export const SPRAY = {
   puffPerImpact: 10,
   puffMax: 110,
   puffSize: 0.3,
+  /** Good-landing reward burst (SnowSpray.burst): particles at strength 0 and 1. */
+  burstMin: 24,
+  burstMax: 80,
 } as const;
 
 function smoothstep(a: number, b: number, x: number): number {
@@ -197,6 +200,35 @@ export class SnowSpray {
     this.age[i] = 0;
     this.life[i] = life;
     this.size0[i] = size;
+  }
+
+  /**
+   * The reward burst of a good landing (src/effects/landingFeel.ts landingPlan): a crown of powder thrown up
+   * and out around the board, on top of the landing puff. `strength` 0..1 scales the count, height and reach.
+   * Particles go into the shared pool, so a burst costs no allocation and no extra draw call. They live
+   * under 0.6 s: the chase camera reaches the landing spot in about that, and puffs it flies through wash
+   * the whole frame white.
+   */
+  burst(s: Pick<RiderState, 'pos' | 'vel'>, strength: number): void {
+    const k = Math.min(1, Math.max(0, Number.isFinite(strength) ? strength : 0));
+    if (k <= 0) return;
+    const count = Math.round(SPRAY.burstMin + (SPRAY.burstMax - SPRAY.burstMin) * k);
+    for (let i = 0; i < count; i++) {
+      const a = this.rand() * Math.PI * 2;
+      const r = 0.3 + this.rand() * 0.5;
+      const out = (0.8 + this.rand() * 1.6) * (0.7 + 0.6 * k);
+      const up = (1.4 + this.rand() * 2.2) * (0.7 + 0.6 * k);
+      this.emit(
+        s.pos.x + Math.cos(a) * r,
+        s.pos.y + 0.1,
+        s.pos.z + Math.sin(a) * r,
+        Math.cos(a) * out + s.vel.x * 0.7,
+        up,
+        Math.sin(a) * out + s.vel.z * 0.7,
+        SPRAY.puffSize * (0.5 + this.rand() * 0.6) * (0.8 + 0.4 * k),
+        SPRAY.life * (0.5 + this.rand() * 0.3),
+      );
+    }
   }
 
   clear(): void {

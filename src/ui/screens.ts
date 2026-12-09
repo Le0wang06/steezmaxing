@@ -5,7 +5,9 @@ import { countGoals } from '../gameplay/goals.ts';
 import { formatTime, type MountainBest } from '../gameplay/records.ts';
 import { RULES } from '../gameplay/run.ts';
 import type { Finished } from '../gameplay/session.ts';
-import { QUALITY_LEVELS, type QualityLevel, type SettingsStore } from '../gameplay/settings.ts';
+import { parseLandingMode, QUALITY_LEVELS, type QualityLevel, type SettingsStore } from '../gameplay/settings.ts';
+import { SCORING } from '../gameplay/tricks.ts';
+import { LANDING_MODES, type LandingMode } from '../physics/physics.ts';
 
 function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -106,6 +108,42 @@ export class ResultsScreen {
   }
 }
 
+/** The landing modes as the settings screen names and describes them, one line each (docs/GAMEPLAY.md, "Landing modes"). */
+export const LANDING_MODE_TEXT: Readonly<Record<LandingMode, { readonly label: string; readonly line: string }>> = {
+  auto: { label: 'Auto', line: 'The game plans each spin and flip and lines up your landing. Easiest.' },
+  assisted: { label: 'Assisted', line: 'You call the trick; small errors are trimmed just before touchdown.' },
+  manual: { label: 'Manual', line: `No help at all: you fly every degree, and landings pay ×${SCORING.manualFactor}.` },
+};
+
+/** Builds the Landing fieldset (radios named "landingMode" and a line describing the chosen mode). */
+function landingFieldset(): { fieldset: HTMLFieldSetElement; help: HTMLElement } {
+  const fieldset = document.createElement('fieldset');
+  fieldset.className = 'setting setting-landing';
+  const legend = document.createElement('legend');
+  legend.textContent = 'Landing';
+  const group = document.createElement('div');
+  group.className = 'segmented segmented-3';
+  for (const mode of LANDING_MODES) {
+    const label = document.createElement('label');
+    label.title = LANDING_MODE_TEXT[mode].line;
+    const input = document.createElement('input');
+    input.type = 'radio';
+    input.name = 'landingMode';
+    input.value = mode;
+    const span = document.createElement('span');
+    span.textContent = LANDING_MODE_TEXT[mode].label;
+    label.append(input, span);
+    group.append(label);
+  }
+  const help = document.createElement('p');
+  help.className = 'setting-help';
+  help.id = 'settings-landing-help';
+  help.setAttribute('aria-live', 'polite');
+  group.setAttribute('aria-describedby', help.id);
+  fieldset.append(legend, group, help);
+  return { fieldset, help };
+}
+
 export class SettingsPanel {
   readonly root = el<HTMLElement>('settings');
   private readonly form = el<HTMLFormElement>('settings-form');
@@ -115,14 +153,28 @@ export class SettingsPanel {
   private readonly invert = el<HTMLInputElement>('settings-invert');
   private readonly fps = el<HTMLInputElement>('settings-fps');
   private readonly store: SettingsStore;
+  private readonly landingHelp: HTMLElement;
   private onClose: (() => void) | null = null;
 
   constructor(store: SettingsStore, onClick: () => void) {
     this.store = store;
+    // The landing mode (the trick assist) goes after "Ride on", built here so the markup stays the TD's.
+    const landing = landingFieldset();
+    this.landingHelp = landing.help;
+    const ride = this.form.querySelector('input[name="discipline"]')?.closest('fieldset');
+    if (ride) ride.after(landing.fieldset);
+    else this.form.querySelector('.actions')?.before(landing.fieldset);
     this.form.addEventListener('change', (e) => {
       const t = e.target;
       if (!(t instanceof HTMLInputElement)) return;
       if (t.name === 'discipline') store.update({ discipline: t.value === 'ski' ? 'ski' : 'snowboard' });
+      if (t.name === 'landingMode') {
+        const m = parseLandingMode(t.value);
+        if (m) {
+          store.update({ landingMode: m });
+          this.describeLanding(m);
+        }
+      }
       if (t.name === 'quality') {
         const q = QUALITY_LEVELS.find((l): l is QualityLevel => l === t.value);
         if (q) store.update({ quality: q });
@@ -152,6 +204,8 @@ export class SettingsPanel {
     const s = this.store.current;
     for (const input of this.form.querySelectorAll<HTMLInputElement>('input[name="quality"]')) input.checked = input.value === s.quality;
     for (const input of this.form.querySelectorAll<HTMLInputElement>('input[name="discipline"]')) input.checked = input.value === s.discipline;
+    for (const input of this.form.querySelectorAll<HTMLInputElement>('input[name="landingMode"]')) input.checked = input.value === s.landingMode;
+    this.describeLanding(s.landingMode);
     this.volume.value = String(Math.round(s.volume * 100));
     this.volumeOut.textContent = `${Math.round(s.volume * 100)}%`;
     this.mute.checked = s.muted;
@@ -159,6 +213,10 @@ export class SettingsPanel {
     this.fps.checked = s.showFps;
     this.root.hidden = false;
     this.form.querySelector<HTMLInputElement>('input[name="discipline"]:checked')?.focus({ preventScroll: true });
+  }
+
+  private describeLanding(mode: LandingMode): void {
+    this.landingHelp.textContent = LANDING_MODE_TEXT[mode].line;
   }
 
   close(): void {
