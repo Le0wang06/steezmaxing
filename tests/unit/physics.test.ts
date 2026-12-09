@@ -674,10 +674,10 @@ describe('scoring', () => {
     expect(call?.text).toBe('360');
     expect(call?.detail).toMatch(/^clean/);
     expect(scorer.score).toBe(Math.round((250 + 60) * 1.5));
-    expect(scorer.handle({ type: 'crash', reason: 'misaligned', airTime: 1, spinDeg: 270 })?.text).toBe('wipeout');
+    expect(scorer.handle({ type: 'crash', reason: 'misaligned', airTime: 1, spinDeg: 270 })?.text).toBe('Wipeout');
     expect(scorer.handle({ type: 'land', clean: true, spinDeg: 0, airTime: 0.1, switched: false, offsetDeg: 0, grab: null, grabTime: 0, impact: 1 })).toBeNull();
     const grabbed = scorer.handle({ type: 'land', clean: true, spinDeg: 360, airTime: 1.2, switched: false, offsetDeg: 2, grab: 'indy', grabTime: 0.6, impact: 4 });
-    expect(grabbed?.text).toBe('indy 360');
+    expect(grabbed?.text).toBe('360 Indy');
     expect(grabbed?.points).toBe(Math.round((250 + 72 + grabPoints(0.6)) * 1.5));
   });
 });

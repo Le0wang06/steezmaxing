@@ -95,6 +95,8 @@ export class Session {
     this.kickerView = this.run.course && kickers.count > 0 ? new KickerView(kickers, ground) : null;
     if (this.kickerView) deps.world.scene.add(this.kickerView.root);
     deps.game.onStep = (events, input) => this.onStep(events, input);
+    // Trick names need the discipline and the take-off stance, which the land event does not carry.
+    deps.game.sim.scorer.rider = () => deps.game.sim.rider;
     this.restart();
   }
 
@@ -181,6 +183,7 @@ export class Session {
 
   dispose(): void {
     this.deps.game.onStep = null;
+    this.deps.game.sim.scorer.rider = null;
     this.deps.controls.tape = null;
     this.deps.controls.coast = false;
     this.view?.dispose();

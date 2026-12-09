@@ -11,24 +11,42 @@ import type { StorageLike } from './records.ts';
 
 export const GHOST_KEY_PREFIX = 'steez:ghost:v1:';
 /** Bump when the rider physics changes in a way that alters a replayed run. */
-export const PHYSICS_VERSION = 2;
+export const PHYSICS_VERSION = 3;
 /** Longest run kept, in steps (10 minutes at 120 Hz). */
 const MAX_STEPS = 72_000;
 
-/** One packed input: steer quantised to -100..100, then tuck, brake, jump and grab bits. */
-function pack(input: RiderInput): number {
-  const steer = Math.round(Math.max(-1, Math.min(1, input.steer)) * 100) + 100; // 0..200
-  const grab = (input as RiderInput & { grab?: boolean }).grab === true;
-  return steer | (input.tuck ? 256 : 0) | (input.brake ? 512 : 0) | (input.jump ? 1024 : 0) | (grab ? 2048 : 0);
+/** A tape's input: every optional field present, so a replay feeds the physics exactly what was recorded. */
+export type TapeInput = RiderInput & { grab: boolean; pitch: number };
+
+/** -1..1 to 0..200 in hundredths (the resolution the controls round to); missing or not a number is 0. */
+function axis(v: number | undefined): number {
+  const x = typeof v === 'number' && Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0;
+  return Math.round(x * 100) + 100;
 }
 
-export function unpack(code: number): RiderInput & { grab: boolean } {
+/**
+ * One packed input: steer in bits 0-7 (0..200), tuck, brake, jump and grab in bits 8-11,
+ * pitch in bits 12-19 (0..200). Tapes from before pitch (physics version 2) are refused on load.
+ */
+function pack(input: RiderInput): number {
+  return (
+    axis(input.steer) |
+    (input.tuck ? 256 : 0) |
+    (input.brake ? 512 : 0) |
+    (input.jump ? 1024 : 0) |
+    (input.grab === true ? 2048 : 0) |
+    (axis(input.pitch) << 12)
+  );
+}
+
+export function unpack(code: number): TapeInput {
   return {
     steer: ((code & 255) - 100) / 100,
     tuck: (code & 256) !== 0,
     brake: (code & 512) !== 0,
     jump: (code & 1024) !== 0,
     grab: (code & 2048) !== 0,
+    pitch: (((code >> 12) & 255) - 100) / 100,
   };
 }
 
@@ -66,8 +84,8 @@ export class InputTape {
   }
 
   /** The input for every step, in order. */
-  static expand(tape: StoredTape): Array<RiderInput & { grab: boolean }> {
-    const out: Array<RiderInput & { grab: boolean }> = [];
+  static expand(tape: StoredTape): TapeInput[] {
+    const out: TapeInput[] = [];
     for (let k = 0; k + 1 < tape.runs.length; k += 2) {
       const input = unpack(tape.runs[k] ?? 0);
       for (let r = 0; r < (tape.runs[k + 1] ?? 0); r++) out.push(input);

@@ -183,8 +183,8 @@ describe('input tapes', () => {
     expect(stored.steps).toBe(306);
     const back = InputTape.expand(stored);
     expect(back.length).toBe(306);
-    expect(back[0]).toEqual({ ...a, grab: false });
-    expect(back[300]).toEqual(b);
+    expect(back[0]).toEqual({ ...a, grab: false, pitch: 0 });
+    expect(back[300]).toEqual({ ...b, pitch: 0 });
     expect(unpack(stored.runs[2] ?? 0).steer).toBeCloseTo(-0.5, 6);
   });
 

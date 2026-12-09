@@ -113,9 +113,63 @@ path crossed the next gate line from uphill to downhill.
 
 Final time = clock + 5 s x missed gates - the kicker bonus (below). Results show the parts.
 
-## Tricks and the combo (`src/gameplay/run.ts`)
+## Trick names (`src/gameplay/tricks.ts`, `nameTrick`)
 
-The trick scorer (owned by the rider code) awards base points for landed tricks.
+Every landing worth a callout gets its real name, built from the physics land event
+(`spinDeg`, `spinSignedDeg`, `flipDeg`, `rollDeg`, `inversions`, the grab) and two things the
+event does not carry: the discipline and the stance at take-off (`RiderState.takeoffStance`).
+The play session hands the scorer both (`TrickScorer.rider`); without it, a ski grab means skis
+and the take-off counts as the natural stance. Any trick field missing from an older event reads
+as 0, so an old 360 is still called "360".
+
+| What happened in the air | Family | Snowboard | Skis |
+|---|---|---|---|
+| no spin, no flip | air | the grab ("Indy"), or "Straight Air" | the grab ("Safety"), or "Straight Air" |
+| spin, no flip | spin | Frontside / Backside 180 to 1440 | 180 to 1440 (no direction) |
+| flip about the board's width, under 180 of spin | flip | Backflip, Frontflip, Double, Triple | the same |
+| flip about the board's length (the roll is bigger than the flip) | roll | Wildcat (heel edge first), Tamedog (toe edge first) | Lincoln Loop |
+| back flip (or heel roll) with 180 or 360 of spin | rodeo | Frontside / Backside Rodeo 540, 720 | Rodeo 540, 720 |
+| back flip (or heel roll) with 540 or more of spin | cork | Backside Cork 540 to Triple Cork 1440 | Cork 540 to Triple Cork 1440 |
+| front flip (or toe roll) with a spin | misty | Frontside / Backside Misty 540, 720 | Misty 540, 720 |
+
+- **Multiples.** Two inversions make it a Double ("Double Cork 1080", "Double Backflip"), three a
+  Triple, four a Quad. The inversion count is the event's, or the whole turns of the flip if more.
+- **Numbers.** Spins and corks count the spin: a Double Cork 1080 is three turns with two
+  inversions. Rodeos and mistys count the flip too: a back flip with a 180 is a Rodeo 540, with a
+  360 a Rodeo 720, and two flips with a 360 a Double Rodeo 1080.
+- **Stance (snowboard).** From the natural stance the spin direction leads: "Frontside",
+  "Backside". From switch a frontside spin is a "Cab" (a switch frontside 180 is a "Half Cab"), a
+  backside spin is "Switch Backside", and straight flips and airs take "Switch".
+- **Stance (skis).** Freeski names the four spin directions leftside and rightside, switch or
+  not. The physics reports frontside and backside for the rider's stance, which skis do not have,
+  so ski names carry "Switch" only and leave the direction out.
+- **Grab.** Last: "Cab Double Cork 1080 Melon", "Switch Triple Cork 1440 Safety".
+
+A crash with half a flip or more in it (not a tree) is called "Under-rotated" in the bad tone
+("the backflip came round short"), from the crash event's `flipDeg`; any other crash is a
+"Wipeout".
+
+## Trick points (`src/gameplay/tricks.ts`, `SCORING`)
+
+points = (spin + inversions + air + grab) x difficulty x landing
+
+| Part | Points |
+|---|---|
+| Spin | 180 = 100, 360 = 250, 540 = 450, 720 = 700, 1080 = 1,350, 1440 = 2,200 (25 x n x (n + 3) for n half turns) |
+| Inversions | 800 x n(n + 1)/2: one 800, two 2,400, three 4,800 |
+| Air | 60 a second, from 0.35 s |
+| Grab | 100 for a 0.2 s hold, up to 280 at a second |
+| Difficulty | x1.25 for a spin and a flip together (cork, rodeo, misty), x1.2 from switch |
+| Landing | clean x1.5, clean but hard x1.2, sketchy x1, sketchy and hard x0.8 |
+
+So a backflip (1,308 with 1.2 s of air, clean) pays more than a flat 720 (1,158), a double
+backflip (3,708) more than a flat 1440 (3,408), and a Backside Double Cork 1260 (7,916) more than
+three times a flat 1080 (2,133). The full table of example events, names and points is the test
+data in `tests/unit/trickCases.ts`, checked by `tests/unit/tricks.test.ts`.
+
+## The combo (`src/gameplay/run.ts`)
+
+The trick scorer awards base points for each landed trick.
 The race multiplies them by a combo:
 
 | Chain | Multiplier |
@@ -148,8 +202,8 @@ once done). Mountain cards show "Best m:ss.cc · N/3 goals".
 
 Time (with the penalty breakdown), score (tricks and best combo), personal best
 time and score with the difference, then: gates passed of total, top speed,
-total air time (every landing, trick or not), best trick (name and points after
-the combo). Autopilot runs show results but are never saved.
+total air time (every landing, trick or not), best trick (its full name, such as
+"Cab Double Cork 1080 Melon", and its points after the combo). Autopilot runs show results but are never saved.
 
 ## Personal bests and storage
 
@@ -161,7 +215,7 @@ never breaks a run.
 | `steez:bests:v1` | per `mountain/discipline`: best time, best score, runs, goals met. Mountain = preset id or `spot:lat,lon` to 4 decimals |
 | `steez:settings:v1` | quality, volume, mute, invert steering, show FPS, last mode, discipline |
 | `steez:onboarding:v1` | which control hints were learned and whether the race tip was seen |
-| `steez:ghost:v1:<mountain/discipline>` | the inputs of the best run, one per physics step, run-length encoded, tagged with physics version 1 (no ghost playback yet) |
+| `steez:ghost:v1:<mountain/discipline>` | the inputs of the best run, one per physics step, run-length encoded (steer and pitch in hundredths, tuck, brake, jump and grab bits), tagged with physics version 3; tapes from other versions are dropped on load (no ghost playback yet) |
 
 Free rides and autopilot runs are not recorded.
 
@@ -408,6 +462,25 @@ Every link below was opened while writing this.
   The gate rules, combo, goals and scoring here are our own.
 - **Alto's Adventure** (general knowledge, not a page opened): three goals per
   level, one of them a stretch, as the reason to ride a mountain again.
+- **Burton, "A (debatably) definitive glossary of snowboarding terms"**
+  ([page](https://www.burton.com/en-au/blogs/the-burton-blog/snowboarding-terms)).
+  Taken: Cab is a switch take-off with a frontside spin and the Half-Cab its 180; a cork puts the
+  feet above the head and a double cork has two off-axis inversions, numbered by the spin ("double
+  cork 720 ... two complete rotations"); rodeos run frontside or backside "with just a 180 spin
+  and a flip", which is why a back flip with a 180 is a Rodeo 540.
+- **NBC Olympics, "Freestyle skiing 101 glossary"**
+  ([page](https://www.nbcolympics.com/news/freestyle-skiing-101-glossary)).
+  Taken: a cork is an off-axis rotation, double and triple by the inverts; a misty rotates while
+  flipping forward and a rodeo while flipping backward; a loop is a side flip; the safety, mute
+  and tail grabs; a ski trick name is "spin direction, number of corks, degree of rotation and
+  type of grab" ("switch leftside triple cork 1440 mute grab").
+- **Wildcat and Tamedog** come from snowboard glossaries found by a web search
+  ([dopesnow](https://dopesnow.com/mag/snowboard-trick-names) among them, read only in the search
+  summary, not opened): a backflip, and its front-flip counterpart, turned about the board's
+  length so it looks like a cartwheel. "Lincoln Loop" for the ski side flip is the common park
+  name (general knowledge; the NBC page calls it a loop).
+- **The scoring numbers are our own**: flips and inversions are paid well above flat spins so
+  the big moves feel big.
 
 ## Not built yet
 

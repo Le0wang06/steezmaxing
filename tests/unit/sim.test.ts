@@ -37,9 +37,9 @@ function runAutopilot(seconds: number): { sim: GameSim; pilot: Autopilot; log: s
 describe('game simulation and autopilot', () => {
   it('rides down, carves, lands an indy and a clean 360, the same way every time', () => {
     const a = runAutopilot(20);
-    expect(a.log, a.log.join('\n')).toContainEqual(expect.stringMatching(/^indy\|clean/));
+    expect(a.log, a.log.join('\n')).toContainEqual(expect.stringMatching(/^Indy\|clean/));
     expect(a.pilot.landedTrick).toBe(true);
-    expect(a.log, a.log.join('\n')).toContainEqual(expect.stringMatching(/^(melon )?360\|clean/));
+    expect(a.log, a.log.join('\n')).toContainEqual(expect.stringMatching(/^((Frontside|Backside) )?360( Melon)?\|clean/));
     expect(a.sim.drop).toBeGreaterThan(80);
     expect(a.sim.scorer.score).toBeGreaterThan(0);
     const b = runAutopilot(20);
