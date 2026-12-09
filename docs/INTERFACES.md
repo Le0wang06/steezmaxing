@@ -41,6 +41,34 @@ Physics may add fields. It never renames or removes one without the Technical Di
 
 `RiderEvent` (`land`, `crash`, `polePlant`, trick events) is the only way other systems learn that something happened during a step. The frame loop collects the events of every step in a frame and hands them on.
 
+## Tricks: flips, corks and air control (phase 2 contract)
+
+Set by the Technical Director on 9 December 2026. The fields exist in `src/physics/physics.ts` with neutral values; physics (04) gives them their behaviour, and the other systems build against them as written here.
+
+**Input.** `RiderInput.pitch` (-1..1, optional): +1 asks for a front flip (the nose goes down first), -1 for a back flip.
+- In the air it drives the flip. On the ground, held while charging an ollie, it winds a flip up, the way a held steer winds up a spin today.
+- Keyboard: W and S send it in the air, and in the air they do not also send `tuck` or `brake`. A/D still spin. Spin and flip together make the off-axis tricks (cork, rodeo, misty).
+- Camera and controls (06) map it for keyboard, gamepad and touch, and choose how the six grabs stay reachable now that W and S flip.
+- Ghost tapes pack it, and `PHYSICS_VERSION` goes to 3 (game systems, 10).
+
+**State** (all zero or identity on the ground and reset at take-off):
+- `flip`, `flipRate`: signed rotation this air about the board's width (toe-heel) axis, radians and rad/s; + is a front flip.
+- `roll`, `rollRate`: the same about the board's length (nose-tail) axis; + is the toe edge going down.
+- `airTilt` {x, y, z, w}: the whole rider's rotation in the heading frame, applied after the heading: drawn rotation = yaw(heading) * airTilt. It carries the flip and the roll. The yaw spin stays in `heading` and `spin`, as before.
+- The pivot is `PHYS.comHeight` above `pos` along world up (the centre of mass; physics adds the constant). `pos` stays where the feet would be with no tilt, so the pivot's path is the same ballistic path as today. Touchdown is judged where the rotated board meets the snow.
+- `tight` (0..1): how compact the body is. Holding a grab or a tuck pulls it in; the angular momentum set at take-off is kept, so tighter turns faster and opening up slows the rotation before the landing.
+
+**Events.** The land event gains `flipDeg` and `rollDeg` (signed, rounded to 180), `inversions` (times the head went below the board), `offAxis` (a spin and a flip ran together) and `spinSignedDeg` (+ is frontside for the stance at take-off). The crash event gains `flipDeg`. All are optional on the type, so events built elsewhere stay valid; the physics always sets them.
+
+**Landing.** Clean needs the board's up within a tolerance of the slope normal after any whole number of flips, and the board on the travel line forward or switch within `cleanLandingDeg`. A flip short of upright is a crash. The tolerances follow the realism setting, as the spin ones do.
+
+**Frame view.** `RiderFrame` blends any {x, y, z, w} field as a rotation (normalised lerp the short way round), and gives the latest value exactly at alpha 1.
+
+**Who reads what.**
+- Character (05) rotates the drawn rider by `airTilt` about the pivot and poses the body from `tight`, `flipRate`, `rollRate` and `spinRate`.
+- Camera (06) frames the pivot and keeps the horizon level through flips. The view never rolls or pitches with the rider.
+- Game systems (10) name and score the trick from the land event.
+
 ## Frame loop → per-frame systems: `FrameView` (`src/core/interfaces.ts`)
 
 Each frame the loop builds one view of the rider for the character, camera, effects and HUD:

@@ -52,7 +52,8 @@ const KIND_ANGLE = 1;
 const KIND_CLOCK = 2;
 const KIND_LATEST = 3;
 const KIND_VEC = 4;
-type FieldKind = typeof KIND_LERP | typeof KIND_ANGLE | typeof KIND_CLOCK | typeof KIND_LATEST | typeof KIND_VEC;
+const KIND_QUAT = 5;
+type FieldKind = typeof KIND_LERP | typeof KIND_ANGLE | typeof KIND_CLOCK | typeof KIND_LATEST | typeof KIND_VEC | typeof KIND_QUAT;
 
 /** Signs, sides and values set by an event: always the latest step's, never something in between. */
 const STEP_FIELDS: ReadonlySet<string> = new Set(['stance', 'takeoffStance', 'brakeSide', 'turnSide', 'poleSide', 'poleX', 'poleZ', 'landImpact']);
@@ -78,6 +79,32 @@ interface Vec3 {
   x: number;
   y: number;
   z: number;
+}
+
+interface Quat extends Vec3 {
+  w: number;
+}
+
+/** A rotation {x, y, z, w} (the air tilt). Checked before isVec3, which a quaternion also passes. */
+function isQuat(v: unknown): v is Quat {
+  return isVec3(v) && typeof (v as unknown as Record<string, unknown>)['w'] === 'number';
+}
+
+/**
+ * Normalised lerp from a to b into o, through the nearer of b and -b (both are the same rotation).
+ * At 120 Hz a step turns the rider a few degrees, where nlerp and slerp differ by far less than a pixel.
+ */
+function nlerpQuat(o: Quat, a: Quat, b: Quat, t: number): void {
+  const s = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w < 0 ? -1 : 1;
+  const x = a.x + (s * b.x - a.x) * t;
+  const y = a.y + (s * b.y - a.y) * t;
+  const z = a.z + (s * b.z - a.z) * t;
+  const w = a.w + (s * b.w - a.w) * t;
+  const n = Math.hypot(x, y, z, w) || 1;
+  o.x = x / n;
+  o.y = y / n;
+  o.z = z / n;
+  o.w = w / n;
 }
 
 function isVec3(v: unknown): v is Vec3 {
@@ -149,6 +176,19 @@ export class RiderFrame implements FrameView<RiderState> {
     for (const f of this.plan) {
       const a = prev[f.key];
       const b = now[f.key];
+      if (f.kind === KIND_QUAT) {
+        const o = out[f.key];
+        if (!isQuat(o) || !isQuat(b)) continue;
+        if (!isQuat(a) || t >= 1 || (modeChanged && !f.motion)) {
+          o.x = b.x;
+          o.y = b.y;
+          o.z = b.z;
+          o.w = b.w;
+        } else {
+          nlerpQuat(o, a, b, t);
+        }
+        continue;
+      }
       if (f.kind === KIND_VEC) {
         const o = out[f.key];
         if (!isVec3(o) || !isVec3(b)) continue;
@@ -194,10 +234,11 @@ export class RiderFrame implements FrameView<RiderState> {
     for (const key of Object.keys(src)) {
       const v = src[key];
       let kind: FieldKind = KIND_LATEST;
-      if (isVec3(v)) kind = KIND_VEC;
+      if (isQuat(v)) kind = KIND_QUAT;
+      else if (isVec3(v)) kind = KIND_VEC;
       else if (typeof v === 'number') kind = STEP_FIELDS.has(key) ? KIND_LATEST : CLOCK_FIELDS.has(key) ? KIND_CLOCK : ANGLE_FIELDS.has(key) ? KIND_ANGLE : KIND_LERP;
       plan.push({ key, kind, motion: MOTION_FIELDS.has(key) });
-      out[key] = isVec3(v) ? { x: v.x, y: v.y, z: v.z } : v;
+      out[key] = isQuat(v) ? { x: v.x, y: v.y, z: v.z, w: v.w } : isVec3(v) ? { x: v.x, y: v.y, z: v.z } : v;
     }
     this.plan = plan;
     return out as unknown as RiderState;
@@ -209,7 +250,15 @@ export class RiderFrame implements FrameView<RiderState> {
     const src = from as unknown as Fields;
     for (const f of this.plan) {
       const v = src[f.key];
-      if (f.kind === KIND_VEC) {
+      if (f.kind === KIND_QUAT) {
+        const o = dst[f.key];
+        if (isQuat(o) && isQuat(v)) {
+          o.x = v.x;
+          o.y = v.y;
+          o.z = v.z;
+          o.w = v.w;
+        }
+      } else if (f.kind === KIND_VEC) {
         const o = dst[f.key];
         if (isVec3(o) && isVec3(v)) {
           o.x = v.x;

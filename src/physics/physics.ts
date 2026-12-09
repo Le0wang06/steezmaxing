@@ -54,6 +54,12 @@ export interface RiderInput {
   jump: boolean;
   /** Grab button held (in the air). Optional so older input sources keep working. */
   grab?: boolean;
+  /**
+   * Flip input, -1..1: +1 = front flip (nose goes down first), -1 = back flip. In the air it drives the flip;
+   * on the ground while charging an ollie it winds one up. Optional so older input sources keep working.
+   * Phase 2 contract (docs/INTERFACES.md, "Tricks"): physics (04) gives it meaning.
+   */
+  pitch?: number;
 }
 
 export type RiderMode = 'ground' | 'air' | 'crashed';
@@ -84,8 +90,19 @@ export type RiderEvent =
        * The physics always sets it; optional so events built elsewhere (tests, replays) stay valid.
        */
       hard?: boolean;
+      /**
+       * Phase 2 tricks contract. Signed flip rounded to the nearest 180 degrees (+ = front), signed roll the same way,
+       * how many times the rider went upside down, and whether a spin and a flip ran together (a cork, rodeo or
+       * misty). Optional so events built elsewhere stay valid; physics (04) sets them.
+       */
+      flipDeg?: number;
+      rollDeg?: number;
+      inversions?: number;
+      offAxis?: boolean;
+      /** Signed spin, degrees rounded to 180: + = frontside for the rider's stance at take-off. */
+      spinSignedDeg?: number;
     }
-  | { type: 'crash'; reason: 'misaligned' | 'impact' | 'tree'; airTime: number; spinDeg: number }
+  | { type: 'crash'; reason: 'misaligned' | 'impact' | 'tree'; airTime: number; spinDeg: number; flipDeg?: number }
   | { type: 'recovered' }
   | { type: 'boundary' }
   /** Skis: a pole tip touched the snow at (x, z), on the inside of the turn starting now (+1 = right). */
@@ -136,6 +153,22 @@ export interface RiderState {
   spinRate: number;
   /** Direction of travel relative to the nose at take-off: +1 forwards, -1 switch. */
   takeoffStance: number;
+  /**
+   * Phase 2 tricks contract (docs/INTERFACES.md, "Tricks"). All zero / identity on the ground.
+   * `flip`: signed rotation accumulated this air about the board's width (toe-heel) axis, radians; + = front flip.
+   * `roll`: signed rotation accumulated this air about the board's length (nose-tail) axis, radians; + = toe edge goes down.
+   * `airTilt`: the whole rider's rotation about its centre of mass in the heading frame, applied after the heading:
+   *   drawn rotation = yaw(heading) * airTilt. It carries the flip and roll (and so corks, rodeos and misties);
+   *   the yaw spin stays in `heading` and `spin` as before.
+   * `tight`: 0..1, how compact the body is in the air (tucked or grabbing). Tighter spins and flips faster,
+   *   because the angular momentum set at take-off is kept.
+   */
+  flip: number;
+  flipRate: number;
+  roll: number;
+  rollRate: number;
+  airTilt: { x: number; y: number; z: number; w: number };
+  tight: number;
   /** Grab being held now, or null. */
   grab: GrabName | null;
   /** Seconds the current grab has been held. */
@@ -469,6 +502,12 @@ export function createRider(x: number, y: number, z: number, heading: number, di
     spin: 0,
     spinRate: 0,
     takeoffStance: 1,
+    flip: 0,
+    flipRate: 0,
+    roll: 0,
+    rollRate: 0,
+    airTilt: { x: 0, y: 0, z: 0, w: 1 },
+    tight: 0,
     grab: null,
     grabTime: 0,
     bestGrab: null,

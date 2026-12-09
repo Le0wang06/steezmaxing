@@ -178,6 +178,26 @@ describe('RiderFrame', () => {
     expect(view.rider.heading).toBeCloseTo(3.1 + 0.25 * shortWay, 12);
   });
 
+  it('blends the air tilt as a rotation: unit length, the short way round, keeping w', () => {
+    const r = createRider(0, 0, 0, 0);
+    r.mode = 'air';
+    const half = (deg: number) => (deg * Math.PI) / 360;
+    // 170 degrees of flip about x, then 190 degrees stored as the equivalent -q (w < 0).
+    r.airTilt = { x: Math.sin(half(170)), y: 0, z: 0, w: Math.cos(half(170)) };
+    const view = new RiderFrame(r);
+    view.build(r, 1, 0);
+    view.remember(r);
+    r.airTilt = { x: -Math.sin(half(190)), y: 0, z: 0, w: -Math.cos(half(190)) };
+    view.build(r, 0.5, 1 / 144);
+    const q = view.rider.airTilt;
+    expect(Math.hypot(q.x, q.y, q.z, q.w)).toBeCloseTo(1, 12);
+    // Halfway between 170 and 190 degrees is 180: x = +-1, w = 0, not a swing back through 0 degrees.
+    expect(Math.abs(q.x)).toBeCloseTo(1, 6);
+    expect(q.w).toBeCloseTo(0, 6);
+    view.build(r, 1, 1 / 144);
+    expect(view.rider.airTilt.w).toBeCloseTo(r.airTilt.w, 12);
+  });
+
   it('takes signs, sides and reset clocks from the latest step', () => {
     const r = createRider(0, 0, 0, 0);
     r.sinceLand = 2;
