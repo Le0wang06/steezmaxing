@@ -5,6 +5,7 @@
 // the terrain along its edges (the bump is zero there) and stands a few centimetres above it.
 
 import { BufferAttribute, BufferGeometry, Color, Group, Mesh, MeshStandardMaterial } from 'three';
+import { BIG_AIR } from './bigAir.ts';
 import { KickerSet, kickerDelta, type Kicker, type KickerGround } from './kickers.ts';
 
 /** Metres between mesh rows along the ramp and across the top, and along the tail. */
@@ -17,11 +18,43 @@ const LIFT_M = 0.03;
 const NORMAL_SPAN_M = 7.5;
 
 export const KICKER_SNOW = new Color('#e8ecf3');
+/** Big air: rows along the deck and landing, metres; the dye lines (blue, as parks spray them) and their half width. */
+const BIG_STEP_M = 1;
+const DYE = new Color('#1f5fd6');
+const DYE_HALF_M = 0.22;
 /** The mesh fades out where the bump is lower than this, so it melts into the terrain at its edges instead of ending in a seam, metres. */
 const FADE_FROM_M = 0.02;
 const FADE_TO_M = 0.4;
 
+/**
+ * A big air's dye lines, as u (metres from the ramp's start): the lip, the knuckle (where the deck rolls over),
+ * and two lines across the landing where flights of 2 s and 3 s come down (or the steepest point, if a 3 s air
+ * does not land soft there). Each is drawn as a band DYE_HALF_M either side.
+ */
+function dyeLines(k: Kicker): number[] {
+  const p = k.bigAir;
+  if (!p) return [];
+  const out = [k.rampLen - DYE_HALF_M, k.rampLen + p.knuckleM];
+  out.push(k.rampLen + (Number.isFinite(p.land2sM) ? p.land2sM : p.capM * 0.75));
+  out.push(k.rampLen + (Number.isFinite(p.land3sM) ? p.land3sM : p.capM));
+  return out;
+}
+
+/** The dye colour (as a factor on the snow colour) at (u, v), or null for plain snow. */
+function dyeAt(k: Kicker, lines: readonly number[], u: number, v: number): Color | null {
+  const p = k.bigAir;
+  if (!p) return null;
+  // The lip band sits on the ramp side of the lip only, so the backside wall stays white.
+  if (u >= k.rampLen - 2 * DYE_HALF_M - 1e-6 && u <= k.rampLen - 1e-3) return DYE;
+  for (let i = 1; i < lines.length; i++) if (Math.abs(u - (lines[i] ?? 0)) <= DYE_HALF_M + 1e-6) return DYE;
+  // Side lines along the edges of the top, from the knuckle to the steepest point of the landing.
+  const edge = BIG_AIR.topShare * k.halfWidth;
+  if (u >= k.rampLen + p.knuckleM && u <= k.rampLen + p.capM && Math.abs(Math.abs(v) - edge) < 0.26) return DYE;
+  return null;
+}
+
 function rows(k: Kicker): number[] {
+  if (k.bigAir) return bigAirRows(k);
   const out: number[] = [];
   for (let u = 0; u < k.rampLen - 1e-6; u += RAMP_STEP_M) out.push(u);
   // The lip is two rows a hair apart: the top of the ramp and the top of the step down behind it (the wall between
@@ -30,6 +63,17 @@ function rows(k: Kicker): number[] {
   for (let u = k.rampLen + TAIL_STEP_M; u < k.rampLen + k.tailLen - 1e-6; u += TAIL_STEP_M) out.push(u);
   out.push(k.rampLen + k.tailLen);
   return out;
+}
+
+function bigAirRows(k: Kicker): number[] {
+  const out: number[] = [];
+  for (let u = 0; u < k.rampLen - 2 * DYE_HALF_M - 1e-6; u += RAMP_STEP_M) out.push(u);
+  out.push(k.rampLen - 2 * DYE_HALF_M, k.rampLen - 1e-3, k.rampLen);
+  for (let u = k.rampLen + BIG_STEP_M; u < k.rampLen + k.tailLen - 1e-6; u += BIG_STEP_M) out.push(u);
+  out.push(k.rampLen + k.tailLen);
+  // Crisp dye bands: a row at each edge of every band (and just outside it, so the colour does not smear into the snow).
+  for (const line of dyeLines(k).slice(1)) out.push(line - DYE_HALF_M - 0.02, line - DYE_HALF_M, line + DYE_HALF_M, line + DYE_HALF_M + 0.02);
+  return [...new Set(out.filter((u) => u >= 0 && u <= k.rampLen + k.tailLen))].sort((a, b) => a - b);
 }
 
 function columns(k: Kicker): number[] {
@@ -49,6 +93,7 @@ export function kickerGeometry(k: Kicker, ground: KickerGround): BufferGeometry 
   const colors = new Float32Array(us.length * vs.length * 4);
   let c = 0;
   const n = { x: 0, y: 1, z: 0 };
+  const lines = dyeLines(k);
   let w = 0;
   for (const u of us) {
     for (const v of vs) {
@@ -59,7 +104,10 @@ export function kickerGeometry(k: Kicker, ground: KickerGround): BufferGeometry 
       const base = ground.heightAt(x, z);
       const delta = kickerDelta(k, x, z);
       const fade = Math.min(1, Math.max(0, (delta - FADE_FROM_M) / (FADE_TO_M - FADE_FROM_M)));
-      colors[c] = colors[c + 1] = colors[c + 2] = 1;
+      const dye = dyeAt(k, lines, u, v);
+      colors[c] = dye ? dye.r / KICKER_SNOW.r : 1;
+      colors[c + 1] = dye ? dye.g / KICKER_SNOW.g : 1;
+      colors[c + 2] = dye ? dye.b / KICKER_SNOW.b : 1;
       colors[c + 3] = fade * fade * (3 - 2 * fade);
       c += 4;
       positions[w] = x;

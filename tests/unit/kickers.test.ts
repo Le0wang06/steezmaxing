@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Autopilot, AIR_TRICKS, trickFor } from '../../src/physics/autopilot.ts';
 import { buildCourse, type Course } from '../../src/gameplay/course.ts';
-import { KICKER, KickerSet, kickerDelta, kickerFrame, placeKickers, type Kicker } from '../../src/environment/kickers.ts';
+import { KICKER, KickerSet, kickerDelta, kickerFrame, kickerKind, placeKickers, type Kicker } from '../../src/environment/kickers.ts';
 import { RaceRun, RULES } from '../../src/gameplay/run.ts';
 import { GameSim, SIM_DT } from '../../src/physics/sim.ts';
 import { Heightmap } from '../../src/terrain/heightmap.ts';
@@ -44,11 +44,13 @@ function distanceToLine(course: Course, x: number, z: number): number {
 }
 
 describe('kicker placement', () => {
-  it('puts two to four kickers on a course, in order along it, never within 300 m of each other', () => {
+  it('puts two to four kickers and at most one big air on a course, in order along it, never within 300 m of each other', () => {
     const { hm, course } = setup();
     const set = placeKickers(course, hm);
-    expect(set.count).toBeGreaterThanOrEqual(KICKER.minCount);
-    expect(set.count).toBeLessThanOrEqual(KICKER.maxCount);
+    const kickers = set.list.filter((k) => kickerKind(k) === 'kicker');
+    expect(kickers.length).toBeGreaterThanOrEqual(KICKER.minCount);
+    expect(kickers.length).toBeLessThanOrEqual(KICKER.maxCount);
+    expect(set.list.filter((k) => kickerKind(k) === 'bigAir').length).toBeLessThanOrEqual(1);
     set.list.forEach((k, i) => {
       expect(k.index).toBe(i);
       if (i > 0) expect(k.s - (set.list[i - 1]?.s ?? 0)).toBeGreaterThanOrEqual(KICKER.minSpacingM);
@@ -65,7 +67,7 @@ describe('kicker placement', () => {
     const { hm, course } = setup();
     const set = placeKickers(course, hm);
     expect(KICKER.landingLenM).toBeGreaterThanOrEqual(25);
-    for (const k of set.list) {
+    for (const k of set.list.filter((q) => kickerKind(q) === 'kicker')) {
       expect(k.approachDeg).toBeGreaterThanOrEqual(7);
       expect(k.approachDeg).toBeLessThanOrEqual(34);
       // Re-measure the landing window from the ground and the kicker itself.

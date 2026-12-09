@@ -19,6 +19,7 @@
 
 import type { Course } from '../gameplay/course.ts';
 import { ridePath } from '../physics/ridePath.ts';
+import { BIG_AIR, buildProfile, dragAtAltitude, profileAt, profileLength, rampFor, type BigAirProfile } from './bigAir.ts';
 
 export const KICKER = {
   /** Length of the curved ramp, metres. */
@@ -57,6 +58,9 @@ export const KICKER = {
   lastClearM: 200,
 } as const;
 
+/** A kicker, or the course's one big-air jump (src/environment/bigAir.ts). */
+export type KickerKind = 'kicker' | 'bigAir';
+
 /** One kicker: the lip centre on the natural ground and the way it faces. */
 export interface Kicker {
   readonly index: number;
@@ -78,11 +82,21 @@ export interface Kicker {
   readonly landingDeg: number;
   /** Placement tier (0 = every rule met in full, up to 2 = relaxed). */
   readonly tier: number;
+  /** What it is; absent means 'kicker'. Other systems tell the big air apart with `kickerKind`. */
+  readonly kind?: KickerKind;
+  /** A big air's deck, knuckle, landing and run-out behind the lip (only on kind 'bigAir'). */
+  readonly bigAir?: BigAirProfile;
 }
 
-/** Ground the placement may ask about. */
+/** The kind of a kicker ('kicker' when it does not say). */
+export function kickerKind(k: Kicker): KickerKind {
+  return k.kind ?? 'kicker';
+}
+
+/** Ground the placement may ask about. With `normalAt` (the terrain's smoothed normal, which the physics tilts) a big air's lip is pitched exactly. */
 export interface KickerGround {
   heightAt(x: number, z: number): number;
+  normalAt?(x: number, z: number, out: { x: number; y: number; z: number }): { x: number; y: number; z: number };
 }
 
 /** Trees the placement must keep out of a footprint. */
@@ -114,6 +128,15 @@ function tailAt(k: Kicker, u: number): { y: number; m: number } {
 /** The bump along the travel direction at u metres from the start of the ramp: its height and slope. */
 function profile(k: Kicker, u: number): { y: number; m: number } {
   if (u <= 0 || u >= k.rampLen + k.tailLen) return { y: 0, m: 0 };
+  if (k.bigAir) {
+    // A big air: a parabola up to the lip (constant curvature, the lip pitched at BIG_AIR.takeoffDeg), then the built profile.
+    if (u < k.rampLen) {
+      const t = u / k.rampLen;
+      return { y: k.height * t * t, m: (2 * k.height * t) / k.rampLen };
+    }
+    const p = profileAt(k.bigAir, u - k.rampLen);
+    return { y: p.build, m: p.slope };
+  }
   // A sharp lip: the ramp's slope turns into the tail's in one step. The physics decides to leave the snow
   // from the surface under the rider and a few metres ahead, so a rounded lip would hide the edge from it.
   return u < k.rampLen ? rampAt(k, u) : tailAt(k, u);
@@ -129,19 +152,23 @@ export function kickerRiseSlope(k: Kicker, u: number): number {
   return profile(k, u).m;
 }
 
+const topShareOf = (k: Kicker): number => (k.bigAir ? BIG_AIR.topShare : KICKER.topShare);
+
 /** Across the kicker: 1 on the top, easing to 0 at the half width. */
 export function kickerAcross(k: Kicker, v: number): number {
   const a = Math.abs(v) / k.halfWidth;
-  if (a <= KICKER.topShare) return 1;
+  const top = topShareOf(k);
+  if (a <= top) return 1;
   if (a >= 1) return 0;
-  return smooth((a - KICKER.topShare) / (1 - KICKER.topShare));
+  return smooth((a - top) / (1 - top));
 }
 
 function acrossSlope(k: Kicker, v: number): number {
   const a = Math.abs(v) / k.halfWidth;
-  if (a <= KICKER.topShare || a >= 1) return 0;
-  const w = (a - KICKER.topShare) / (1 - KICKER.topShare);
-  return ((-0.5 * Math.PI * Math.sin(Math.PI * w)) / ((1 - KICKER.topShare) * k.halfWidth)) * Math.sign(v);
+  const top = topShareOf(k);
+  if (a <= top || a >= 1) return 0;
+  const w = (a - top) / (1 - top);
+  return ((-0.5 * Math.PI * Math.sin(Math.PI * w)) / ((1 - top) * k.halfWidth)) * Math.sign(v);
 }
 
 /** Position of a world point in a kicker's frame: u along the travel direction from the ramp's start, v to the right of it. */
@@ -165,7 +192,12 @@ export class KickerSet {
 
   constructor(list: readonly Kicker[]) {
     this.list = list;
-    this.reach = KICKER.rampLenM + KICKER.tailLenM + KICKER.halfWidthM + 2;
+    this.reach = list.reduce((r, k) => Math.max(r, k.rampLen + k.tailLen + k.halfWidth + 2), KICKER.rampLenM + KICKER.tailLenM + KICKER.halfWidthM + 2);
+  }
+
+  /** The course's big air, or null. */
+  get bigAir(): Kicker | null {
+    return this.list.find((k) => k.bigAir) ?? null;
   }
 
   get count(): number {
@@ -204,6 +236,10 @@ export class KickerSet {
       if (Math.abs(x - k.x) > this.reach || Math.abs(z - k.z) > this.reach) continue;
       const { u, v } = kickerFrame(k, x, z);
       if (u <= 0 || u >= k.rampLen + k.tailLen || Math.abs(v) >= k.halfWidth) continue;
+      if (k.bigAir && u >= k.rampLen) {
+        bigAirNormal(k, k.bigAir, u - k.rampLen, v, n);
+        return;
+      }
       const f = kickerRise(k, u);
       const g = kickerAcross(k, v);
       const du = kickerRiseSlope(k, u) * g;
@@ -248,6 +284,32 @@ export class KickerSet {
     }
     return best;
   }
+}
+
+/**
+ * The normal behind a big air's lip. The built surface is the design (heights relative to the lip), so along the axis
+ * its slope is the profile's own, not the terrain's smoothed slope plus a bump: on the top that slope replaces the
+ * terrain's along the axis, fading back to the terrain's where the snow thins out to the sides and at the run-out.
+ */
+function bigAirNormal(k: Kicker, p: BigAirProfile, u: number, v: number, n: { x: number; y: number; z: number }): void {
+  const at = profileAt(p, u);
+  const a = kickerAcross(k, v);
+  const ny = Math.max(n.y, 1e-4);
+  const hx = -n.x / ny;
+  const hz = -n.z / ny;
+  const along = hx * k.dirX + hz * k.dirZ;
+  const across = -hx * k.dirZ + hz * k.dirX;
+  const w = a * Math.min(1, at.build);
+  // Where the snow is thin the terrain's slope plus the bump's; where it is built up, the design's slope.
+  const bump = (profileAt(p, u + 0.25).build - profileAt(p, Math.max(0, u - 0.25)).build) / (u >= 0.25 ? 0.5 : 0.25 + u);
+  const du = (1 - w) * (along + bump * a) + w * at.slope;
+  const dv = across + at.build * acrossSlope(k, v);
+  const ex = du * k.dirX - dv * k.dirZ;
+  const ez = du * k.dirZ + dv * k.dirX;
+  const len = Math.hypot(ex, 1, ez);
+  n.x = -ex / len;
+  n.y = 1 / len;
+  n.z = -ez / len;
 }
 
 /** The exact-normal zone starts this far before a kicker's ramp (the physics looks up to about 7 m ahead of the rider), metres. */
@@ -325,8 +387,8 @@ function pathFrame(course: Course, path: ReadonlyArray<{ x: number; z: number }>
 function distanceToLine(course: Course, s: number, x: number, z: number): number {
   let best = Infinity;
   for (const p of course.line) {
-    if (p.s < s - 140) continue;
-    if (p.s > s + 140) break;
+    if (p.s < s - 200) continue;
+    if (p.s > s + 200) break;
     const d = Math.hypot(p.x - x, p.z - z);
     if (d < best) best = d;
   }
@@ -336,7 +398,7 @@ function distanceToLine(course: Course, s: number, x: number, z: number): number
 /** True when the footprint of a kicker (ramp, lip and tail, with a margin) is free of trees and inside the cleared corridor. */
 function footprintClear(course: Course, site: KickerSite | null, k: Kicker): boolean {
   const step = 3;
-  const u0 = -KICKER.rampLenM - 2;
+  const u0 = -k.rampLen - 2;
   const u1 = k.tailLen + 5;
   const w = k.halfWidth + 2;
   for (let t = u0; t <= u1; t += step) {
@@ -417,6 +479,95 @@ function evaluate(
   return { kicker: { ...kicker, landingDeg: landing }, score };
 }
 
+/** Natural slope (deg) over the 30 m before a ramp of length `ramp`, how far the approach strays from a straight line, and the worst tilt across. */
+function siteShape(at: (t: number, v?: number) => number, ramp: number): { approach: number; rough: number; cross: number } {
+  const from = -ramp - 30;
+  const approach = Math.atan((at(from) - at(-ramp)) / 30) / DEG;
+  let rough = 0;
+  for (let t = from; t <= 0; t += 3) {
+    const line = at(from) + ((at(0) - at(from)) * (t - from)) / -from;
+    rough = Math.max(rough, Math.abs(at(t) - line));
+  }
+  let cross = 0;
+  for (const t of [-6, 0, 12, 24, 40]) cross = Math.max(cross, Math.abs(Math.atan((at(t, 5) - at(t, -5)) / 10) / DEG));
+  return { approach, rough, cross };
+}
+
+/**
+ * A big air with its lip at s, or null where the ground does not allow one. The lip is pitched at
+ * BIG_AIR.takeoffDeg over the terrain's own smoothed slope there (what the physics tilts), the designed landing
+ * is laid behind it and blended into the real ground, and the flights over what was built must give at least
+ * BIG_AIR.minAirS of soft air.
+ */
+function evaluateBigAir(
+  course: Course,
+  ground: KickerGround,
+  site: KickerSite | null,
+  s: number,
+  frame: { x: number; z: number; dx: number; dz: number },
+): Candidate | null {
+  const { x, z, dx, dz } = frame;
+  const at = (t: number, v = 0): number => ground.heightAt(x + dx * t - dz * v, z + dz * t + dx * v);
+  const lipGround = at(0);
+  if (!(lipGround > 2)) return null;
+  const shape = siteShape(at, 10);
+  if (shape.approach < BIG_AIR.approachMinDeg || shape.approach > BIG_AIR.approachMaxDeg) return null;
+  if (shape.rough > BIG_AIR.roughM || shape.cross > BIG_AIR.crossMaxDeg) return null;
+  // The terrain's slope along the axis at the lip, as the physics reads it (the smoothed normal), or from the heights.
+  let pitch: number;
+  if (ground.normalAt) {
+    const n = ground.normalAt(x - dx * 0.3, z - dz * 0.3, { x: 0, y: 1, z: 0 });
+    pitch = -(n.x * dx + n.z * dz) / Math.max(1e-6, n.y);
+  } else {
+    pitch = (at(7.5) - at(-7.5)) / 15;
+  }
+  const ramp = rampFor(pitch);
+  if (!ramp) return null;
+  const lipY = lipGround + ramp.height;
+  const profile = buildProfile(lipY, BIG_AIR.takeoffDeg, (u) => at(u), dragAtAltitude(lipY));
+  if (!profile || profile.designAir < BIG_AIR.minAirS || profile.designSpeed > BIG_AIR.maxDesignMps) return null;
+  const tailLen = profileLength(profile);
+  const span0 = s - ramp.length - BIG_AIR.gateClearBeforeM;
+  const span1 = s + tailLen + BIG_AIR.gateClearAfterM;
+  if (course.gates.some((g) => g.s >= span0 && g.s <= span1)) return null;
+  if (s + tailLen > course.length - 60) return null;
+  const kicker: Kicker = {
+    index: 0,
+    x,
+    z,
+    y: lipGround,
+    dirX: dx,
+    dirZ: dz,
+    s,
+    rampLen: ramp.length,
+    height: ramp.height,
+    tailLen,
+    halfWidth: BIG_AIR.halfWidthM,
+    approachDeg: shape.approach,
+    landingDeg: BIG_AIR.landingMaxDeg,
+    tier: 0,
+    kind: 'bigAir',
+    bigAir: profile,
+  };
+  if (!footprintClear(course, site, kicker)) return null;
+  // Best: about 2.5 s of air, the least snow to build, a straight approach.
+  const score = -Math.abs(profile.designAir - 2.5) * 4 - profile.maxBuild * 0.5 - shape.rough - shape.cross * 0.05;
+  return { kicker, score };
+}
+
+/** The course's one big air: the best site along the line (a lip every 10 m), or null where none fits. */
+export function placeBigAir(course: Course, ground: KickerGround, site: KickerSite | null = null): Kicker | null {
+  const path = ridePath(course);
+  let best: Candidate | null = null;
+  for (let s = KICKER.firstLipM; s <= course.length - KICKER.lastClearM; s += 10) {
+    const frame = pathFrame(course, path, s);
+    if (!frame) continue;
+    const c = evaluateBigAir(course, ground, site, s, frame);
+    if (c && (!best || c.score > best.score)) best = c;
+  }
+  return best?.kicker ?? null;
+}
+
 /**
  * Places the kickers of a course: two to four, spread down its length, each on the ridden line
  * between two gates where the real ground allows a jump (a moderate slope, a clear landing at
@@ -429,6 +580,8 @@ export function placeKickers(course: Course, ground: KickerGround, site: KickerS
   const to = course.length - KICKER.lastClearM;
   if (to - from < 200) return NO_KICKERS;
   const want = Math.max(KICKER.minCount, Math.min(KICKER.maxCount, Math.floor(course.length / KICKER.perMetres)));
+  // The big air first (it needs the most of the ground); the kickers keep their spacing from it.
+  const big = placeBigAir(course, ground, site);
 
   // Candidate lips every 10 m that leave every gate clear, each scored at the loosest tier it passes.
   const found: Array<Candidate & { tier: number }> = [];
@@ -436,6 +589,7 @@ export function placeKickers(course: Course, ground: KickerGround, site: KickerS
     const span0 = s - KICKER.rampLenM - KICKER.gateClearBeforeM;
     const span1 = s + KICKER.tailLenM + KICKER.gateClearAfterM;
     if (course.gates.some((g) => g.s >= span0 && g.s <= span1)) continue;
+    if (big && Math.abs(s - big.s) < KICKER.minSpacingM) continue;
     const frame = pathFrame(course, path, s);
     if (!frame) continue;
     for (let t = 0; t < TIERS.length; t++) {
@@ -446,7 +600,7 @@ export function placeKickers(course: Course, ground: KickerGround, site: KickerS
       }
     }
   }
-  if (found.length === 0) return NO_KICKERS;
+  if (found.length === 0) return big ? new KickerSet([big]) : NO_KICKERS;
 
   const chosen: Array<Candidate & { tier: number }> = [];
   const spaced = (c: Candidate): boolean => chosen.every((o) => Math.abs(o.kicker.s - c.kicker.s) >= KICKER.minSpacingM);
@@ -465,14 +619,17 @@ export function placeKickers(course: Course, ground: KickerGround, site: KickerS
   }
   chosen.sort((a, b) => a.kicker.s - b.kicker.s);
 
-  // Number them in order along the course and give each its size; the size changes the ramp height, so
+  // Give each kicker its size by its number among the kickers; the size changes the ramp height, so
   // the landing is re-checked and a size that no longer fits falls back to the smallest.
-  const out: Kicker[] = [];
+  const sized: Kicker[] = [];
   for (const c of chosen) {
-    const index = out.length;
+    const index = sized.length;
     const frame = pathFrame(course, path, c.kicker.s);
     const again = frame ? evaluate(course, ground, site, c.kicker.s, frame, index, c.kicker.tier) : null;
-    out.push(again?.kicker ?? { ...c.kicker, index, height: c.kicker.height });
+    sized.push(again?.kicker ?? { ...c.kicker, index, height: c.kicker.height });
   }
-  return new KickerSet(out);
+  // Then number them all, the big air included, in order along the course.
+  const all = big ? [...sized, big] : sized;
+  all.sort((a, b) => a.s - b.s);
+  return new KickerSet(all.map((k, index) => ({ ...k, index })));
 }
