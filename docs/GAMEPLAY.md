@@ -213,11 +213,22 @@ tape, so a recorded run replays exactly.
 
 ### Camera (`src/camera/camera.ts`, `CAMERA`)
 
-- **Chase view** (default): behind the direction of travel, further back and
-  higher with speed. The field of view opens from 60 to 69 degrees by
-  100 km/h and goes no further. The view banks a little with a carve.
+- **Chase view** (default): behind the direction of travel, sized so the
+  rider is a quarter of the frame tall (270 px of a 1080p frame) at every
+  speed from standing to 130 km/h. The eye sits on a boom behind the chest,
+  15 degrees above the snow line from under the rider to under the eye, so a
+  steep slope or a steep landing never pushes it up and away. The boom's
+  length is worked out each frame from the field of view, for a rider in a
+  half crouch: a tuck draws the rider a little shorter (about 0.22 of the
+  frame) and a riding stance a little taller (about 0.29), and the camera does
+  not move for either. The view banks a little with a carve.
+- **Speed** shows without shrinking the rider: the field of view opens from 60
+  to 67 degrees by 130 km/h while the boom shortens to match, the boom drops
+  to 10 degrees over the snow by 130 km/h, and from 75 km/h a small rattle
+  turns the view about the rider (the world shakes, the rider stays put).
 - **In the air** it follows the arc and, from 1.2 s before touchdown, pitches
-  towards where the rider will land, keeping the rider in the frame.
+  towards where the rider will land, keeping the rider in the frame, and
+  eases back to the rider over the last moments so the landing is seen.
 - **In a crash** it holds the line it had, eases back 1.6 m and up 0.8 m, and
   turns no faster than 0.9 rad/s, however the rider tumbles.
 - **Terrain:** the camera keeps 1 m from the snow under and around it (0.9 m
@@ -225,9 +236,9 @@ tape, so a recorded run replays exactly.
   plane needs, and rises to keep the rider in sight over a ridge.
 - **First-person** (C): at head height over the board, looking down the
   travel line; it rolls with the lean and looks to the landing in the air.
-- **Shake** on hard landings and crashes. It has a 0 to 1 scale, and it's off
-  when the system asks for reduced motion, which also halves the roll and the
-  speed widening. Settings set these through `setCameraOptions({ view, shake,
+- **Shake** on hard landings and crashes, and the speed rattle. They share a
+  0 to 1 scale, and both are off when the system asks for reduced motion,
+  which also halves the roll and the speed widening. Settings set these through `setCameraOptions({ view, shake,
   reducedMotion })`; until reduced motion is set there, it follows the system
   preference.
 
