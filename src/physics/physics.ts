@@ -189,6 +189,11 @@ export interface RiderState {
 }
 
 export const PHYS = {
+  /**
+   * Height of the centre of mass above the feet (m): the pivot the air tilt turns the drawn rider about
+   * (phase 2 tricks contract, docs/INTERFACES.md). A standing-height estimate; physics (04) may refine it.
+   */
+  comHeight: 0.85,
   gravity: 9.81,
   /** Rider and gear (kg): what air drag pushes against. */
   mass: 80,
