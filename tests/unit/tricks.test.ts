@@ -25,10 +25,13 @@ describe('trick names and points', () => {
       const scorer = new TrickScorer();
       scorer.rider = () => ({ discipline: c.discipline, takeoffStance: c.stance });
       const call = scorer.handle(c.event);
+      // A fresh scorer: every trick but a Straight Air is new this run, and pays the new-trick bonus on top.
+      const paid = c.points + (c.name === 'Straight Air' ? 0 : SCORING.newTrickBonus);
       expect(call?.trick).toBe(c.name);
-      expect(call?.points).toBe(c.points);
+      expect(call?.points).toBe(paid);
+      expect(call?.isNew).toBe(c.name !== 'Straight Air');
       expect(call?.tone).toBe(c.event.clean ? 'good' : 'info');
-      expect(scorer.score).toBe(c.points);
+      expect(scorer.score).toBe(paid);
     },
   );
 
@@ -122,8 +125,8 @@ describe('trick names and points', () => {
       const c = scorer.handle(e);
       if (c) run.trick(c.points, c.trick ?? c.text);
     }
-    // The second trick is new this run (SCORING.newFactor), then the combo's x1.5.
-    expect(run.result().bestTrick).toEqual({ name: 'Cab Double Cork 1080 Melon', points: Math.round(Math.round(9027 * SCORING.newFactor) * 1.5) });
+    // The second trick is new this run (+SCORING.newTrickBonus), then the combo's x1.5.
+    expect(run.result().bestTrick).toEqual({ name: 'Cab Double Cork 1080 Melon', points: Math.round((9162 + SCORING.newTrickBonus) * 1.5) });
   });
 });
 
@@ -152,7 +155,7 @@ describe('ghost tapes with pitch', () => {
   });
 
   it('saves and loads a pitch tape, and drops tapes from physics version 4', () => {
-    expect(PHYSICS_VERSION).toBe(6);
+    expect(PHYSICS_VERSION).toBe(7);
     const storage = new MemoryStorage();
     const tape = new InputTape();
     tape.record({ steer: 0, tuck: false, brake: false, jump: false, pitch: -0.5 });

@@ -11,7 +11,7 @@ import type { StorageLike } from './records.ts';
 
 export const GHOST_KEY_PREFIX = 'steez:ghost:v1:';
 /** Bump when the rider physics changes in a way that alters a replayed run. */
-export const PHYSICS_VERSION = 6;
+export const PHYSICS_VERSION = 7;
 /** Longest run kept, in steps (10 minutes at 120 Hz). */
 const MAX_STEPS = 72_000;
 

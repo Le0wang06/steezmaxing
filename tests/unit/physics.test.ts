@@ -939,12 +939,14 @@ describe('scoring', () => {
     const call = scorer.handle({ type: 'land', clean: true, spinDeg: 360, airTime: 1, switched: false, offsetDeg: 14, grab: null, grabTime: 0, impact: 3 });
     expect(call?.trick).toBe('360');
     expect(call?.text).toMatch(/^CLEAN · 360 \+/);
-    expect(scorer.score).toBe(Math.round((250 + 60) * 1.5));
+    // The first landing of a name in a run is new: the new-trick bonus on top.
+    expect(scorer.score).toBe(Math.round((250 + 60) * 1.5) + SCORING.newTrickBonus);
     expect(scorer.handle({ type: 'crash', reason: 'misaligned', airTime: 1, spinDeg: 270 })?.text).toBe('Wipeout');
     expect(scorer.handle({ type: 'land', clean: true, spinDeg: 0, airTime: 0.1, switched: false, offsetDeg: 0, grab: null, grabTime: 0, impact: 1 })).toBeNull();
     const grabbed = scorer.handle({ type: 'land', clean: true, spinDeg: 360, airTime: 1.2, switched: false, offsetDeg: 14, grab: 'indy', grabTime: 0.6, impact: 4 });
     expect(grabbed?.trick).toBe('360 Indy');
-    // The same 360 again (a repeat, whatever the grab) but a name not landed yet: both variety factors.
-    expect(grabbed?.points).toBe(Math.round((250 + 72 + grabPoints(0.6)) * 1.5 * SCORING.repeatFactor * SCORING.newFactor));
+    // The same 360 again (a repeat, whatever the grab) but a name not landed yet: the repeat factor, then the new bonus.
+    expect(grabbed?.points).toBe(Math.round((250 + 72 + grabPoints(0.6)) * 1.5 * SCORING.repeatFactor) + SCORING.newTrickBonus);
+    expect(grabbed?.isNew).toBe(true);
   });
 });

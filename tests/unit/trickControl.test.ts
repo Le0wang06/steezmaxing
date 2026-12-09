@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { flipTierOf, PHYS, spinTierOf, TRICK, type LandingMode, type RiderState } from '../../src/physics/physics.ts';
 import { airReadout, createAirReadout, tierLabel } from '../../src/gameplay/airReadout.ts';
-import { charged, KICKERS, NOTHING, ride, type Held, type KickerSpec, type RideResult } from './trickRig.ts';
+import { nameTrick } from '../../src/gameplay/tricks.ts';
+import { charged, DT, KICKERS, NOTHING, ride, ROLL_OFF, type Held, type KickerSpec, type RideResult } from './trickRig.ts';
 
 // Trick control (docs/PHYSICS.md, "Trick control"): the wind-up picks a tier, the take-off throws the rate that lands
 // it, the air holds, extends or checks it, and the landing magnetism eases the last degrees within honest limits.
@@ -107,12 +108,15 @@ describe('trick control: flips and corks', () => {
 
 describe('trick control: input feel', () => {
   for (const mode of ASSISTS) {
-    it(`${mode}: a tap never makes more than a 180, on the ramp or in the air`, () => {
+    it(`${mode}: a tap on the ramp is a 180; in the air ${mode === 'auto' ? 'it commits the largest spin the air allows' : 'it is a 180'}`, () => {
       for (const k of KICKERS) {
         const tapWind = landed(ride(k, charged((s) => ({ steer: s.windup === 0 ? 1 : 0, pitch: 0 })), mode));
         expect(tapWind.spinDeg).toBe(180);
         const tapAir = landed(ride(k, charged(() => ({ steer: 0, pitch: 0 }), (s) => ({ ...NOTHING, steer: s.airTime > 0.1 && s.airTime < 0.12 ? 1 : 0 })), mode));
-        expect(tapAir.spinDeg).toBeLessThanOrEqual(180);
+        expect(tapAir.clean, k.name).toBe(true);
+        if (mode === 'assisted') expect(tapAir.spinDeg).toBe(180);
+        // Auto: the largest tier the hold pace still finishes TRICK.spotLeadMinS early, from the air left at the tap.
+        else expect(tapAir.spinDeg, k.name).toBeGreaterThanOrEqual(k.name === 'small' ? 180 : 360);
       }
     });
 
@@ -211,12 +215,20 @@ describe('trick control: landing magnetism and honest grading', () => {
     expect(Math.abs(assistedKnocked.rider.heading - assistedBase.rider.heading) / DEG).toBeLessThan(5);
   });
 
-  it('a late check (countering in the last third of a second) lands short and sketchy in assisted, not in auto', () => {
-    const k = KICKERS[0] as KickerSpec;
-    const late = (s: RiderState): Held => ({ ...NOTHING, steer: s.landEta < 0.35 ? -1 : 0 });
-    const assisted = ride(k, charged(windSpin(2), late), 'assisted');
+  it('a late check (countering with a third of a half turn left) lands short and sketchy in assisted, not in auto', () => {
+    const k = KICKERS[1] as KickerSpec;
+    // Held from the moment the spin has 120 degrees or less to go: too late to take the tier off.
+    const late = () => {
+      let checking = false;
+      return (s: RiderState): Held => {
+        if (s.spinTarget !== 0 && Math.abs(s.spinTarget - (s.spin + s.spinAlign)) < 120 * DEG) checking = true;
+        return { ...NOTHING, steer: checking ? -1 : 0 };
+      };
+    };
+    const assisted = ride(k, charged(windSpin(2), late()), 'assisted');
     expect(assisted.land === null || !assisted.land.clean).toBe(true);
-    const auto = landed(ride(k, charged(windSpin(2), late), 'auto'));
+    const auto = landed(ride(k, charged(windSpin(2), late()), 'auto'));
+    expect(auto.spinDeg).toBe(360);
     expect(auto.clean).toBe(true);
   });
 
@@ -329,5 +341,152 @@ describe('trick control: the readout says the commitment', () => {
       'manual',
     );
     expect(plans.size).toBe(0);
+  });
+});
+
+describe('trick control: the Riders Republic feel (fun/tricks)', () => {
+  const [AIR12, AIR15] = ROLL_OFF as [KickerSpec, KickerSpec];
+  const holdD = (grab: boolean) => (ph: 'approach' | 'air'): Held => (ph === 'air' ? { ...NOTHING, steer: 1, grab } : NOTHING);
+
+  it('the roll-off kickers give 1.2 and 1.5 s of air with no pop', () => {
+    expect(ride(AIR12, () => NOTHING).airTime).toBeCloseTo(1.2, 1);
+    expect(ride(AIR15, () => NOTHING).airTime).toBeCloseTo(1.5, 1);
+  });
+
+  it("a fresh player's hold D + J off a 1.2 s kicker lands a clean 360 Indy in assisted (and auto)", () => {
+    for (const mode of ASSISTS) {
+      const l = landed(ride(AIR12, holdD(true), mode));
+      expect(l.spinDeg, mode).toBe(360);
+      expect(l.grab).toBe('indy');
+      expect(l.clean, mode).toBe(true);
+      expect(nameTrick(l, { discipline: 'snowboard', takeoffStance: 1 }).name).toMatch(/ 360 Indy$/);
+    }
+  });
+
+  it('holding A/D from the take-off spins a 360 on 1.2 s of air and a 540 on 1.5 s', () => {
+    for (const mode of ASSISTS) {
+      expect(landed(ride(AIR12, holdD(false), mode)).spinDeg, mode).toBe(360);
+      const l = landed(ride(AIR15, holdD(false), mode));
+      expect(l.spinDeg, mode).toBe(540);
+      expect(l.clean).toBe(true);
+    }
+  });
+
+  it('the rotation spins at 420 deg/s or more and finishes at least 0.35 s before touchdown, then spots the landing', () => {
+    const rides: [string, RideResult][] = [];
+    for (const mode of ASSISTS) {
+      rides.push([`${mode} hold D 1.2 s`, ride(AIR12, holdD(false), mode)]);
+      rides.push([`${mode} hold D 1.5 s`, ride(AIR15, holdD(false), mode)]);
+      rides.push([`${mode} hold D + J 1.2 s`, ride(AIR12, holdD(true), mode)]);
+      for (const k of KICKERS.slice(1)) rides.push([`${mode} wound 360 ${k.name}`, ride(k, charged(windSpin(2)), mode)]);
+    }
+    for (const [label, r] of rides) {
+      landed(r);
+      expect(r.peakSpinDps, label).toBeGreaterThanOrEqual(420 - 1e-6);
+      expect(r.airTime - r.spinEndS, label).toBeGreaterThanOrEqual(TRICK.spotLeadMinS);
+      expect(r.spinDoneAtTouchdown, label).toBe(true);
+      expect(r.spottingAtTouchdown, label).toBeGreaterThan(0.9);
+    }
+    // The cap: no spin ever runs faster than PHYS.spinRate (690 deg/s).
+    expect(Math.max(...rides.map(([, r]) => r.peakSpinDps))).toBeLessThanOrEqual(PHYS.spinRate / DEG + 1e-6);
+  });
+
+  it('the rider state says when the spin is done and how far the rider has opened up to spot the landing', () => {
+    const seen: { done: boolean; spotting: number }[] = [];
+    ride(AIR12, (ph, s) => {
+      if (ph === 'air') seen.push({ done: s.spinDone, spotting: s.spotting });
+      return holdD(false)(ph);
+    });
+    // Turning at first, done and spotting by the end; spotting stays 0..1.
+    expect(seen[5]?.done).toBe(false);
+    expect(seen[5]?.spotting).toBe(0);
+    expect(seen.at(-1)?.done).toBe(true);
+    for (const v of seen) {
+      expect(v.spotting).toBeGreaterThanOrEqual(0);
+      expect(v.spotting).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('no input path gives 0 degrees for a real tap (one with half a second of air left)', () => {
+    for (const mode of ASSISTS) {
+      for (const k of [...KICKERS, ...ROLL_OFF]) {
+        const air = ride(k, () => NOTHING).airTime;
+        for (let t0 = 0.02; air - t0 >= 0.5; t0 += 0.1) {
+          // A tap: the key down for a tenth of a second, from the lip with no wind-up.
+          const r = ride(k, (ph, s) => (ph === 'air' ? { ...NOTHING, steer: s.airTime >= t0 && s.airTime < t0 + 0.1 ? 1 : 0 } : NOTHING), mode);
+          expect(landed(r).spinDeg, `${mode} ${k.name} tap at ${t0.toFixed(2)} s`).toBeGreaterThanOrEqual(180);
+        }
+        // A tap on the ramp while the ollie charges is a 180 too.
+        expect(landed(ride(k, charged((s) => ({ steer: s.windup === 0 ? 1 : 0, pitch: 0 })), mode)).spinDeg).toBe(180);
+      }
+    }
+  });
+
+  it('auto rescues 85 degrees of error without a crash; assisted eases 45 (and a slow trim) and no further', () => {
+    expect(TRICK.magnetDeg).toEqual({ auto: 90, assisted: 45, manual: 0 });
+    // The plan aimed short just after the take-off (the study's test), on the spin or the backflip.
+    const short = (deg: number, flip: boolean) => {
+      let done = false;
+      return charged(flip ? windFlip(1, -1) : windSpin(2), (s) => {
+        if (!done && s.airTime > 0.05) {
+          done = true;
+          if (flip) s.flipTarget = Math.sign(s.flipTarget) * (Math.abs(s.flipTarget) - deg * DEG);
+          else s.spinTarget = Math.sign(s.spinTarget) * (Math.abs(s.spinTarget) - deg * DEG);
+        }
+        return NOTHING;
+      });
+    };
+    /** A late body throw: the board knocked `deg` round its spin `eta` seconds out. */
+    const knocked = (deg: number, eta = 0.4) => {
+      let done = false;
+      return charged(windSpin(2), (s) => {
+        if (!done && s.landEta <= eta) {
+          done = true;
+          s.heading += deg * DEG;
+          s.spin += deg * DEG;
+        }
+        return NOTHING;
+      });
+    };
+    for (const k of [KICKERS[1] as KickerSpec, KICKERS[2] as KickerSpec]) {
+      for (const flip of [false, true]) {
+        const r = ride(k, short(85, flip), 'auto');
+        expect(r.crash, `${k.name} ${flip ? 'flip' : 'spin'} 85 short`).toBeNull();
+        expect(r.land).not.toBeNull();
+      }
+      const late = ride(k, knocked(85), 'auto');
+      expect(late.crash, `${k.name} knocked 85`).toBeNull();
+      expect(late.land?.spinDeg).toBe(360);
+    }
+    // Assisted: 40 short still lands clean, 85 does not, nor 85 knocked a quarter second out (the window trim is slow).
+    const big = KICKERS[2] as KickerSpec;
+    expect(landed(ride(big, short(40, false), 'assisted')).clean).toBe(true);
+    const miss = ride(big, short(85, false), 'assisted');
+    expect(miss.land === null || !miss.land.clean).toBe(true);
+    const missLate = ride(big, knocked(85, 0.25), 'assisted');
+    expect(missLate.land === null || !missLate.land.clean).toBe(true);
+  });
+
+  it('auto: tap A/D in the air for the largest spin the air allows, add J for a 360 Indy', () => {
+    const tapD = (grab: boolean) => (ph: 'approach' | 'air', s: RiderState): Held =>
+      ph === 'air' ? { ...NOTHING, steer: s.airTime < 0.1 ? 1 : 0, grab } : NOTHING;
+    const l12 = landed(ride(AIR12, tapD(true), 'auto'));
+    expect(nameTrick(l12, { discipline: 'snowboard', takeoffStance: 1 }).name).toMatch(/ 360 Indy$/);
+    expect(l12.clean).toBe(true);
+    const l15 = landed(ride(AIR15, tapD(false), 'auto'));
+    expect(l15.spinDeg).toBe(540);
+    expect(l15.clean).toBe(true);
+  });
+
+  it('a grab held to touchdown: the assists let go TRICK.grabReleaseS early and land clean; manual holds on and pays for it', () => {
+    for (const mode of ASSISTS) {
+      const r = ride(AIR15, holdD(true), mode);
+      const l = landed(r);
+      expect(r.airTime - r.grabEndS, mode).toBeGreaterThanOrEqual(TRICK.grabReleaseS - 2 * DT);
+      expect(l.clean, mode).toBe(true);
+    }
+    const manual = ride(AIR15, holdD(true), 'manual');
+    expect(manual.airTime - manual.grabEndS).toBeLessThan(2 * DT);
+    expect(manual.land === null || !manual.land.clean).toBe(true);
   });
 });

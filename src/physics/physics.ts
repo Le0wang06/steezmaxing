@@ -143,6 +143,16 @@ export type RiderEvent =
        */
       smooth?: number;
       timing?: number;
+      /**
+       * Set by the trick scorer (game systems, src/gameplay/tricks.ts) as GameSim.step hands the event on, for the HUD
+       * and the game feel; the physics never sets them. `grade`: perfect, clean or sketchy. `perfectChain`: perfect
+       * landings in a row this run, this one included, 1 to 5 (held at 5), 0 when this one was not perfect. `isNew`:
+       * the first landing of this trick's name this run (it paid SCORING.newTrickBonus). Absent when the landing was
+       * no trick (a bump with no rotation or grab).
+       */
+      grade?: 'perfect' | 'clean' | 'sketchy';
+      perfectChain?: number;
+      isNew?: boolean;
     }
   | {
       type: 'crash';
@@ -314,8 +324,10 @@ export interface RiderState {
    * `trickSteer`, `trickPitch`: the side the steer and pitch were held last step in the air (-1, 0, +1): a fresh press
    *   is a change of side.
    * `popLate`: seconds left in which a let-go ollie still pops after riding off a lip while charging.
-   * `rotEffort`: rad/s of rotation rate changed in the air so far (corrections); `popTiming`: the pop's timing for
-   *   the style score (the land event's `timing`).
+   * `rotEffort`: corrections made in the air so far, for the style score. Under Auto and Assisted it is radians: what
+   *   the landing magnetism eased, what a counter took off a committed target, and the rate a held check removed (the
+   *   plan's own speeding up and stopping is not a correction); under Manual and the raw model, rad/s of rate changed.
+   *   `popTiming`: the pop's timing for the style score (the land event's `timing`).
    * `shifty`: radians the board is twisted off the spin right now (a shifty: legs against shoulders, no spin of its
    *   own; it is in the heading, not in `spin`); `tweakSpin`, `tweakFlip`: the side of a shifty or a poke under way
    *   (-1, 0, +1) and `tweakSpinLeft`, `tweakFlipLeft` the seconds it is held for at least.
@@ -336,6 +348,14 @@ export interface RiderState {
   tweakFlip: number;
   tweakSpinLeft: number;
   tweakFlipLeft: number;
+  /**
+   * For the animator (docs/PHYSICS.md, "Trick control"). `spinDone`: in the air, the spin has stopped (under Auto and
+   * Assisted, on the half turn it was committed to; false while it still turns, and on the snow). `spotting`: 0..1, how
+   * far the rider has opened up to spot the landing: it rises once every rotation has stopped and no grab is held
+   * (Auto and Assisted let a grab go TRICK.grabReleaseS before touchdown), at TRICK.spottingRate. 0 on the snow.
+   */
+  spinDone: boolean;
+  spotting: number;
 }
 
 export const PHYS = {
@@ -822,13 +842,33 @@ export const TRICK = {
   /** A steer or pitch past this in the air is a held direction. */
   intentMin: 0.15,
   /**
-   * How fast the rider can change a rotation in the air (rad/s^2, times Tuning.airControl): pulling the arms or knees in
-   * and out (the rate changes by the inertia ratio in about a tenth of a second) and turning the board against the
-   * upper body. Auto gets autoAuthority times as much.
+   * How fast the rider can change a rotation in the air under Auto and Assisted (rad/s^2, times Tuning.airControl):
+   * throwing the shoulders into a spin, then opening up to stop it. The spin starts and stops in about an eighth of a
+   * second, the flip in about a quarter. Auto gets autoAuthority times as much. Manual's steer and pitch push the rate
+   * directly, at manualAccel. In the landing magnetism's window (the last magnetS) the plan only brakes at full
+   * authority; starting, speeding up or turning back a rotation there is a trim, at windowTrimAccel (the old in-air trim).
    */
-  spinTrimAccel: 9,
-  flipTrimAccel: 9,
+  spinAccel: 80,
+  flipAccel: 30,
+  manualAccel: 9,
+  windowTrimAccel: 9,
   autoAuthority: 1.5,
+  /**
+   * Front-loaded rotation (the Riders Republic study: about 420 degrees a second, done 0.35 to 0.8 s before touchdown,
+   * then the rider floats and spots the landing). A committed spin turns at least spinMinRate (7.33 rad/s, 420 degrees
+   * a second) and at most PHYS.spinRate (690); each rotation is planned to stop spotLeadS before the predicted touchdown
+   * (a wound tier too big for that spins flat out and lands late), and a held key only carries a spin on to a tier it
+   * can still stop spotLeadMinS before touchdown.
+   */
+  spinMinRate: (420 * Math.PI) / 180,
+  spotLeadS: 0.45,
+  spotLeadMinS: 0.35,
+  /**
+   * A spin held in the air turns at holdSpinRate at least (573 degrees a second), and the hold carries it on to the next
+   * half turn only while that pace can still stop there spotLeadMinS before touchdown: held from the take-off, a 360 on
+   * 1.2 s of air and a 540 on 1.5 s.
+   */
+  holdSpinRate: 10,
   /** A tier counts as reachable only within this share of the most the rotation could still turn (the plan's margin). */
   reachMargin: 0.85,
   /** A held spin keeps its target at least this far (rad) ahead of the board; a held flip half a turn ahead. */
@@ -848,9 +888,17 @@ export const TRICK = {
    * by at most magnetDeg in all and only when it is within magnetDeg of it (degrees, per landing mode). It leaves an
    * error under magnetMinDeg alone: the plan is already tracking it, and the two would fight.
    */
-  magnetS: 0.25,
-  magnetDeg: { auto: 45, assisted: 25, manual: 0 } as Readonly<Record<LandingMode, number>>,
+  magnetS: 0.4,
+  magnetDeg: { auto: 90, assisted: 45, manual: 0 } as Readonly<Record<LandingMode, number>>,
   magnetMinDeg: 3,
+  /** Auto: a flip or roll this close to a whole turn at touchdown (degrees, short or over) lands sketchy, never a crash. */
+  autoSaveDeg: 90,
+  /** Auto and Assisted let go of a held grab this long before the predicted touchdown (s), and hold none after it. */
+  grabReleaseS: 0.4,
+  /** How fast `spotting` follows the rider opening up (1/s). */
+  spottingRate: 8,
+  /** A rotation slower than this (rad/s) has stopped (`spinDone`, `spotting`). */
+  doneRate: 0.5,
   /** Manual: the air a wind-up's tiers are thrown for (s); longer or shorter air is the rider's to make up. */
   manualAirS: 1.2,
   /** A grab pressed in the air holds at least this long (s), so a tap is still a grab. */
@@ -861,6 +909,12 @@ export const TRICK = {
   latePopTiming: 0.75,
   rollOffTiming: 0.5,
 } as const;
+
+/** A planned rotation this close to its target (rad, a quarter of a degree) has arrived: the plan stops asking for more. */
+const ROTATION_DONE = (0.25 * Math.PI) / 180;
+/** "Up to" a magnetism or save limit includes the limit itself: half a degree of slack for the arithmetic (degrees, rad). */
+const LIMIT_SLACK_DEG = 0.5;
+const MAGNET_SLACK = (LIMIT_SLACK_DEG * Math.PI) / 180;
 
 /** The spin tier (half turns, 0 to TRICK.spinTiers) a spin wind-up (-1..1) asks for: any wind-up at all is a 180. */
 export function spinTierOf(windup: number): number {
@@ -984,6 +1038,8 @@ export function createRider(x: number, y: number, z: number, heading: number, di
     tweakFlip: 0,
     tweakSpinLeft: 0,
     tweakFlipLeft: 0,
+    spinDone: false,
+    spotting: 0,
   };
 }
 
@@ -1910,7 +1966,9 @@ function beginAir(
   s.trickPitch = Math.abs(pitch) > TRICK.intentMin ? Math.sign(pitch) : 0;
   s.popLate = s.assist !== null && chargingOff ? TRICK.popBufferS : 0;
   if (s.popLate > 0) s.popCharge = charge;
-  if (s.assist !== null) planTakeoff(s, windup, flipWindup, steer, ground, p);
+  s.spinDone = false;
+  s.spotting = 0;
+  if (s.assist !== null) planTakeoff(s, windup, flipWindup, steer, ground, p, t);
   events.push({ type: 'takeoff', ollie, speed: speedOf(s), nollie, charge, pumped: s.pumped });
   s.pumped = 0;
 }
@@ -1963,7 +2021,7 @@ function airTimeAhead(ground: Ground, x: number, y: number, z: number, vx: numbe
  * lip's own rotation into the legs. Manual plans nothing: the wind-up throws a rate in proportion (a full one the
  * fastest), and the rider has to have judged the air.
  */
-function planTakeoff(s: RiderState, windup: number, flipWindup: number, steer: number, ground: Ground, p: Phys): void {
+function planTakeoff(s: RiderState, windup: number, flipWindup: number, steer: number, ground: Ground, p: Phys, t: Tuning): void {
   const air = airTimeAhead(ground, s.pos.x, s.pos.y, s.pos.z, s.vel.x, s.vel.y, s.vel.z, p.gravity);
   s.landEta = air;
   s.rollRate = 0;
@@ -1983,15 +2041,40 @@ function planTakeoff(s: RiderState, windup: number, flipWindup: number, steer: n
     tier = 1;
     dir = Math.sign(steer);
   }
+  // The wind-up is the skilled path: it may commit anything the fastest spin can turn by touchdown. A tier that leaves
+  // time to stop TRICK.spotLeadS early is front-loaded (rotationRate); a bigger one spins flat out and lands late.
   while (tier > 0 && tier * Math.PI > PHYS.spinRate * te) tier--;
   const travel = Math.atan2(s.vel.z, s.vel.x);
   s.spinAlign = Math.hypot(s.vel.x, s.vel.z) > 1 ? wrapAngle(2 * (s.heading - travel)) / 2 : 0;
   s.spinTarget = tier > 0 ? dir * tier * Math.PI : 0;
-  s.spinRate = te > 0 ? Math.max(-PHYS.spinRate, Math.min(PHYS.spinRate, (s.spinTarget - s.spinAlign) / te)) : 0;
+  // The lip throws the spin at its cruising rate at once (no spin-up): front-loaded, it stops TRICK.spotLeadS early.
+  const spinAccel = TRICK.spinAccel * t.airControl;
+  s.spinRate = tier > 0 ? rotationRate(s.spinTarget - s.spinAlign, te, TRICK.spinMinRate, PHYS.spinRate, spinAccel, 0) : 0;
   let flips = flipTierOf(flipWindup);
   while (flips > 0 && flips * 2 * Math.PI > PHYS.flipRate * te) flips--;
   s.flipTarget = flips > 0 ? Math.sign(flipWindup) * flips * 2 * Math.PI : 0;
-  s.flipRate = te > 0 ? s.flipTarget / te : 0;
+  s.flipRate = flips > 0 ? rotationRate(s.flipTarget, te, 0, PHYS.flipRate, TRICK.flipAccel * t.airControl, 0) : 0;
+}
+
+/**
+ * The rate (rad/s, signed) a front-loaded rotation wants with `remaining` radians still to turn and `time` seconds to
+ * touchdown: the steady rate that covers it and stops (at `accel`) TRICK.spotLeadS before touchdown, at least `minRate`
+ * and at most `maxRate`, never faster than it can still stop on the target from; but at least what reaching the target
+ * by touchdown needs, so a rotation short of time lands still turning rather than short. In the air the stop is taken
+ * in steps of `dt` (it never asks for more than the rest in one step; 0 at the take-off: no step cap), and the last
+ * ROTATION_DONE radians are left alone.
+ */
+function rotationRate(remaining: number, time: number, minRate: number, maxRate: number, accel: number, dt: number): number {
+  const d = Math.abs(remaining);
+  if (d < ROTATION_DONE) return 0;
+  const span = time - TRICK.spotLeadS;
+  // Cover d in span with a stop at the end: d = v span - v^2 / (2 accel).
+  const disc = span * span - (2 * d) / accel;
+  let cruise = span > 1e-3 && disc >= 0 ? accel * (span - Math.sqrt(disc)) : maxRate;
+  cruise = Math.max(minRate, Math.min(maxRate, cruise));
+  const stopping = Math.min(Math.sqrt(2 * accel * d), dt > 0 ? d / dt : Infinity);
+  const late = d / Math.max(dt > 0 ? dt : 1e-3, time);
+  return Math.sign(remaining) * Math.min(maxRate, Math.max(Math.min(cruise, stopping), late));
 }
 
 /**
@@ -2039,9 +2122,11 @@ function stepAir(
   }
 
   // Grabs: held from the press until release; holding one steadies the spin. Under a trick assist a grab shows at
-  // once and holds at least TRICK.grabMinHoldS, so a tap of the key is still a grab.
+  // once and holds at least TRICK.grabMinHoldS, so a tap of the key is still a grab. Auto and Assisted let it go
+  // TRICK.grabReleaseS before the predicted touchdown (and take none after), so the rider opens up for the landing.
+  const letGo = (s.assist === 'auto' || s.assist === 'assisted') && s.landEta > 0 && s.landEta < TRICK.grabReleaseS;
   const grabHeld = s.assist !== null && s.grab !== null && s.grabTime < TRICK.grabMinHoldS;
-  if (input.grab || grabHeld) {
+  if ((input.grab || grabHeld) && !letGo) {
     if (s.grab === null) {
       s.grab = grabFor(input, s.discipline);
       s.grabTime = 0;
@@ -2076,8 +2161,16 @@ function stepAir(
   const flipBefore = s.flipRate;
   if (s.assist !== null) assistedAir(s, steer, pitch, input, toLand, dt, t);
   else rawAir(s, steer, pitch, pushing, spinGain0, flipGain0, input, toLand, dt, p, t);
-  // Style: every change of rate in the air is a correction.
-  s.rotEffort += Math.abs(s.spinRate - spinBefore) + Math.abs(s.flipRate - flipBefore);
+  // Style: with no plan (Manual, the raw model) every change of rate in the air is a correction; Auto and Assisted
+  // count their corrections in assistedAir.
+  if (s.assist === null || s.assist === 'manual') s.rotEffort += Math.abs(s.spinRate - spinBefore) + Math.abs(s.flipRate - flipBefore);
+  // For the animator: the spin has stopped (on its target, under a plan), and the rider opens up to spot the landing
+  // once every rotation has stopped and no grab is held.
+  const planned = s.assist === 'auto' || s.assist === 'assisted';
+  const spinStill = Math.abs(s.spinRate) < TRICK.doneRate;
+  s.spinDone = planned ? spinStill && Math.abs(s.spinTarget - (s.spin + s.spinAlign)) < (TRICK.magnetMinDeg * Math.PI) / 180 : spinStill;
+  const opened = s.spinDone && Math.abs(s.flipRate) < TRICK.doneRate && Math.abs(s.rollRate) < TRICK.doneRate && s.grab === null;
+  s.spotting = approach(s.spotting, opened ? 1 : 0, TRICK.spottingRate, dt);
   setAirTilt(s);
   const upAfter = 1 - 2 * (s.airTilt.x * s.airTilt.x + s.airTilt.z * s.airTilt.z);
   if (upBefore >= 0 && upAfter < 0) s.inversions++;
@@ -2105,7 +2198,10 @@ function stepAir(
   const headUp = PHYS.headAbovePivot + (PHYS.headAbovePivotTight - PHYS.headAbovePivot) * s.tight;
   const hx = s.pos.x + headUp * up.x;
   const hz = s.pos.z + headUp * up.z;
-  const headDown = up.y < 0.2 && s.pos.y + c + headUp * up.y <= ground.heightAt(hx, hz);
+  // Auto saves a flip or roll that comes round within TRICK.autoSaveDeg of a whole turn: the rider gets the board under
+  // them (sketchy at worst), so the head does not plant either.
+  const autoSave = s.assist === 'auto' && offTurnDeg(s.flip) <= TRICK.autoSaveDeg + LIMIT_SLACK_DEG && offTurnDeg(s.roll) <= TRICK.autoSaveDeg + LIMIT_SLACK_DEG;
+  const headDown = !autoSave && up.y < 0.2 && s.pos.y + c + headUp * up.y <= ground.heightAt(hx, hz);
   // In the first moments off the snow the board swings with the take-off's rotation close to the lip it left;
   // only the feet count then, so a flip thrown off the lip cannot touch the ramp behind it. A ramp still rising
   // under a rider who left it a step early (the take-off reads half a metre ahead) does not count as a landing
@@ -2162,14 +2258,17 @@ function stepAir(
   // The board's own nose decides the heading it lands on (a half-turn flip with a half-turn roll faces it round).
   const nose = boardNose(s, scratchNose);
   if (Math.hypot(nose.x, nose.z) > 0.3) s.heading = Math.atan2(nose.z, nose.x);
-  const uprightErr = uprightErrorDeg(up, n);
+  // Auto's save lands anything it covers no worse than the edge of sketchy: upright and across the line alike.
+  const uprightRaw = uprightErrorDeg(up, n);
+  const uprightErr = autoSave ? Math.min(uprightRaw, t.uprightCrashDeg) : uprightRaw;
   const vn = dot(s.vel, n);
   const impact = Math.max(0, -vn);
   const tx = s.vel.x - n.x * vn;
   const ty = s.vel.y - n.y * vn;
   const tz = s.vel.z - n.z * vn;
   const tSpeed = Math.hypot(tx, ty, tz);
-  const offset = tSpeed > 1 ? boardOffsetDeg(s.heading, tx, tz) : 0;
+  const offsetRaw = tSpeed > 1 ? boardOffsetDeg(s.heading, tx, tz) : 0;
+  const offset = s.assist === 'auto' ? Math.min(offsetRaw, t.crashYawDeg) : offsetRaw;
   const grab = s.bestGrabTime >= PHYS.minGrabTime ? s.bestGrab : null;
   const grabTime = grab ? s.bestGrabTime : 0;
   const stillGrabbing = s.grab !== null;
@@ -2192,9 +2291,10 @@ function stepAir(
     return;
   }
 
-  // Lined up (still holding the grab at touchdown halves the tolerance) and upright to the slope is clean; between
-  // clean and a crash it is sketchy.
-  const yawClean = t.cleanLandingDeg * (stillGrabbing ? 0.5 : 1);
+  // Lined up and upright to the slope is clean; between clean and a crash it is sketchy. Still holding the grab at
+  // touchdown halves the yaw tolerance with no plan (Manual, the raw model); Auto and Assisted let go of it in time.
+  const halveForGrab = stillGrabbing && s.assist !== 'auto' && s.assist !== 'assisted';
+  const yawClean = t.cleanLandingDeg * (halveForGrab ? 0.5 : 1);
   const clean = offset <= yawClean && uprightErr <= t.uprightCleanDeg;
   // Past softImpact the landing is hard: the board wobbles.
   const hardness = Math.max(0, Math.min(1, (impact - t.softImpact) / Math.max(0.1, t.crashImpact - t.softImpact)));
@@ -2238,7 +2338,7 @@ function stepAir(
     spinDeg,
     airTime,
     switched: stanceNow !== s.takeoffStance,
-    offsetDeg: offset,
+    offsetDeg: offsetRaw,
     grab,
     grabTime,
     impact,
@@ -2370,10 +2470,13 @@ function rawAir(
 
 /**
  * Where a held direction moves one rotation's target (trick control, docs/PHYSICS.md). Angles are in tier space (a
- * whole number of `step`s is landable). Held the way the rotation turns (or with nothing turning yet), the target stays
- * at least `ahead` in front of the rotation, and a fresh press asks for one tier more; only tiers the rotation can still
- * reach count. Held against it, the target comes back to the tier nearest to where the hardest check would stop it.
- * `tweak` is the held side when the press could not move the target (a shifty or a poke), else 0.
+ * whole number of `step`s is landable). Held the way the rotation turns (or with nothing turning yet), the target goes
+ * on to the tier at least `ahead` in front of the rotation while that tier is within `paced` of it (the spin's hold
+ * pace; null: anything the rotation can still reach by touchdown). A fresh press asks for one tier more, anything it can
+ * still reach by touchdown, so a tap always turns at least a half turn when there is air for one; in Auto (`auto`) a
+ * fresh press asks straight away for the largest tier the hold pace allows. Held against the rotation, the target comes
+ * back to the tier nearest to where the hardest check would stop it. `tweak` is the held side when the press could not
+ * move the target (a shifty or a poke), else 0.
  */
 function retarget(
   angle: number,
@@ -2386,17 +2489,27 @@ function retarget(
   maxRate: number,
   step: number,
   ahead: number,
+  paced: number | null,
+  auto: boolean,
 ): { target: number; tweak: number } {
   if (dir === 0) return { target, tweak: 0 };
   const turning = target !== 0 ? Math.sign(target) : Math.abs(rate) > 0.5 ? Math.sign(rate) : dir;
   if (dir === turning) {
     const a = dir * angle;
     const g = dir * target;
-    let want = Math.max(g, step * Math.ceil((a + ahead) / step - 1e-9));
-    if (fresh) want = Math.max(want, g + step);
-    const reach = maxTravel(dir * rate, time, accel, maxRate) * TRICK.reachMargin;
-    while (want > g && want - a > reach) want -= step;
-    return want > g ? { target: dir * want, tweak: 0 } : { target, tweak: dir };
+    const fast = a + maxTravel(dir * rate, time, accel, maxRate) * TRICK.reachMargin;
+    const held = paced === null ? fast : Math.min(fast, a + paced);
+    let want = g;
+    const next = step * Math.ceil((a + ahead) / step - 1e-9);
+    if (next <= held) want = Math.max(want, next);
+    if (fresh) {
+      let more = auto ? Math.max(g + step, step * Math.floor(held / step + 1e-9)) : g + step;
+      while (more > g && more > fast) more -= step;
+      want = Math.max(want, more);
+    }
+    // A press that moved nothing shows as a shifty or a poke: a fresh one at once, a held one once the rotation has
+    // nearly come round (a held key mid-spin is the hold pace, not a tweak).
+    return want > g ? { target: dir * want, tweak: 0 } : { target, tweak: fresh || g - a < step / 4 ? dir : 0 };
   }
   const a = turning * angle;
   const g = turning * target;
@@ -2421,39 +2534,80 @@ function reachableTarget(angle: number, rate: number, target: number, time: numb
 }
 
 /**
+ * Where a planned rotation (Auto, Assisted) will be at touchdown, `toLand` seconds away, inside the magnetism's window
+ * (windowRate: it brakes at `brake`, speeds up or turns back only at `trim`). Held in a check it stops as hard as it
+ * can; turning away from its target it stops, then trims back; otherwise it gets to its target or as far as the trim
+ * carries it.
+ */
+function plannedEnd(angle: number, rate: number, target: number, checking: boolean, toLand: number, brake: number, trim: number, maxRate: number): number {
+  const d = target - angle;
+  const stopS = Math.abs(rate) / brake;
+  const stopAt = angle + Math.sign(rate) * Math.min(Math.abs(rate) * toLand, (rate * rate) / (2 * brake));
+  if (checking) return stopAt;
+  if (rate !== 0 && Math.sign(d) !== Math.sign(rate)) {
+    const back = target - stopAt;
+    return stopAt + Math.sign(back) * Math.min(Math.abs(back), maxTravel(0, toLand - stopS, trim, maxRate));
+  }
+  return angle + Math.sign(d) * Math.min(Math.abs(d), maxTravel(Math.abs(rate), toLand, trim, maxRate));
+}
+
+/**
+ * One step of a planned rate inside the magnetism's window: towards `want`, at `brake` while that only slows the
+ * rotation the way it turns (or stops it before turning back), at `trim` for anything else (starting it, speeding it up).
+ */
+function windowRate(rate: number, want: number, brake: number, trim: number, dt: number): number {
+  const slowing = rate !== 0 && (Math.sign(want) !== Math.sign(rate) || Math.abs(want) <= Math.abs(rate));
+  if (!slowing) return moveTowards(rate, want, trim, dt);
+  return moveTowards(rate, Math.sign(want) === Math.sign(rate) ? want : 0, brake, dt);
+}
+
+/** Radians a committed target came down by (a counter's cut, Auto stepping down): a correction for the style score. */
+function targetCut(before: number, after: number): number {
+  return Math.sign(before) === Math.sign(after) || after === 0 ? Math.max(0, Math.abs(before) - Math.abs(after)) : 0;
+}
+
+/**
  * The rotation for one air step under a trick assist (docs/PHYSICS.md, "Trick control"). Auto and Assisted track the
- * targets the take-off set and the held directions move: each step the rate moves, by at most the trim authority,
- * towards the rate that ends the rotation on its target at the predicted touchdown. Manual has no targets in the air:
- * the steer and pitch turn the rate directly. Then the landing magnetism (Auto and Assisted) eases the last degrees.
+ * targets the take-off set and the held directions move, front-loaded: each rotation turns at the rate that finishes it
+ * TRICK.spotLeadS before the predicted touchdown (rotationRate; a spin at TRICK.spinMinRate at least, TRICK.holdSpinRate
+ * while held), speeding up and stopping at TRICK.spinAccel / flipAccel, then the rider floats and spots the landing.
+ * Manual has no targets in the air: the steer and pitch turn the rate directly. Then the landing magnetism (Auto and
+ * Assisted) eases the last degrees, and re-aims the plan at the landable angle it eases onto so the two never fight.
  */
 function assistedAir(s: RiderState, steer: number, pitch: number, input: RiderInput, toLand: number, dt: number, t: Tuning): void {
   const mode = s.assist ?? 'assisted';
   const time = Math.max(dt, toLand);
-  const authority = t.airControl * (mode === 'auto' ? TRICK.autoAuthority : 1);
-  const aSpin = TRICK.spinTrimAccel * authority;
-  const aFlip = TRICK.flipTrimAccel * authority;
   const steerDir = Math.abs(steer) > TRICK.intentMin ? Math.sign(steer) : 0;
   const pitchDir = Math.abs(pitch) > TRICK.intentMin ? Math.sign(pitch) : 0;
   const freshSteer = steerDir !== 0 && steerDir !== s.trickSteer;
   const freshPitch = pitchDir !== 0 && pitchDir !== s.trickPitch;
   s.trickSteer = steerDir;
   s.trickPitch = pitchDir;
+  const authority = t.airControl * (mode === 'auto' ? TRICK.autoAuthority : 1);
+  const aSpin = TRICK.spinAccel * authority;
+  const aFlip = TRICK.flipAccel * authority;
+  // Assisted leaves the rotation to the rider: a counter too late to take a tier off checks the rotation for real
+  // (the plan does not fight it while held), so a late check lands short. Auto turns it into a counter-shifty.
+  let checkSpin = false;
+  let checkFlip = false;
   if (mode === 'manual') {
-    s.spinRate = Math.max(-PHYS.spinRate, Math.min(PHYS.spinRate, s.spinRate + steer * aSpin * dt));
-    s.flipRate = Math.max(-PHYS.flipRate, Math.min(PHYS.flipRate, s.flipRate + pitch * aFlip * dt));
+    const accel = TRICK.manualAccel * t.airControl;
+    s.spinRate = Math.max(-PHYS.spinRate, Math.min(PHYS.spinRate, s.spinRate + steer * accel * dt));
+    s.flipRate = Math.max(-PHYS.flipRate, Math.min(PHYS.flipRate, s.flipRate + pitch * accel * dt));
   } else {
     // The spin works in tier space: the board is lined up with the travel line whenever spin + spinAlign is a half turn.
     const spinAngle = s.spin + s.spinAlign;
-    const spin = retarget(spinAngle, s.spinRate, s.spinTarget, steerDir, freshSteer, time, aSpin, PHYS.spinRate, Math.PI, TRICK.spinHoldAhead);
-    const flip = retarget(s.flip, s.flipRate, s.flipTarget, pitchDir, freshPitch, time, aFlip, PHYS.flipRate, 2 * Math.PI, TRICK.flipHoldAhead);
+    // How far a held spin may still be carried: at the hold pace, stopping TRICK.spotLeadMinS before touchdown.
+    const paced = TRICK.holdSpinRate * Math.max(0, time - TRICK.spotLeadMinS - TRICK.holdSpinRate / (2 * aSpin));
+    const spin = retarget(spinAngle, s.spinRate, s.spinTarget, steerDir, freshSteer, time, aSpin, PHYS.spinRate, Math.PI, TRICK.spinHoldAhead, paced, mode === 'auto');
+    const flip = retarget(s.flip, s.flipRate, s.flipTarget, pitchDir, freshPitch, time, aFlip, PHYS.flipRate, 2 * Math.PI, TRICK.flipHoldAhead, null, false);
+    s.rotEffort += targetCut(s.spinTarget, spin.target) + targetCut(s.flipTarget, flip.target);
     s.spinTarget = spin.target;
     s.flipTarget = flip.target;
-    // Assisted leaves the rotation to the rider: a counter too late to take a tier off checks the rotation for real
-    // (the plan does not fight it while held), so a late check lands short. Auto turns it into a counter-shifty.
     const spinTurning = Math.sign(s.spinTarget || s.spinRate);
     const flipTurning = Math.sign(s.flipTarget || s.flipRate);
-    const checkSpin = mode === 'assisted' && spin.tweak !== 0 && spin.tweak === -spinTurning;
-    const checkFlip = mode === 'assisted' && flip.tweak !== 0 && flip.tweak === -flipTurning;
+    checkSpin = mode === 'assisted' && spin.tweak !== 0 && spin.tweak === -spinTurning;
+    checkFlip = mode === 'assisted' && flip.tweak !== 0 && flip.tweak === -flipTurning;
     if (spin.tweak !== 0 && !checkSpin) {
       s.tweakSpin = spin.tweak;
       s.tweakSpinLeft = Math.max(s.tweakSpinLeft, TRICK.tweakMinS);
@@ -2467,8 +2621,11 @@ function assistedAir(s: RiderState, steer: number, pitch: number, input: RiderIn
     if (s.tweakSpinLeft === 0) s.tweakSpin = 0;
     if (s.tweakFlipLeft === 0) s.tweakFlip = 0;
     if (mode === 'auto') {
-      s.spinTarget = reachableTarget(spinAngle, s.spinRate, s.spinTarget, time, aSpin, PHYS.spinRate, Math.PI);
-      s.flipTarget = reachableTarget(s.flip, s.flipRate, s.flipTarget, time, aFlip, PHYS.flipRate, 2 * Math.PI);
+      const spinReach = reachableTarget(spinAngle, s.spinRate, s.spinTarget, time, aSpin, PHYS.spinRate, Math.PI);
+      const flipReach = reachableTarget(s.flip, s.flipRate, s.flipTarget, time, aFlip, PHYS.flipRate, 2 * Math.PI);
+      s.rotEffort += targetCut(s.spinTarget, spinReach) + targetCut(s.flipTarget, flipReach);
+      s.spinTarget = spinReach;
+      s.flipTarget = flipReach;
     }
     // A press that moved no target still shows: a shifty or a poke, eased out before the magnetism's window. The
     // shifty twists the board without spinning the rider (the shoulders take the other way), so it is in the heading
@@ -2478,10 +2635,22 @@ function assistedAir(s: RiderState, steer: number, pitch: number, input: RiderIn
     s.heading += shifty - s.shifty;
     s.shifty = shifty;
     const flipAim = s.flipTarget + (s.tweakFlip * TRICK.pokeDeg * ease * Math.PI) / 180;
-    const spinNeed = Math.max(-PHYS.spinRate, Math.min(PHYS.spinRate, (s.spinTarget - spinAngle) / time));
-    const flipNeed = Math.max(-PHYS.flipRate, Math.min(PHYS.flipRate, (flipAim - s.flip) / time));
-    s.spinRate = moveTowards(s.spinRate, checkSpin ? 0 : spinNeed, aSpin, dt);
-    s.flipRate = moveTowards(s.flipRate, checkFlip ? 0 : flipNeed, aFlip, dt);
+    // Front-loaded: each rotation runs at the rate that stops it TRICK.spotLeadS before touchdown; a spin held the way
+    // it turns runs at the hold pace at least.
+    const spinHeld = steerDir !== 0 && steerDir === Math.sign(s.spinTarget);
+    // In the magnetism's window the plan only lets a rotation still turning run out onto its target: it never starts,
+    // speeds up or reverses one there, so a late miss is the magnetism's to ease, within its honest limit.
+    const spinWant = checkSpin ? 0 : rotationRate(s.spinTarget - spinAngle, time, spinHeld ? TRICK.holdSpinRate : TRICK.spinMinRate, PHYS.spinRate, aSpin, dt);
+    const flipWant = checkFlip ? 0 : rotationRate(flipAim - s.flip, time, 0, PHYS.flipRate, aFlip, dt);
+    // A held check is a correction: the spin the rider is fighting this step.
+    if (checkSpin) s.rotEffort += Math.abs(s.spinRate) * dt;
+    if (checkFlip) s.rotEffort += Math.abs(s.flipRate) * dt;
+    // In the magnetism's window the plan brakes at full authority but only trims otherwise (windowRate), so a late
+    // miss is mostly the magnetism's to ease, within its honest limit.
+    const trim = TRICK.windowTrimAccel * authority;
+    const window = toLand < TRICK.magnetS;
+    s.spinRate = window ? windowRate(s.spinRate, spinWant, aSpin, trim, dt) : moveTowards(s.spinRate, spinWant, aSpin, dt);
+    s.flipRate = window ? windowRate(s.flipRate, flipWant, aFlip, trim, dt) : moveTowards(s.flipRate, flipWant, aFlip, dt);
     const rollNeed = (2 * Math.PI * Math.round(s.roll / (2 * Math.PI)) - s.roll) / time;
     s.rollRate = moveTowards(s.rollRate, Math.max(-PHYS.flipRate, Math.min(PHYS.flipRate, rollNeed)), aFlip, dt);
   }
@@ -2499,24 +2668,51 @@ function assistedAir(s: RiderState, steer: number, pitch: number, input: RiderIn
 
   // Landing magnetism: over the last TRICK.magnetS the rotation eases onto the nearest landable angle (the board on the
   // travel line, forwards or switch; whole flips and rolls) where it will be at touchdown, by at most the mode's
-  // magnetDeg, and only when it is within that of it. Anything further off lands as it is: sketchy or a crash.
+  // magnetDeg, and only when it is within that of it. Anything further off lands as it is: sketchy or a crash. The plan
+  // is re-aimed at the same angle, so it helps rather than pulls back; what the magnetism eases is a correction.
   const magnet = (TRICK.magnetDeg[mode] * Math.PI) / 180;
   if (magnet > 0 && toLand < TRICK.magnetS) {
     const most = magnet * (dt / TRICK.magnetS);
     const deadband = (TRICK.magnetMinDeg * Math.PI) / 180;
-    const flipOff = s.flip + s.flipRate * toLand - 2 * Math.PI * Math.round((s.flip + s.flipRate * toLand) / (2 * Math.PI));
-    const rollOff = s.roll + s.rollRate * toLand - 2 * Math.PI * Math.round((s.roll + s.rollRate * toLand) / (2 * Math.PI));
-    if (Math.abs(flipOff) < magnet) s.flip -= Math.sign(flipOff) * Math.min(Math.max(0, Math.abs(flipOff) - deadband), most);
-    if (Math.abs(rollOff) < magnet) s.roll -= Math.sign(rollOff) * Math.min(Math.max(0, Math.abs(rollOff) - deadband), most);
+    const turn = 2 * Math.PI;
+    const trim = TRICK.windowTrimAccel * authority;
+    const flipEnd = plannedEnd(s.flip, s.flipRate, s.flipTarget, checkFlip, toLand, aFlip, trim, PHYS.flipRate);
+    const flipNear = turn * Math.round(flipEnd / turn);
+    const flipOff = flipEnd - flipNear;
+    if (Math.abs(flipOff) <= magnet + MAGNET_SLACK) {
+      const e = Math.sign(flipOff) * Math.min(Math.max(0, Math.abs(flipOff) - deadband), most);
+      s.flip -= e;
+      s.rotEffort += Math.abs(e);
+      s.flipTarget = flipNear;
+    }
+    const rollEnd = s.roll + s.rollRate * toLand;
+    const rollOff = rollEnd - turn * Math.round(rollEnd / turn);
+    if (Math.abs(rollOff) <= magnet + MAGNET_SLACK) {
+      const e = Math.sign(rollOff) * Math.min(Math.max(0, Math.abs(rollOff) - deadband), most);
+      s.roll -= e;
+      s.rotEffort += Math.abs(e);
+    }
     if (Math.hypot(s.vel.x, s.vel.z) > 1) {
-      const off = wrapAngle(2 * (s.heading - s.shifty + s.spinRate * toLand - Math.atan2(s.vel.z, s.vel.x))) / 2;
-      if (Math.abs(off) < magnet) {
-        const ease = Math.sign(off) * Math.min(Math.max(0, Math.abs(off) - deadband), most);
-        s.heading -= ease;
-        s.spin -= ease;
+      // The board's angle off the travel line at touchdown, folded onto -90..90 degrees. Heading less shifty less the
+      // travel line is the spin in tier space (spin + spinAlign), to a half turn, so a plan's end can stand in for it.
+      const spinAngle = s.spin + s.spinAlign;
+      const spinEnd = plannedEnd(spinAngle, s.spinRate, s.spinTarget, checkSpin, toLand, aSpin, trim, PHYS.spinRate);
+      const off = wrapAngle(2 * (s.heading - s.shifty + (spinEnd - spinAngle) - Math.atan2(s.vel.z, s.vel.x))) / 2;
+      if (Math.abs(off) <= magnet + MAGNET_SLACK) {
+        const e = Math.sign(off) * Math.min(Math.max(0, Math.abs(off) - deadband), most);
+        s.heading -= e;
+        s.spin -= e;
+        s.rotEffort += Math.abs(e);
+        if (mode !== 'manual') s.spinTarget = Math.PI * Math.round((spinEnd - off) / Math.PI);
       }
     }
   }
+}
+
+/** Degrees from a rotation (radians) to the nearest whole turn, 0..180. */
+function offTurnDeg(angle: number): number {
+  const turn = 2 * Math.PI;
+  return (Math.abs(angle - turn * Math.round(angle / turn)) * 180) / Math.PI;
 }
 
 /**
@@ -2557,6 +2753,8 @@ function clearAirRotation(s: RiderState): void {
   s.tweakFlip = 0;
   s.tweakSpinLeft = 0;
   s.tweakFlipLeft = 0;
+  s.spinDone = false;
+  s.spotting = 0;
   setAirTilt(s);
 }
 

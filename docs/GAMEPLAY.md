@@ -162,16 +162,18 @@ examples here are unchanged.
 | Spin | 180 = 100, 360 = 250, 540 = 450, 720 = 700, 1080 = 1,350, 1440 = 2,200 (25 x n x (n + 3) for n half turns) |
 | Inversions | 800 x n(n + 1)/2: one 800, two 2,400, three 4,800 |
 | Air | 60 a second, from 0.35 s |
-| Grab | 100 for a 0.2 s hold, up to 280 at a second |
+| Grab | 100 for a 0.2 s hold, and 150 more for every 0.4 s held: 250 at 0.4 s, 400 at 0.8 s, 550 at 1.2 s |
 | Difficulty | x1.25 for a spin and a flip together (cork, rodeo, misty), x1.2 from switch |
 | Landing | perfect x1.75, clean x1.5, clean but hard x1.2, sketchy x1, sketchy and hard x0.8 |
 
-**Landing grade** (`landingGrade`): the physics says whether a landing is clean. A clean landing that is
-also soft (not `hard`) and within 8 degrees of the travel line is **perfect**; any other clean one is
-**clean**; the rest are **sketchy**. The callout says which ("Perfect landing" in gold, "Sketchy" in red).
+**Landing grade** (`landingGrade`): the physics says whether a landing is clean. A clean landing within 8
+degrees of the travel line and no harder than 10.2 m/s into the slope (`SCORING.perfectMaxImpact`; the
+physics' `hard` flag starts at 6.95 m/s, which an ordinary big-kicker landing passes) is **perfect**; any
+other clean one is **clean**; the rest are **sketchy**. An event with no impact reading falls back to `hard`. The callout says which ("Perfect landing" in gold, "Sketchy" in red).
 A wipeout after a spin says what was being tried ("board not lined up · going for a 360").
 
-The examples below are clean (not perfect) landings, the first trick of a run. So a backflip (1,308 with 1.2 s of air, clean) pays more than a flat 720 (1,158), a double
+The examples below are clean (not perfect) landings, the trick's own points (its first landing in a run
+pays +300 on top, "New trick" below). So a backflip (1,308 with 1.2 s of air, clean) pays more than a flat 720 (1,158), a double
 backflip (3,708) more than a flat 1440 (3,408), and a Backside Double Cork 1260 (7,916) more than
 three times a flat 1080 (2,133). The full table of example events, names and points is the test
 data in `tests/unit/trickCases.ts`, checked by `tests/unit/tricks.test.ts`.
@@ -183,11 +185,12 @@ Every air trick's score comes apart into parts the callout shows:
 | Part | What it pays | Numbers |
 |---|---|---|
 | Rotation | spin and inversions (the table above) | |
-| Grab quality | the hold's length: a longer hold is a tweak | 100 at 0.2 s up to 280 at a second |
+| Grab quality | the hold's length: every 0.4 s held pays | 100 at 0.2 s, +150 each 0.4 s (`grabTick`, `grabTickS`) |
 | Air | time in the air | 60 a second |
 | Landing | the grade (above) | x0.8 to x1.75 |
 | Style | a rotation never corrected in the air (`smooth`), the pop's timing (`timing`: 1 on the lip, 0.75 caught by the late-pop buffer, 0.5 rolled off with no pop), a grab held through half the air | 0.85 + 0.2 x smooth + 0.1 x timing (+ 0.1 tweak): x0.85 to x1.25 |
-| Variety | the same trick (spin, flips, stance and direction; the grab aside) again in the last 8 tricks pays 0.7 per repeat, down to 0.15; a name (grab included) not landed yet this run, after the first trick, pays x1.15 | 1st x1, 2nd x0.7, 3rd x0.49, ... 6th repeat on x0.15 |
+| Variety | the same trick (spin, flips, stance and direction; the grab aside) again in the last 8 tricks pays 0.7 per repeat, down to 0.15 | 1st x1, 2nd x0.7, 3rd x0.49, ... 6th repeat on x0.15 |
+| New trick | a name (grab included) not landed yet this run pays +300 after every factor, and the line says NEW; a Straight Air never does | +300 (`newTrickBonus`) |
 | Mode | Manual has no correction, so it pays more | Manual x1.2, Auto and Assisted x1 |
 | Switch | taking off switch (difficulty, above) | x1.2 |
 
@@ -198,13 +201,21 @@ air and rotation the radians turned.
 The callout headline is one compact line, so it never covers the landing:
 
 ```
-PERFECT · BS 720 INDY +4,850 · STYLE ×2.4
+PERFECT · BS 720 INDY +4,850 · STYLE ×2.4 · NEW
 ```
 
 the grade, the short name (Frontside, Backside and Switch as FS, BS and SW), the points and every factor
-together (points = base x that). Under it, small, the breakdown: `spin 700 · grab 190 · air 80 · landing ×1.8
-· style ×1.1 · repeat ×0.7 · 1.4 s`. The full name rides on `Callout.trick`; the run keeps it as the best
+together (points = base x that, plus the new-trick bonus), and NEW for a trick's first landing this run.
+Under it, small, the breakdown: `spin 700 · grab 250 · air 80 · landing ×1.8 · style ×1.1 · repeat ×0.7 ·
+new +300 · 1.4 s`. The full name rides on `Callout.trick`; the run keeps it as the best
 trick.
+
+**The perfect chain.** The scorer counts perfect landings in a row, 1 to 5 (held at 5); a clean or sketchy
+landing or a wipeout starts it again. For the HUD and the game feel, each air trick's `Callout` carries
+`grade`, `perfectChain` (1 to 5, or 0 when this landing was not perfect) and `isNew`, and the scorer writes
+the same three onto the land event itself (`grade`, `perfectChain`, `isNew` on the `land` `RiderEvent`) as
+`GameSim.step` hands it on, so anything reading the step's events sees them. A landing that is no trick (a
+hop with nothing in it) carries none.
 
 Spamming does not pay: sixteen Backside 720s in a row earn less than six landed fresh, and two tricks in turn
 decay too (`tests/unit/styleScoring.test.ts` checks both against a varied line of smaller spins). Ground
@@ -223,8 +234,9 @@ The race multiplies them by a combo:
 | 4th | x2.5 |
 | ... | +0.5 each, capped at x4 |
 
-- The chain stays alive for 8 s (`RULES.comboWindowS`) after the last trick or clean gate (a gate
-  passed inside the flags refreshes the window but does not add to the chain). A long pause breaks it.
+- The chain stays alive for 14 s (`RULES.comboWindowS`) after the last trick, clean landing or clean gate
+  (a clean landing that scored nothing, or a gate passed inside the flags, refreshes the window but does
+  not add to the chain; `RaceRun.landed(air, spin, clean)`). A long pause breaks it.
 - A wipeout ends the chain at once ("Wipeout. Combo ended at N tricks, P kept").
 - Running out of window ends it with "Combo over: N tricks, P points".
 - Score is never lost; only the multiplier resets. The chain keeps its own total (`chainPoints`, shown in
@@ -297,7 +309,7 @@ never breaks a run.
 | `steez:onboarding:v1` | which control hints were learned and whether the race tip was seen |
 | `steez:trickhints:v1` | which of the pop, spin, flip and grab hints were learned |
 | `steez:session:v1` | per `mountain/discipline`: best free-ride session score, longest chain, best trick |
-| `steez:ghost:v1:<mountain/discipline>` | the inputs of the best run, one per physics step, run-length encoded (steer and pitch in hundredths, tuck, brake, jump and grab bits, the landing mode in two bits), tagged with physics version 6 (the trick assist and the landing mode alter a replayed air); tapes from other versions are dropped on load (no ghost playback yet) |
+| `steez:ghost:v1:<mountain/discipline>` | the inputs of the best run, one per physics step, run-length encoded (steer and pitch in hundredths, tuck, brake, jump and grab bits, the landing mode in two bits), tagged with physics version 7 (the trick assist, the landing mode and the front-loaded air of fun/tricks alter a replayed air); tapes from other versions are dropped on load (no ghost playback yet) |
 
 Free rides and autopilot runs have no race record (a free ride keeps only its best session score, above); autopilot runs are never saved.
 
@@ -354,12 +366,18 @@ A trick is committed before the lip and flown in the air (the model is in docs/P
   up to 1080; any wind-up at all is a 180. On keys the ramp to full lock adds about 0.1 s to the first
   tiers (360 at 0.22 s, 720 at 0.48 s, 1080 at 0.73 s). The flip key wound 0.25 s asks for a double. The air card shows
   the tier as it grows ("Wind-up 720 + backflip").
-- **Take-off.** The physics predicts the air and throws the spin and flip at the rates that land the tier,
-  cut to the largest the air allows. A tap is a 180; a full hold off a small kicker lands its biggest spin,
-  not a crash.
-- **In the air.** Hold the spin on: it goes to the next tier the air allows (a hold with nothing left in
-  reach is a shifty, the board twisted 30 degrees and back). Let go: it lands the tier it is on. Counter:
-  it checks down to the nearest tier it can still stop on.
+- **Take-off.** The physics predicts the air and throws the spin and flip front-loaded: at least 420
+  degrees a second, finished about 0.45 s before touchdown, then the rider opens up and spots the landing
+  (`spinDone`, `spotting` on the rider). The tier is cut to the largest the air allows. A tap is a 180; a
+  full hold off a small kicker lands its biggest spin, not a crash.
+- **In the air.** No wind-up needed: hold A/D from the lip and the spin carries on while it can still
+  finish 0.35 s before touchdown, a 360 on 1.2 s of air and a 540 on 1.5 s. Let go: it lands the tier it is
+  on. A tap is a 180 whenever half a second of air is left (never 0). Counter: it checks down to the nearest
+  tier it can still stop on. A fresh press with nothing left in reach is a shifty, the board twisted 30
+  degrees and back. Under Auto a tap commits the largest spin the air allows, and adding a grab key (J) makes
+  it a 360 Indy on 1.2 s of air.
+- **Grabs.** Under Auto and Assisted a grab still held lets go 0.4 s before touchdown, so it never costs the
+  landing; Manual holds on, and a grab at touchdown halves the clean tolerance there.
 - **Input buffer.** An ollie let go up to 0.15 s before a lip pops off it (`lipPopWindowS`); one let go up to
   0.12 s after riding off it still pops (`TRICK.popBufferS`), with less style. A tapped grab shows at once
   and holds 0.2 s, so it counts.
@@ -367,10 +385,10 @@ A trick is committed before the lip and flown in the air (the model is in docs/P
 The **landing mode** is a setting (`Settings.landingMode`, saved; the store sends `steez:landing` to the
 controls on every change, and every `RiderInput` carries it as `assist`):
 
-| Mode | The game's part | Magnetism in the last 0.25 s | Score |
+| Mode | The game's part | Magnetism in the last 0.4 s | Score |
 |---|---|---|---|
-| Auto | plans every tier, steps a target the air can no longer reach down to one it can, turns a late counter into a counter-shifty; 1.5 times the in-air authority | up to 45 degrees | x1 |
-| Assisted (default) | plans the tier and trims small errors; a check too late to take a tier off brakes for real, so it lands short | up to 25 degrees | x1 |
+| Auto | plans every tier, steps a target the air can no longer reach down to one it can, turns a late counter into a counter-shifty, lands a flip up to 90 degrees short sketchy instead of crashing; 1.5 times the in-air authority | up to 90 degrees | x1 |
+| Assisted (default) | plans the tier and trims small errors; a check too late to take a tier off brakes for real, so it lands short | up to 45 degrees | x1 |
 | Manual | none: the wind-up throws a rate for 1.2 s of air, the stick torques it directly | none | x1.2 |
 
 No mode snaps the rider upright: the magnetism eases by a share of its limit each step, the landing eases
@@ -539,7 +557,7 @@ physics steps blended, so the rider moves evenly on any display.
 ## First-run hints (`src/ui/onboarding.ts`)
 
 Trick hints (`src/gameplay/trickHints.ts`, drawn by `trickHud.ts`): a row above the chips that says how to
-pop (hold Space, let go), spin (A D in the air), flip (W or S while holding Space, since a flip started only in the air stops near a half turn) and grab (hold J, K or L), in the
+pop (hold Space, let go), spin (A D in the air; "hold Space + A/D, let go at the lip for bigger spins"), flip (W or S while holding Space, since a flip started only in the air stops near a half turn) and grab (hold J, K or L), in the
 words of the device in use. Each fades the first time it is done (a pop, 120 degrees of spin, a quarter flip,
 a grab held 0.25 s) and stays gone on later visits; in the air the chips light up.
 

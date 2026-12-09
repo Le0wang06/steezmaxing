@@ -18,6 +18,13 @@ export interface Callout {
   readonly tone: 'good' | 'bad' | 'info';
   /** How the landing went (an air trick), for the feed's colour; absent on crashes and ground tricks. */
   readonly grade?: LandingGrade;
+  /**
+   * An air trick only: perfect landings in a row this run, this one included, 1 to SCORING.perfectChainMax (held
+   * there); 0 when this landing was not perfect. A sketchy or clean landing, or a wipeout, starts it again.
+   */
+  readonly perfectChain?: number;
+  /** An air trick only: the first landing of this trick's name this run; it paid SCORING.newTrickBonus and the line says NEW. */
+  readonly isNew?: boolean;
 }
 
 /** Perfect: lined up and soft. Clean: a safe landing. Sketchy: the board was across the line or the body off. */
@@ -76,9 +83,16 @@ export const SCORING = {
   offAxisFactor: 1.25,
   /** Taking off switch. */
   switchFactor: 1.2,
-  /** A perfect landing: clean, soft and the board within perfectOffsetDeg of the travel line. */
+  /**
+   * A perfect landing: clean, the board within perfectOffsetDeg of the travel line, and no harder than perfectMaxImpact
+   * (m/s into the slope; the physics calls a landing hard from Tuning.softImpact, 6.95 m/s at the default, which a big
+   * kicker's ordinary landing passes, so only a really hard one costs the perfect).
+   */
   perfectLanding: 1.75,
   perfectOffsetDeg: 8,
+  perfectMaxImpact: 10.2,
+  /** The perfect-landing streak shown to the player counts up to this (x1 to x5). */
+  perfectChainMax: 5,
   /** Landing factors: clean and soft, clean but hard, sketchy, sketchy and hard. */
   cleanLanding: 1.5,
   hardCleanLanding: 1.2,
@@ -95,13 +109,17 @@ export const SCORING = {
   styleTweakShare: 0.5,
   /**
    * Variety: each landing of the same trick (spin, flips, stance and direction; the grab aside) in the last
-   * varietyWindow tricks multiplies by repeatFactor, down to varietyFloor; a name (grab included) not landed yet this
-   * run, after the first trick, is newFactor.
+   * varietyWindow tricks multiplies by repeatFactor, down to varietyFloor. The first landing of a trick's name (grab
+   * included) this run pays newTrickBonus on top, after every factor, and is tagged NEW; a Straight Air never is.
    */
   varietyWindow: 8,
   repeatFactor: 0.7,
   varietyFloor: 0.15,
-  newFactor: 1.15,
+  newTrickBonus: 300,
+  /** Grabs: grabBase for a grab held the minimum (PHYS.minGrabTime), and grabTick more for every grabTickS it is held. */
+  grabBase: 100,
+  grabTick: 150,
+  grabTickS: 0.4,
   /** Manual landing mode: no correction, so its landings pay this much more. */
   manualFactor: 1.2,
 } as const;
@@ -141,9 +159,10 @@ export function airPoints(airTime: number): number {
   return airTime < PHYS.minTrickAir ? 0 : Math.round(60 * airTime);
 }
 
-/** Points for a held grab: 100 for the minimum hold, up to 280 for a second or more. */
+/** Points for a held grab: 100 for the minimum hold, and 150 more for every 0.4 s held (0.4 s 250, 0.8 s 400, 1.2 s 550). */
 export function grabPoints(grabTime: number): number {
-  return grabTime < PHYS.minGrabTime ? 0 : Math.round(100 + 180 * Math.min(1, (grabTime - PHYS.minGrabTime) / 0.8));
+  if (!(grabTime >= PHYS.minGrabTime)) return 0;
+  return SCORING.grabBase + SCORING.grabTick * Math.floor(grabTime / SCORING.grabTickS + 1e-9);
 }
 
 /**
@@ -208,10 +227,15 @@ export function nameTrick(e: LandEvent, ctx: TrickContext): Trick {
   return { name, family, spinDeg: spin, inversions, switchTakeoff };
 }
 
-/** Perfect, clean or sketchy: a clean landing that is soft and within perfectOffsetDeg of the travel line is perfect. */
+/**
+ * Perfect, clean or sketchy: a clean landing within perfectOffsetDeg of the travel line and no harder than
+ * perfectMaxImpact is perfect (an event with no impact reading falls back to its `hard` flag).
+ */
 export function landingGrade(e: LandEvent): LandingGrade {
   if (!e.clean) return 'sketchy';
-  if (e.hard !== true && num(e.offsetDeg) <= SCORING.perfectOffsetDeg) return 'perfect';
+  const impact = typeof e.impact === 'number' && Number.isFinite(e.impact) ? e.impact : null;
+  const soft = impact !== null ? impact <= SCORING.perfectMaxImpact : e.hard !== true;
+  if (soft && num(e.offsetDeg) <= SCORING.perfectOffsetDeg) return 'perfect';
   return 'clean';
 }
 
@@ -259,15 +283,18 @@ export function varietyKey(trick: Trick, grab: GrabName | null): string {
 }
 
 /**
- * The variety factor for landing `key` (named `name`) after `history` (oldest first, keys): SCORING.repeatFactor per
- * time it was landed in the last SCORING.varietyWindow tricks, down to SCORING.varietyFloor; SCORING.newFactor for a
- * name not landed yet this run after at least one other trick (`seen` holds the names landed).
+ * The variety factor for landing `key` after `history` (oldest first, keys): SCORING.repeatFactor per time it was
+ * landed in the last SCORING.varietyWindow tricks, down to SCORING.varietyFloor.
  */
-export function varietyFactor(key: string, name: string, history: readonly string[], seen: ReadonlySet<string>): number {
+export function varietyFactor(key: string, history: readonly string[]): number {
   let repeats = 0;
   for (let k = Math.max(0, history.length - SCORING.varietyWindow); k < history.length; k++) if (history[k] === key) repeats++;
-  const fresh = history.length > 0 && !seen.has(name) ? SCORING.newFactor : 1;
-  return Math.max(SCORING.varietyFloor, SCORING.repeatFactor ** repeats) * fresh;
+  return Math.max(SCORING.varietyFloor, SCORING.repeatFactor ** repeats);
+}
+
+/** True when a landed trick counts as new this run: its name (grab included) not landed yet, and not a Straight Air. */
+export function isNewTrick(trick: Trick, seen: ReadonlySet<string>): boolean {
+  return trick.name !== 'Straight Air' && !seen.has(trick.name);
 }
 
 const SHORT: Readonly<Record<string, string>> = { Frontside: 'FS', Backside: 'BS', Switch: 'SW' };
@@ -286,13 +313,17 @@ function times(x: number): string {
   return `×${(Math.round(x * 10) / 10).toFixed(1)}`;
 }
 
-/** The compact popup line: "PERFECT · BS 720 INDY +4,850 · STYLE ×2.4" (the multiplier is every factor together). */
-export function popupLine(grade: LandingGrade, name: string, score: TrickScore): string {
-  return `${grade.toUpperCase()} · ${shortName(name)} +${score.points.toLocaleString('en-US')} · STYLE ${times(score.multiplier)}`;
+/**
+ * The compact popup line: "PERFECT · BS 720 INDY +4,850 · STYLE ×2.4" (the multiplier is every factor together), with
+ * " · NEW" after it and the new-trick bonus in the points for a trick's first landing this run.
+ */
+export function popupLine(grade: LandingGrade, name: string, score: TrickScore, isNew = false): string {
+  const points = score.points + (isNew ? SCORING.newTrickBonus : 0);
+  return `${grade.toUpperCase()} · ${shortName(name)} +${points.toLocaleString('en-US')} · STYLE ${times(score.multiplier)}${isNew ? ' · NEW' : ''}`;
 }
 
-/** The breakdown under it: "spin 700 · grab 190 · air 80 · landing ×1.8 · style ×1.1 · new ×1.2 · 1.4 s". */
-export function breakdownLine(score: TrickScore, airTime: number, hard: boolean): string {
+/** The breakdown under it: "spin 700 · grab 250 · air 80 · landing ×1.8 · style ×1.1 · new +300 · 1.4 s". */
+export function breakdownLine(score: TrickScore, airTime: number, hard: boolean, isNew = false): string {
   const parts: string[] = [];
   if (score.rotation > 0) parts.push(`spin ${score.rotation.toLocaleString('en-US')}`);
   if (score.grab > 0) parts.push(`grab ${score.grab}`);
@@ -300,8 +331,9 @@ export function breakdownLine(score: TrickScore, airTime: number, hard: boolean)
   parts.push(`landing ${times(score.landing)}${hard ? ' hard' : ''}`);
   if (score.difficulty !== 1) parts.push(`difficulty ${times(score.difficulty)}`);
   if (score.style !== 1) parts.push(`style ${times(score.style)}`);
-  if (score.variety !== 1) parts.push(`${score.variety > 1 ? 'new' : 'repeat'} ${times(score.variety)}`);
+  if (score.variety !== 1) parts.push(`repeat ${times(score.variety)}`);
   if (score.mode !== 1) parts.push(`manual ${times(score.mode)}`);
+  if (isNew) parts.push(`new +${SCORING.newTrickBonus}`);
   parts.push(`${airTime.toFixed(1)} s`);
   return parts.join(' · ');
 }
@@ -324,11 +356,14 @@ export class TrickScorer {
   /** The last tricks' variety keys (oldest first, at most SCORING.varietyWindow), and every name landed this run. */
   private readonly history: string[] = [];
   private readonly seen = new Set<string>();
+  /** Perfect landings in a row (an air trick each), held at SCORING.perfectChainMax. */
+  private perfects = 0;
 
   reset(): void {
     this.score = 0;
     this.history.length = 0;
     this.seen.clear();
+    this.perfects = 0;
   }
 
   private context(e: LandEvent): TrickContext {
@@ -359,23 +394,34 @@ export class TrickScorer {
         const trick = nameTrick(event, this.context(event));
         if (event.airTime < PHYS.minTrickAir && trick.spinDeg < 180 && trick.inversions === 0 && !event.grab) return null;
         const key = varietyKey(trick, event.grab);
-        const score = scoreTrick(event, trick, varietyFactor(key, trick.name, this.history, this.seen));
+        const score = scoreTrick(event, trick, varietyFactor(key, this.history));
+        const isNew = isNewTrick(trick, this.seen);
         this.history.push(key);
         if (this.history.length > SCORING.varietyWindow) this.history.shift();
         this.seen.add(trick.name);
-        const { points, grade } = score;
+        const { grade } = score;
+        this.perfects = grade === 'perfect' ? Math.min(SCORING.perfectChainMax, this.perfects + 1) : 0;
+        const perfectChain = this.perfects;
+        const points = score.points + (isNew ? SCORING.newTrickBonus : 0);
         this.score += points;
         this.best = Math.max(this.best, this.score);
+        // The same facts on the event itself, for whatever reads the step's events after the scorer (docs/GAMEPLAY.md).
+        event.grade = grade;
+        event.perfectChain = perfectChain;
+        event.isNew = isNew;
         return {
-          text: popupLine(grade, trick.name, score),
-          detail: breakdownLine(score, event.airTime, event.hard === true),
+          text: popupLine(grade, trick.name, score, isNew),
+          detail: breakdownLine(score, event.airTime, event.hard === true, isNew),
           trick: trick.name,
           points,
           tone: event.clean ? 'good' : 'info',
           grade,
+          perfectChain,
+          isNew,
         };
       }
       case 'crash': {
+        this.perfects = 0;
         const raw = num(event.flipDeg);
         const flip = round180(raw);
         if (event.reason === 'under-rotated' || (event.reason !== 'tree' && Math.abs(flip) >= 180)) {

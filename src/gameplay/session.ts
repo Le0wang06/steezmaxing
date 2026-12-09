@@ -222,7 +222,7 @@ export class Session {
 
     // Every landing feeds the air-time and spin stats; the scorer's callouts
     // carry trick points, which the combo multiplies.
-    for (const e of events) if (e.type === 'land') this.run.landed(e.airTime, e.spinDeg);
+    for (const e of events) if (e.type === 'land') this.run.landed(e.airTime, e.spinDeg, e.clean);
     for (const h of this.trickHints.observe(events, r)) this.trickHud.learned(h);
     for (const c of game.sim.callouts) {
       if (c.points <= 0) continue;

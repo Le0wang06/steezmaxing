@@ -35,7 +35,7 @@ export interface AirReadout {
   grab: GrabName | null;
   /** How long the grab has been held, seconds. */
   grabTime: number;
-  /** 0..1: how far into the grab bonus the hold is (full at about a second). */
+  /** 0..1: how far the hold is toward the grab's next +SCORING.grabTick (it fills every SCORING.grabTickS, then starts again). */
   grabShare: number;
   /** The trick as it would be called if landed now. */
   title: string;
@@ -144,7 +144,7 @@ export function airReadout(r: AirRider, discipline: Discipline, out: AirReadout 
   out.inversions = inversions;
   out.grab = grab;
   out.grabTime = grab ? g.time : 0;
-  out.grabShare = grab ? Math.min(1, (g.time - PHYS.minGrabTime) / 0.8) : 0;
+  out.grabShare = grab ? (g.time % SCORING.grabTickS) / SCORING.grabTickS : 0;
   out.title = trick.name;
   out.points = score.points;
   out.landable = offMultiple(spinDeg, 180) <= LANDABLE_DEG.spin && offMultiple(flipDeg, 360) <= LANDABLE_DEG.flip && offMultiple(rollDeg, 360) <= LANDABLE_DEG.flip;
