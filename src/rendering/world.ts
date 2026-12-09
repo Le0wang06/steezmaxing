@@ -22,6 +22,7 @@ import {
   SRGBColorSpace,
   Scene,
   Vector3,
+  Vector4,
   WebGLRenderer,
 } from 'three';
 import type { BakeParams } from '../terrain/bake.ts';
@@ -36,8 +37,9 @@ import { LUT_HEIGHT, LUT_WIDTH, SUN_INTENSITY, buildSkyTable, sunLightColour, ty
 import { GATE_DRAW_LOW_M, GATE_DRAW_M, setGateDrawDistance } from '../environment/courseProps.ts';
 import { PostPipeline } from './post.ts';
 import { QUALITY_PRESETS, type QualitySettings } from './quality.ts';
-import { sceneUniforms } from './sceneUniforms.ts';
+import { DIRECT_HAZE_SAT, sceneUniforms } from './sceneUniforms.ts';
 import { createSky } from './sky.ts';
+import { SpeedFxTracker, type SpeedFxState } from './speedFx.ts';
 import { chooseSun, DEFAULT_SUN_AZIMUTH, SUN_ELEVATION_DEG, sunDirection, type SunPick } from './sunChoice.ts';
 import { createSnowTrails, type SnowTrailsRenderer } from '../effects/snowTrails.ts';
 import type { SnowTrails } from '../effects/snowTrailsApi.ts';
@@ -46,7 +48,7 @@ import { resetTreeCorridors, setTreeDetail, setTreeRanges } from '../environment
 import { attachPerfProbe, perfRequested } from '../performance/probe.ts';
 
 export { SUN_ELEVATION_DEG };
-/** The default sun before a spot is loaded (the studio, the menu): low in the south-west sky, 15 degrees up (z is south). */
+/** The default sun before a spot is loaded (the studio, the menu): low in the south-west sky, SUN_ELEVATION_DEG up (z is south). */
 export const SUN_DIR: Readonly<Vector3> = new Vector3(...sunDirection(DEFAULT_SUN_AZIMUTH)).normalize();
 
 /** Sky radiance units to scene units (see sceneUniforms.uSkyScale). */
@@ -57,7 +59,7 @@ const AMBIENT_BOOST = 2.6;
  * Exposure for sunlit snow to sit just under white, as a photographer meters a
  * snowfield (it used to be 1.0 on the post-processed paths, which left snow a mid grey).
  */
-export const EXPOSURE = 1.6;
+export const EXPOSURE = 1.75;
 
 export interface LoadedSpot {
   readonly terrain: Terrain;
@@ -89,6 +91,20 @@ export class World {
   private readonly shadowFocus = new Vector3();
   private width = 1;
   private height = 1;
+  /** Speed blur, vignette and field-of-view kick (speedFx.ts). */
+  readonly speedFx = new SpeedFxTracker();
+  private readonly clip = new Vector4();
+  private readonly ndc: [number, number, number] = [0, 0, 0];
+  private readonly project = (p: readonly [number, number, number]): readonly [number, number, number] => {
+    const v = this.clip.set(p[0], p[1], p[2], 1).applyMatrix4(this.camera.matrixWorldInverse).applyMatrix4(this.camera.projectionMatrix);
+    const w = v.w === 0 ? 1e-6 : v.w;
+    this.ndc[0] = v.x / w;
+    this.ndc[1] = v.y / w;
+    this.ndc[2] = v.w;
+    return this.ndc;
+  };
+  private readonly viewDir = new Vector3();
+  private readonly camAt: [number, number, number] = [0, 0, 0];
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false });
@@ -104,7 +120,7 @@ export class World {
     this.scene.add(this.hemi);
     this.sun = new DirectionalLight(new Color(1.0, 0.9, 0.78), 3.6);
     this.sun.castShadow = true;
-    // A 15 degree sun grazes most slopes: biased well past a texel to keep acne off the snow.
+    // A low sun grazes most slopes: biased well past a texel to keep acne off the snow.
     this.sun.shadow.bias = -0.0002;
     this.sun.shadow.normalBias = 0.12;
     this.sun.shadow.radius = 2;
@@ -119,8 +135,48 @@ export class World {
     this.trails = createSnowTrails(this.renderer);
     this.post = new PostPipeline(this.renderer);
     this.applyQuality(this.quality);
-    // ?perf=1: the frame-time probe (src/performance/) wraps render() and registers as window.__steez.perf.
-    if (typeof window !== 'undefined' && perfRequested(window.location.search)) attachPerfProbe(this);
+    if (typeof window !== 'undefined') {
+      // ?perf=1: the frame-time probe (src/performance/) wraps render() and registers as window.__steez.perf.
+      if (perfRequested(window.location.search)) attachPerfProbe(this);
+      this.bindSpeedFx();
+    }
+  }
+
+  /**
+   * The rider's speed for the speed effects (m/s), when the game supplies it; null (the default) follows
+   * the camera's own motion, which is the rider's whenever the chase camera follows them.
+   */
+  setSpeed(mps: number | null): void {
+    this.speedFx.setSpeed(mps);
+  }
+
+  /** The player's switch for the speed effects (blur, vignette and field-of-view kick). */
+  setSpeedEffects(on: boolean): void {
+    this.speedFx.setEnabled(on);
+  }
+
+  /**
+   * `?speedfx=0` and the `steez:speed-fx` window event (detail true or false) switch the speed effects;
+   * prefers-reduced-motion drops the blur and the kick. `window.__steezRender` is the rendering debug
+   * hook (tests and stills): `speedFx()` reports, `setSpeed(mps | null)` drives the effects.
+   */
+  private bindSpeedFx(): void {
+    if (new URLSearchParams(window.location.search).get('speedfx') === '0') this.speedFx.setEnabled(false);
+    window.addEventListener('steez:speed-fx', (e) => {
+      const detail = (e as CustomEvent<unknown>).detail;
+      if (typeof detail === 'boolean') this.speedFx.setEnabled(detail);
+    });
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    if (reduced) {
+      this.speedFx.setReducedMotion(reduced.matches);
+      reduced.addEventListener('change', (e) => this.speedFx.setReducedMotion(e.matches));
+    }
+    const hook: { speedFx(): SpeedFxState; setSpeed(mps: number | null): void; setSpeedEffects(on: boolean): void } = {
+      speedFx: () => this.speedFx.state(),
+      setSpeed: (mps) => this.setSpeed(mps),
+      setSpeedEffects: (on) => this.setSpeedEffects(on),
+    };
+    (window as unknown as { __steezRender?: typeof hook }).__steezRender = hook;
   }
 
   get loaded(): LoadedSpot | null {
@@ -333,6 +389,9 @@ export class World {
       this.sun.shadow.map?.dispose();
       this.sun.shadow.map = null;
     }
+    this.speedFx.setTier(q.speedFx);
+    // The direct path has no grade pass to lift the blue of the haze, so the haze carries it in the scene.
+    sceneUniforms.uHazeSat.value = q.post === 'none' ? DIRECT_HAZE_SAT : 0;
     setTreeRanges(q.treeNearM, q.treeFarM);
     setTreeDetail(q.terrainLow);
     setGateDrawDistance(q.terrainLow ? GATE_DRAW_LOW_M : GATE_DRAW_M);
@@ -356,14 +415,23 @@ export class World {
     return this.quality;
   }
 
-  /** Keeps the sun's shadow box centred on the rider, snapped to shadow texels to stop shimmering. */
+  /**
+   * Keeps the sun's shadow box on the rider, snapped to shadow texels to stop shimmering. The box is
+   * fitted to the view rather than centred: it is pushed ahead of the rider along the camera's level
+   * view direction by `shadowAhead` of its half-size, so the ground the player looks at (trees, gates
+   * and the rider's own shadow ahead) gets the texels, not the slope behind the camera. The push moves
+   * in whole texels with the box, so it does not shimmer either.
+   */
   followWithShadow(target: Vector3): void {
     this.shadowFocus.copy(target);
     const half = this.quality.shadowHalfM;
     const texel = (half * 2) / Math.max(1, this.quality.shadowMapSize);
-    const x = Math.round(target.x / texel) * texel;
+    const ahead = this.camera.getWorldDirection(this.viewDir).setY(0);
+    const al = ahead.length();
+    const push = al > 1e-3 ? (half * this.quality.shadowAhead) / al : 0;
+    const x = Math.round((target.x + ahead.x * push) / texel) * texel;
     const y = Math.round(target.y / texel) * texel;
-    const z = Math.round(target.z / texel) * texel;
+    const z = Math.round((target.z + ahead.z * push) / texel) * texel;
     this.sun.target.position.set(x, y, z);
     this.sun.position.set(x + this.sunDir.x * 400, y + this.sunDir.y * 400, z + this.sunDir.z * 400);
     this.sun.target.updateMatrixWorld();
@@ -394,7 +462,30 @@ export class World {
     sceneUniforms.uSunScale.value = 1 / vis;
     this.sky.position.copy(cam);
     this.trails.update();
-    if (draw) this.post.render(this.scene, this.camera);
+    // Speed effects follow the view; the field-of-view kick is added for this draw only, so the camera's
+    // own field of view (its framing, src/camera/) is what everything else reads.
+    this.camera.updateMatrixWorld();
+    const at = this.camAt;
+    at[0] = cam.x;
+    at[1] = cam.y;
+    at[2] = cam.z;
+    this.speedFx.update(at, performance.now() / 1000, this.project);
+    this.post.setSpeedFx(this.speedFx.blur, this.speedFx.focus, this.speedFx.vignette);
+    if (!draw) return;
+    const kick = this.speedFx.fovKickDeg;
+    if (kick > 0.01) {
+      const fov = this.camera.fov;
+      this.camera.fov = fov + kick;
+      this.camera.updateProjectionMatrix();
+      try {
+        this.post.render(this.scene, this.camera);
+      } finally {
+        this.camera.fov = fov;
+        this.camera.updateProjectionMatrix();
+      }
+    } else {
+      this.post.render(this.scene, this.camera);
+    }
   }
 
   /** The sky table in use (for tests and tuning). */

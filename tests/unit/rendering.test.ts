@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildSkyTable, lutCoord, lutDirection, skyRadiance, sunTransmittance } from '../../src/rendering/atmosphere.ts';
+import { HORIZON_GAIN, LOW_SKY_TINT, LUT_HEIGHT, LUT_WIDTH, buildSkyTable, horizonGain, lutCoord, lutDirection, multipleScatterLook, skyRadiance, sunTransmittance } from '../../src/rendering/atmosphere.ts';
 import {
   AUTO_SLOW_MS,
   AUTO_WINDOW,
@@ -47,6 +47,43 @@ describe('sky model', () => {
       expect(u2).toBeCloseTo(u, 5);
       expect(v2).toBeCloseTo(v, 5);
     }
+  });
+
+  it('brightens the low sky for light bounced off the snow, fading out by 20 degrees up', () => {
+    expect(horizonGain(0)).toBeCloseTo(HORIZON_GAIN, 9);
+    expect(horizonGain(-0.05)).toBeCloseTo(HORIZON_GAIN, 9);
+    expect(horizonGain(Math.sin((20 * Math.PI) / 180))).toBe(1);
+    expect(horizonGain(1)).toBe(1);
+    for (let s = 0; s < 0.4; s += 0.01) expect(horizonGain(s + 0.01)).toBeLessThanOrEqual(horizonGain(s));
+  });
+
+  it('gives a pale blue horizon (blue well over red), not the grey that AgX made of the old one', () => {
+    const t = buildSkyTable(SUN, 2500);
+    expect(t.horizon[2] / t.horizon[0]).toBeGreaterThan(1.5);
+    const low = multipleScatterLook([1, 1, 1], 0);
+    expect(low[2]).toBeGreaterThan(low[1]);
+    expect(low[1]).toBeGreaterThan(low[0]);
+    expect(LOW_SKY_TINT[2]).toBeGreaterThan(LOW_SKY_TINT[0]);
+  });
+
+  it('keeps the sky light (ambient) free of the horizon gain, so the shade is lit as it was tuned', () => {
+    // Recompute the ambient from the radiance before the gain, as buildSkyTable must.
+    const t = buildSkyTable(SUN, 2500);
+    const ambient = [0, 0, 0];
+    let w = 0;
+    for (let j = 0; j < LUT_HEIGHT; j++) {
+      const v = j / (LUT_HEIGHT - 1);
+      for (let i = 0; i < LUT_WIDTH; i++) {
+        const dir = lutDirection((i + 0.5) / LUT_WIDTH, v);
+        if (dir[1] <= 0) continue;
+        const o = (j * LUT_WIDTH + i) * 4;
+        const g = horizonGain(dir[1]);
+        const wt = dir[1] * Math.cos(Math.asin(dir[1])) * 2 * Math.max(v, 1e-3);
+        for (let k = 0; k < 3; k++) ambient[k] = (ambient[k] ?? 0) + ((t.data[o + k] ?? 0) / g) * wt;
+        w += wt;
+      }
+    }
+    for (let k = 0; k < 3; k++) expect((ambient[k] ?? 0) / w).toBeCloseTo(t.ambient[k] ?? 0, 6);
   });
 });
 

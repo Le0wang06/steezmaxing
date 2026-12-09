@@ -186,6 +186,22 @@ export interface FarMaterialInputs {
 /** How far below the streamed tiles the backdrop sinks where they are drawn. */
 export const FAR_SINK_M = 320;
 
+/**
+ * Light through the snow near the terminator (see stzDirectSnow): how far the diffuse wraps past it
+ * (in N.L), the band's half-width in wrapped diffuse, its strength against the sun's Lambert term, and
+ * its colour (a cool white: blue survives a path through ice best).
+ */
+export const SNOW_SSS = { wrap: 0.35, width: 0.25, strength: 0.16, tint: [0.62, 0.8, 1.0] } as const;
+
+/**
+ * Snow roughness by kind: wind-worked snow is matt, a groomed course is pressed smoother, and
+ * wind-polished ice takes a real sheen when you look towards the sun (but never a mirror: no plastic).
+ */
+export const SNOW_ROUGHNESS = { loose: 0.74, groomed: 0.5, ice: 0.3, rock: 0.95 } as const;
+
+/** Scene radiance of a full glint on snow lit square-on (the bloom starts at 1.25). */
+export const SPARKLE_BRIGHTNESS = 6;
+
 export function createTerrainMaterial(
   options: TerrainMaterialOptions,
   inputs: { tile?: TileMaterialInputs; far?: FarMaterialInputs },
@@ -293,7 +309,27 @@ float stzSun;
 float stzCanopy;
 float stzSnow;
 float stzGroom;     // 1 on the groomed race course
-vec2 stzGroomDir;   // the course's direction there (unit, horizontal)`,
+vec2 stzGroomDir;   // the course's direction there (unit, horizontal)
+float stzIce;       // 1 on wind-polished, icy patches`,
+      )
+      .replace(
+        '#include <lights_physical_pars_fragment>',
+        /* glsl */ `#include <lights_physical_pars_fragment>
+#ifndef STZ_LOW
+// Snow is translucent: light enters on the sunlit side and leaves a little way past the terminator,
+// bluer for the path it took through the ice grains. A band either side of the terminator (wrapped
+// diffuse, after GPU Gems 1 chapter 16) gets that light. It goes through the same shadowed light as
+// the direct term (so the rider's shadow and the baked mountain shadow both hold it back).
+void stzDirectSnow(const in IncidentLight directLight, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in PhysicalMaterial material, inout ReflectedLight reflectedLight) {
+  RE_Direct_Physical(directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
+  float nl = dot(geometryNormal, directLight.direction);
+  float wrapped = max(0.0, (nl + ${SNOW_SSS.wrap.toFixed(3)}) / ${(1 + SNOW_SSS.wrap).toFixed(3)});
+  float band = smoothstep(0.0, ${SNOW_SSS.width.toFixed(3)}, wrapped) * smoothstep(${(SNOW_SSS.width * 2).toFixed(3)}, ${SNOW_SSS.width.toFixed(3)}, wrapped);
+  reflectedLight.directDiffuse += band * stzSnow * ${SNOW_SSS.strength.toFixed(3)} * vec3(${SNOW_SSS.tint.map((v) => v.toFixed(3)).join(', ')}) * directLight.color * BRDF_Lambert(material.diffuseColor);
+}
+#undef RE_Direct
+#define RE_Direct stzDirectSnow
+#endif`,
       )
       .replace(
         '#include <color_fragment>',
@@ -378,9 +414,10 @@ vec2 stzGroomDir;   // the course's direction there (unit, horizontal)`,
   vec3 snow = vec3(0.93, 0.95, 0.98) * (0.965 + 0.035 * fine) - vec3(0.02, 0.012, 0.0) * (broad - 0.5);
   float strataFade = 1.0 - smoothstep(300.0, 1400.0, dist);
   float strata = mix(0.5, 0.5 + 0.5 * sin(vStzWorldPos.y * 0.31 + broad * 9.0), strataFade);
-  // Alpine rock (gneiss, granite, greywacke) is a near-neutral grey; the old warm palette went brown under a low sun.
-  vec3 rockDark = vec3(0.085, 0.086, 0.09);
-  vec3 rockLight = vec3(0.28, 0.275, 0.265);
+  // Alpine rock (gneiss, granite, greywacke) is a near-neutral grey; the old warm palette went brown under a low
+  // sun, and even a neutral one read as sand (sRGB 170, 165, 162) under the warm sunlight, so it leans a little cool.
+  vec3 rockDark = vec3(0.078, 0.082, 0.092);
+  vec3 rockLight = vec3(0.255, 0.26, 0.272);
   float rockTone = tri1 * 0.7 + strata * 0.35 + fine * 0.15 + (broad - 0.5) * 0.4 - 0.1;
 #ifndef STZ_LOW
   if (rock > 0.01 && dist < 900.0) {
@@ -398,7 +435,7 @@ vec2 stzGroomDir;   // the course's direction there (unit, horizontal)`,
   // A wider spread of tone than the snow beside it: sunlit rock seen at a slant otherwise reads as one soft grey.
   vec3 rockCol = mix(rockDark, rockLight, clamp(0.5 + (rockTone - 0.5) * 1.35, 0.0, 1.0));
   // Lichen and iron staining: a slight warm or green cast in patches.
-  rockCol *= mix(vec3(1.0), vec3(1.04, 0.99, 0.94), smoothstep(0.55, 0.8, broad)) * mix(vec3(1.0), vec3(0.96, 1.0, 0.96), smoothstep(0.6, 0.85, mid));
+  rockCol *= mix(vec3(1.0), vec3(1.02, 0.995, 0.97), smoothstep(0.55, 0.8, broad)) * mix(vec3(1.0), vec3(0.96, 1.0, 0.96), smoothstep(0.6, 0.85, mid));
   // Snow lodged on ledges of the rock.
   // Patches with an edge, like the snow line itself: a thin film of snow colour over rock reads as grey dust.
   float ledge = smoothstep(0.5, 0.72, up) * (fine * 0.5 + tri1 * 0.6);
@@ -449,12 +486,21 @@ vec2 stzGroomDir;   // the course's direction there (unit, horizontal)`,
     }
   }
 #endif
+  stzIce = 0.0;
+#ifndef STZ_LOW
+  // Wind-polished patches: where the wind scours the snow to a hard, glazed crust, on slopes steeper than
+  // about 15 degrees, in patches tens of metres across. A little greyer and bluer than loose snow, and
+  // much smoother (SNOW_ROUGHNESS), so they shine when the view looks towards the sun.
+  float icyField = stz_noise(wp * 0.017 + 41.0) * 0.65 + stz_noise(wp * 0.071 + 9.0) * 0.35;
+  stzIce = smoothstep(0.6, 0.68, icyField) * (1.0 - smoothstep(0.88, 0.965, up)) * stzSnow * (1.0 - stzGroom) * (1.0 - smoothstep(1500.0, 4000.0, dist));
+  diffuseColor.rgb *= mix(vec3(1.0), vec3(0.87, 0.91, 0.97), stzIce);
+#endif
 }`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-roughnessFactor = mix(0.95, 0.72, stzSnow);`,
+roughnessFactor = mix(${SNOW_ROUGHNESS.rock.toFixed(3)}, mix(mix(${SNOW_ROUGHNESS.loose.toFixed(3)}, ${SNOW_ROUGHNESS.groomed.toFixed(3)}, stzGroom), ${SNOW_ROUGHNESS.ice.toFixed(3)}, stzIce), stzSnow);`,
       )
       .replace(
         '#include <normal_fragment_begin>',
@@ -523,22 +569,39 @@ normal = normalize((viewMatrix * vec4(stzN, 0.0)).xyz);
         /* glsl */ `#include <emissivemap_fragment>
 #ifndef STZ_LOW
 {
-  // Sparkle: rare snow crystals that catch the sun, mostly at grazing angles.
+  // Sparkle: rare snow crystals that catch the sun, mostly at grazing angles and looking towards the sun.
+  // Two sizes: grains a few centimetres apart near the camera, and a sparser, coarser glitter out to
+  // ~140 m. Each speck is kept at least about a pixel across (fwidth), so a distant glint is a dot rather
+  // than nothing, and bright enough (scene units above the bloom threshold) to bloom into a soft star.
+  // The hash takes the view direction, so glints come and go as the rider moves: the snow glitters.
   vec3 toCam = cameraPosition - vStzWorldPos;
   float d = length(toCam);
-  float near = 1.0 - smoothstep(4.0, 45.0, d);
-  if (near > 0.0) {
+  float sparkleAmt = stzSun * stzSnow * max(dot(stzN, uSunDir), 0.0) * (1.0 + 0.6 * stzIce);
+  if (d < 140.0 && sparkleAmt > 0.0) {
     vec3 v = toCam / d;
-    vec3 cell = floor(vStzWorldPos * 28.0);
-    float r = stz_hash3(cell + floor(v * 11.0));
-    // A point inside the cell, not the whole cell, so close glints are specks rather than squares.
-    vec3 inCell = fract(vStzWorldPos * 28.0) - 0.5;
-    float speck = 1.0 - smoothstep(0.04, 0.2, length(inCell));
     vec3 h = normalize(uSunDir + v);
     float facing = smoothstep(0.5, 1.0, dot(stzN, h));
     float grazing = 1.0 - abs(dot(stzN, v));
-    float glint = step(0.994, r) * speck * facing * (0.35 + 0.65 * grazing);
-    totalEmissiveRadiance += vec3(1.0, 0.98, 0.94) * glint * near * stzSun * stzSnow * 3.2 * max(dot(stzN, uSunDir), 0.0);
+    float mpp = length(fwidth(vStzWorldPos));
+    float glint = 0.0;
+    float nearW = 1.0 - smoothstep(30.0, 60.0, d);
+    if (nearW > 0.0) {
+      vec3 cell = floor(vStzWorldPos * 28.0);
+      float r = stz_hash3(cell + floor(v * 11.0));
+      // A point inside the cell, not the whole cell, so close glints are specks rather than squares.
+      float rad = clamp(0.75 * mpp * 28.0, 0.12, 0.5);
+      float speck = 1.0 - smoothstep(rad * 0.4, rad, length(fract(vStzWorldPos * 28.0) - 0.5));
+      glint += step(0.994, r) * speck * nearW;
+    }
+    float midW = smoothstep(20.0, 35.0, d) * (1.0 - smoothstep(100.0, 140.0, d));
+    if (midW > 0.0) {
+      vec3 cell = floor(vStzWorldPos * 5.0);
+      float r = stz_hash3(cell + floor(v * 23.0) + 17.0);
+      float rad = clamp(0.75 * mpp * 5.0, 0.1, 0.5);
+      float speck = 1.0 - smoothstep(rad * 0.4, rad, length(fract(vStzWorldPos * 5.0) - 0.5));
+      glint += step(0.9975, r) * speck * midW * 0.7;
+    }
+    totalEmissiveRadiance += vec3(1.0, 0.98, 0.94) * glint * facing * (0.35 + 0.65 * grazing) * sparkleAmt * ${SPARKLE_BRIGHTNESS.toFixed(2)};
   }
 }
 #endif`,
@@ -550,7 +613,20 @@ normal = normalize((viewMatrix * vec4(stzN, 0.0)).xyz);
 reflectedLight.directDiffuse *= stzSun * uSunScale;
 reflectedLight.directSpecular *= stzSun * uSunScale;
 // Snow scatters light under the surface: a little blue fill where the sun does not reach.
-reflectedLight.indirectDiffuse *= mix(vec3(1.0), vec3(0.92, 0.98, 1.12), stzSnow);`,
+reflectedLight.indirectDiffuse *= mix(vec3(1.0), vec3(0.92, 0.98, 1.12), stzSnow);
+#ifndef STZ_LOW
+{
+  // The sky in the snow: there is no environment map, so smooth snow (a groomed course, an icy patch)
+  // reflected nothing but the sun. Read the sky table in the mirror direction, weighted by Fresnel
+  // (Schlick, F0 0.04) and by how smooth the surface is; loose snow keeps almost none of it.
+  vec3 vw = normalize(cameraPosition - vStzWorldPos);
+  vec3 rd = reflect(-vw, stzN);
+  rd.y = max(rd.y, 0.02);
+  float fres = 0.04 + 0.96 * pow(1.0 - clamp(dot(stzN, vw), 0.0, 1.0), 5.0);
+  float gloss = (1.0 - roughnessFactor) * (1.0 - roughnessFactor);
+  reflectedLight.indirectSpecular += texture2D(uSky, stzSkyUv(normalize(rd))).rgb * uSkyScale * fres * gloss * stzSnow;
+}
+#endif`,
       )
       .replace(
         '#include <aomap_fragment>',
@@ -576,6 +652,6 @@ export function setTerrainShaderLow(material: MeshStandardMaterial, kind: Terrai
   if (low) defines['STZ_LOW'] = '';
   if (kind === 'tile' && !low) defines['STZ_TRAILS'] = '';
   material.defines = defines;
-  material.customProgramCacheKey = () => `steez-terrain-v12-${kind}-${low ? 'low' : 'full'}`;
+  material.customProgramCacheKey = () => `steez-terrain-v13-${kind}-${low ? 'low' : 'full'}`;
   material.needsUpdate = true;
 }

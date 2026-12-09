@@ -10,10 +10,15 @@
 // of it): how squarely the sun strikes the ground, and whether a ridge between
 // the point and the sun shades it. Pure TypeScript, unit tested in Node.
 
-/** The sun's height above the horizon, degrees. */
-export const SUN_ELEVATION_DEG = 15;
+/**
+ * The sun's height above the horizon, degrees: a winter midday in the Alps (about 21 degrees at 46 N in
+ * December). It was 15, which grazed most slopes in view: lit snow came out sRGB ~205, a grey, and the
+ * frame read dull. At 20 flat ground takes a third more sun and shadows still run 2.7 times an object's
+ * height, long enough to show the shape of the snow.
+ */
+export const SUN_ELEVATION_DEG = 20;
 
-/** The fixed sun used before a spot is loaded (the studio, the menu backdrop): south-west, 15 degrees up. */
+/** The fixed sun used before a spot is loaded (the studio, the menu backdrop): south-west, SUN_ELEVATION_DEG up. */
 export const DEFAULT_SUN_AZIMUTH = Math.atan2(0.741, -0.6715);
 
 /** Candidate offsets from the fall line, radians, in the order a tie is settled (the gentler side-light first). */

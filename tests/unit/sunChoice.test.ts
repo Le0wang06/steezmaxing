@@ -43,7 +43,7 @@ function lambertOnPlane(fallAz: number, slopeDeg: number, dir: readonly [number,
 }
 
 describe('per-spawn sun', () => {
-  it('stays low and warm: 15 degrees up, a unit vector', () => {
+  it('stays low and warm: SUN_ELEVATION_DEG up (20), a unit vector', () => {
     const d = sunDirection(1.2);
     expect(Math.hypot(...d)).toBeCloseTo(1, 6);
     expect(Math.asin(d[1]) / DEG).toBeCloseTo(SUN_ELEVATION_DEG, 6);
@@ -68,7 +68,7 @@ describe('per-spawn sun', () => {
         const off = angleBetween(pick.azimuth, az);
         expect(off).toBeGreaterThanOrEqual(40 * DEG - 1e-9);
         expect(off).toBeLessThanOrEqual(80 * DEG + 1e-9);
-        // The slope ahead is lit, and lit better than a flat field is by a 15 degree sun.
+        // The slope ahead is lit, and lit better than a flat field is by the same low sun.
         expect(lambertOnPlane(az, slope, pick.dir)).toBeGreaterThan(Math.sin(SUN_ELEVATION_DEG * DEG));
         expect(pick.score).toBeGreaterThan(0.3);
         expect(pick.fallLineAzimuth).not.toBeNull();

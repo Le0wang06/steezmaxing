@@ -11,6 +11,7 @@
 // The player's explicit choice is the settings panel's to persist, not ours.
 
 import { percentile } from '../performance/stats.ts';
+import type { SpeedFxTier } from './speedFx.ts';
 
 export type QualityLevel = 'auto' | 'low' | 'medium' | 'high';
 export type FixedLevel = Exclude<QualityLevel, 'auto'>;
@@ -28,7 +29,12 @@ export interface QualitySettings {
   readonly post: 'none' | 'fxaa' | 'full';
   /** MSAA samples on the scene render target ('full' post only). */
   readonly msaa: number;
-  readonly bloom: boolean;
+  /** Glow on the sun and the brightest snow: three's full glow, a quarter-size one, or none. */
+  readonly bloom: 'off' | 'lite' | 'full';
+  /** Speed effects (speedFx.ts): radial-blur samples, vignette, field-of-view kick. */
+  readonly speedFx: SpeedFxTier;
+  /** How far the shadow box is pushed ahead of the rider along the view, as a share of its half-size. */
+  readonly shadowAhead: number;
   readonly tileRadiusM: number;
   readonly l1M: number;
   readonly l0M: number;
@@ -49,7 +55,9 @@ export const QUALITY_PRESETS: Readonly<Record<FixedLevel, QualitySettings>> = {
     shadowHalfM: 40,
     post: 'full',
     msaa: 4,
-    bloom: true,
+    bloom: 'full',
+    speedFx: { blurTaps: 10, vignette: true, fovKick: true },
+    shadowAhead: 0.55,
     tileRadiusM: 8000,
     l1M: 3000,
     l0M: 1200,
@@ -66,7 +74,9 @@ export const QUALITY_PRESETS: Readonly<Record<FixedLevel, QualitySettings>> = {
     shadowHalfM: 30,
     post: 'fxaa',
     msaa: 0,
-    bloom: false,
+    bloom: 'lite',
+    speedFx: { blurTaps: 6, vignette: true, fovKick: true },
+    shadowAhead: 0.55,
     tileRadiusM: 6200,
     l1M: 2000,
     l0M: 900,
@@ -83,7 +93,10 @@ export const QUALITY_PRESETS: Readonly<Record<FixedLevel, QualitySettings>> = {
     shadowHalfM: 30,
     post: 'none',
     msaa: 0,
-    bloom: false,
+    bloom: 'off',
+    // No grade pass to blur or vignette in: the field-of-view kick alone.
+    speedFx: { blurTaps: 0, vignette: false, fovKick: true },
+    shadowAhead: 0,
     // Must cover the 641-sample physics window (about 4.3 km each way) around the rider.
     tileRadiusM: 4900,
     // Full resolution only around the rider (it must stay under them for exact contact).

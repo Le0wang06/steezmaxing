@@ -1,9 +1,10 @@
 // Post-processing by quality level:
 //   full: scene into a half-float target with 4x MSAA, subtle bloom on the
-//         brightest snow and the sun, then one grade pass (adds the bloom, AgX
-//         tone mapping, a light "punchy" look, cool shade / warm light, dither)
-//         to the screen.
-//   fxaa: scene into a half-float target, grade, FXAA to the screen.
+//         brightest snow and the sun, then one grade pass (radial speed blur,
+//         adds the bloom, AgX tone mapping, a light "punchy" look, a lift for
+//         bright blues, cool shade / warm light, vignette, dither) to the screen.
+//   fxaa: scene into a half-float target, a lighter bloom (quarter-size glow),
+//         the grade with a shorter blur, FXAA to the screen.
 //   none: the scene straight to the screen with the renderer's AgX tone mapping.
 
 import { HalfFloatType, RawShaderMaterial, Vector2, WebGLRenderTarget, type Camera, type Scene, type Texture, type WebGLRenderer } from 'three';
@@ -29,9 +30,21 @@ export class GlowPass extends UnrealBloomPass {
   private static readonly ACROSS = new Vector2(1, 0);
   private static readonly DOWN = new Vector2(0, 1);
 
-  constructor(resolution: Vector2, strength: number, radius: number, threshold: number) {
-    super(resolution, strength, radius, threshold);
+  /**
+   * `scale` shrinks the glow's targets below three's (half the frame for the first mip): 0.5 on medium
+   * puts the first mip at a quarter of the frame, a quarter of the fill cost, for a glow that is soft
+   * anyway.
+   */
+  private readonly scale: number;
+
+  constructor(resolution: Vector2, strength: number, radius: number, threshold: number, scale = 1) {
+    super(resolution.clone().multiplyScalar(scale), strength, radius, threshold);
+    this.scale = scale;
     this.needsSwap = false;
+  }
+
+  override setSize(width: number, height: number): void {
+    super.setSize(Math.max(2, Math.round(width * this.scale)), Math.max(2, Math.round(height * this.scale)));
   }
 
   /** The composited glow, valid after render(); the grade pass samples it. */
@@ -95,13 +108,42 @@ export class GlowPass extends UnrealBloomPass {
   }
 }
 
-/** The grade pass; with `bloom` it adds the glow texture (`tBloom`) to the scene before tone mapping. */
-function gradeMaterial(bloom: boolean): RawShaderMaterial {
+/** The glow: strength, radius and the scene luminance it starts at (sunlit snow sits near 1, the sun disc far above). */
+export const BLOOM = { strength: 0.16, radius: 0.45, threshold: 1.25 } as const;
+
+/** What the grade pass draws besides the tone mapping (each is a define, so an absent one costs nothing). */
+export interface GradeOptions {
+  /** Add the glow texture (`tBloom`) before tone mapping. */
+  readonly bloom: boolean;
+  /** Radial speed-blur samples; 0 leaves the blur out of the shader. */
+  readonly blurTaps: number;
+  /** The speed vignette. */
+  readonly vignette: boolean;
+}
+
+/** Strength of the blue lift on bright, bluish tones after AgX (the horizon haze, distant ridges): extra saturation, 0..1. */
+export const BLUE_LIFT = 0.75;
+
+/**
+ * The grade pass: tone mapping and the look, plus (by define) the glow, the radial speed blur and the
+ * speed vignette. The blur sits behind a uniform branch, so at rest it costs one comparison.
+ */
+function gradeMaterial(o: GradeOptions): RawShaderMaterial {
   const defines: Record<string, string> = { AGX_TONE_MAPPING: '', SRGB_TRANSFER: '' };
-  if (bloom) defines['BLOOM'] = '';
+  if (o.bloom) defines['BLOOM'] = '';
+  if (o.blurTaps > 0) defines['BLUR_TAPS'] = String(Math.round(o.blurTaps));
+  if (o.vignette) defines['VIGNETTE'] = '';
   return new RawShaderMaterial({
     name: 'SteezGrade',
-    uniforms: { tDiffuse: { value: null }, tBloom: { value: null }, toneMappingExposure: { value: 1 } },
+    uniforms: {
+      tDiffuse: { value: null },
+      tBloom: { value: null },
+      toneMappingExposure: { value: 1 },
+      uBlur: { value: 0 },
+      uFocus: { value: new Vector2(0.5, 0.5) },
+      uVignette: { value: 0 },
+      uAspect: { value: 1 },
+    },
     defines,
     vertexShader: /* glsl */ `
       precision highp float;
@@ -120,12 +162,33 @@ function gradeMaterial(bloom: boolean): RawShaderMaterial {
       #ifdef BLOOM
       uniform sampler2D tBloom;
       #endif
+      uniform float uBlur;
+      uniform vec2 uFocus;
+      uniform float uVignette;
+      uniform float uAspect;
       #include <tonemapping_pars_fragment>
       #include <colorspace_pars_fragment>
       ${HIGHLIGHT_SHAPE_GLSL}
       varying vec2 vUv;
       void main() {
+        float n = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
         vec3 c = texture2D(tDiffuse, vUv).rgb;
+        // Aspect-corrected offset from the focus of expansion (where the view is heading).
+        vec2 fromFocus = vUv - uFocus;
+        float r = length(fromFocus * vec2(uAspect, 1.0)) / max(uAspect, 1.0);
+        #ifdef BLUR_TAPS
+        if (uBlur > 0.0005) {
+          // Radial blur towards the focus, nothing within ~0.14 of it (the rider) and growing outwards, so
+          // the edges of the frame stream past. Taps are jittered per pixel so the streaks do not band.
+          float streak = uBlur * smoothstep(0.14, 0.62, r);
+          vec3 sum = c;
+          for (int k = 1; k < BLUR_TAPS; k++) {
+            float s = (float(k) - n) / float(BLUR_TAPS - 1);
+            sum += texture2D(tDiffuse, vUv - fromFocus * streak * s).rgb;
+          }
+          c = sum / float(BLUR_TAPS);
+        }
+        #endif
         #ifdef BLOOM
         c += texture2D(tBloom, vUv).rgb;
         #endif
@@ -134,6 +197,11 @@ function gradeMaterial(bloom: boolean): RawShaderMaterial {
         c = pow(max(c, 0.0), vec3(1.08));
         float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
         c = mix(vec3(l), c, 1.12);
+        // AgX takes most of the colour out of bright blues: the horizon haze and distant ridges came out a
+        // neutral grey. Lift the saturation of bright, bluish tones only (blue over red), so the haze reads
+        // pale blue and the distance layers; warm and neutral tones, sunlit snow among them, are untouched.
+        float blueness = smoothstep(0.0, 0.05, c.b - c.r) * smoothstep(0.12, 0.4, l);
+        c = max(mix(vec3(l), c, 1.0 + ${BLUE_LIFT.toFixed(3)} * blueness), 0.0);
         // Sunlit snow sits in AgX's shoulder, where a stop of light between two slopes is a few levels
         // and the snowfield goes flat white: stretch luminance about the snow's level (grade.ts).
         // Luminance only, so a faint tint is not stretched into a colour cast.
@@ -143,13 +211,21 @@ function gradeMaterial(bloom: boolean): RawShaderMaterial {
         float shade = 1.0 - smoothstep(0.05, 0.4, l);
         float warm = smoothstep(0.05, 0.3, l) * (1.0 - smoothstep(0.4, 0.75, l));
         c *= mix(vec3(1.0), vec3(0.975, 0.99, 1.04), shade) * mix(vec3(1.0), vec3(1.012, 1.0, 0.988), warm);
+        // Sunlit snow a warm white (sRGB about 219, 216, 210 where it was a flat 216 grey), so the sun side
+        // and the blue shade side read apart. Far too little to go cream: beige is a darker, browner tone.
+        float sunlit = smoothstep(0.35, 0.65, l) * (1.0 - smoothstep(0.9, 1.0, l));
+        c *= mix(vec3(1.0), vec3(1.018, 1.0, 0.972), sunlit);
+        #ifdef VIGNETTE
+        // A lens's faint fall-off at rest, closing in with speed (uVignette), centred on the frame.
+        float rv = length((vUv - 0.5) * vec2(uAspect, 1.0)) / length(vec2(uAspect, 1.0) * 0.5);
+        c *= 1.0 - (0.07 + uVignette) * smoothstep(0.45, 1.05, rv);
+        #endif
         c = clamp(c, 0.0, 1.0);
         vec4 outColor = vec4(c, 1.0);
         #ifdef SRGB_TRANSFER
         outColor = sRGBTransferOETF(outColor);
         #endif
         // Half-step dither so the sky gradient does not band.
-        float n = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
         outColor.rgb += (n - 0.5) / 255.0;
         gl_FragColor = outColor;
       }`,
@@ -185,10 +261,10 @@ export class PostPipeline {
     composer.setPixelRatio(pr);
     composer.setSize(width, height);
     this.composer = composer;
-    this.pending = { bloom: q.bloom, fxaa: q.post === 'fxaa' };
+    this.pending = { bloom: q.bloom, fxaa: q.post === 'fxaa', blurTaps: q.speedFx.blurTaps, vignette: q.speedFx.vignette };
   }
 
-  private pending: { bloom: boolean; fxaa: boolean } | null = null;
+  private pending: { bloom: QualitySettings['bloom']; fxaa: boolean; blurTaps: number; vignette: boolean } | null = null;
   private grade: ShaderPass | null = null;
 
   private build(scene: Scene, camera: Camera): void {
@@ -196,9 +272,10 @@ export class PostPipeline {
     const p = this.pending;
     if (!composer || !p) return;
     composer.addPass(new RenderPass(scene, camera));
-    const glow = p.bloom ? new GlowPass(this.size.clone(), 0.16, 0.45, 1.25) : null;
+    // Full: three's glow from half the frame. Lite (medium): from a quarter, a quarter of the fill.
+    const glow = p.bloom === 'off' ? null : new GlowPass(this.size.clone(), BLOOM.strength, BLOOM.radius, BLOOM.threshold, p.bloom === 'lite' ? 0.5 : 1);
     if (glow) composer.addPass(glow);
-    const grade = new ShaderPass(gradeMaterial(glow !== null));
+    const grade = new ShaderPass(gradeMaterial({ bloom: glow !== null, blurTaps: p.blurTaps, vignette: p.vignette }));
     const bloomUniform = grade.uniforms['tBloom'];
     if (glow && bloomUniform) bloomUniform.value = glow.glow;
     this.grade = grade;
@@ -227,6 +304,16 @@ export class PostPipeline {
     }
   }
 
+  /** This frame's speed effects (speedFx.ts): blur streak, focus of expansion in uv, extra vignette. */
+  setSpeedFx(blur: number, focus: readonly [number, number], vignette: number): void {
+    this.speed.blur = blur;
+    this.speed.fx = focus[0];
+    this.speed.fy = focus[1];
+    this.speed.vignette = vignette;
+  }
+
+  private readonly speed = { blur: 0, fx: 0.5, fy: 0.5, vignette: 0 };
+
   render(scene: Scene, camera: Camera): void {
     if (this.mode === 'none' || !this.composer) {
       this.renderer.render(scene, camera);
@@ -234,9 +321,20 @@ export class PostPipeline {
     }
     // The passes are built on the first render after configure(); this game has one scene and one camera.
     if (this.pending) this.build(scene, camera);
-    // The grade does the tone mapping here, so it takes the renderer's exposure (as the direct path does).
-    const exposure = this.grade?.uniforms['toneMappingExposure'];
-    if (exposure) exposure.value = this.renderer.toneMappingExposure;
+    const u = this.grade?.uniforms;
+    if (u) {
+      // The grade does the tone mapping here, so it takes the renderer's exposure (as the direct path does).
+      const set = (name: string, value: number): void => {
+        const uniform = u[name];
+        if (uniform) uniform.value = value;
+      };
+      set('toneMappingExposure', this.renderer.toneMappingExposure);
+      set('uBlur', this.speed.blur);
+      set('uVignette', this.speed.vignette);
+      set('uAspect', this.size.x / Math.max(1, this.size.y));
+      const focus = u['uFocus']?.value as Vector2 | undefined;
+      focus?.set(this.speed.fx, this.speed.fy);
+    }
     this.composer.render();
   }
 }

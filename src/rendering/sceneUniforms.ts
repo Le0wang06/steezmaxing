@@ -20,7 +20,16 @@ export const sceneUniforms = {
   uSunScale: { value: 1 },
   /** Height fog: x density (1/m) at y = z metres, y = 1 / scale height (1/m), z base altitude, w strength multiplier. */
   uFog: { value: new Vector4(4e-5, 1 / 1500, 2000, 1) },
+  /**
+   * Extra saturation of the haze (the aerial in-scatter and the low sky), for the path with no grade
+   * pass (low), which has no blue lift after AgX (post.ts BLUE_LIFT): without it the distance and the
+   * horizon go grey there. 0 on the graded paths.
+   */
+  uHazeSat: { value: 0 },
 };
+
+/** uHazeSat on the direct path: about what the grade's blue lift does to the horizon. */
+export const DIRECT_HAZE_SAT = 0.9;
 
 export type SceneUniforms = typeof sceneUniforms;
 
@@ -34,7 +43,12 @@ export const AERIAL_GLSL = /* glsl */ `
 uniform sampler2D uSky;
 uniform float uSkyScale;
 uniform vec4 uFog;
+uniform float uHazeSat;
 ${LUT_COORD_GLSL}
+vec3 stzHazeSat(vec3 c) {
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  return max(mix(vec3(l), c, 1.0 + uHazeSat), 0.0);
+}
 float stzFogDepth(vec3 camPos, vec3 dir, float dist) {
   float a = uFog.x * exp(-uFog.y * (camPos.y - uFog.z));
   float k = dir.y * uFog.y;
@@ -47,9 +61,9 @@ vec3 stzAerial(vec3 color, vec3 worldPos) {
   vec3 dir = toFrag / max(dist, 1e-3);
   float depth = stzFogDepth(cameraPosition, dir, dist);
   // Air scatters blue more than red, so distance shifts colour as well as fading it.
-  vec3 trans = exp(-depth * vec3(0.78, 0.92, 1.2));
+  vec3 trans = exp(-depth * vec3(0.7, 0.92, 1.3));
   vec3 skyDir = normalize(vec3(dir.x, max(dir.y, 0.015), dir.z));
-  vec3 inscatter = texture2D(uSky, stzSkyUv(skyDir)).rgb * uSkyScale;
+  vec3 inscatter = stzHazeSat(texture2D(uSky, stzSkyUv(skyDir)).rgb * uSkyScale);
   return color * trans + inscatter * (1.0 - trans);
 }
 `;
