@@ -414,7 +414,7 @@ export class Game {
     this.hud.clearCallouts();
     this.view.snap();
     this.view.build(this.sim.rider, 1, 0);
-    this.chase.reset(this.view.rider);
+    this.chase.reset(this.view.rider, this.sim.ground);
     this.model.reset();
     this.spray.clear();
     // Both kinds of track, so none of the last run shows after a quality change.
