@@ -14,7 +14,7 @@
 // the box on the snow and 1.1 in the air (a grab spreads the body).
 
 import type { PerspectiveCamera } from 'three';
-import type { RiderState } from '../physics/physics.ts';
+import { PHYS, type RiderState } from '../physics/physics.ts';
 
 /** The parts of the rider the measurement reads. */
 export type RiderBody = Pick<RiderState, 'pos' | 'normal' | 'crouch' | 'heading'>;
@@ -32,7 +32,7 @@ export const RIDER_BOX = {
 export interface Framing {
   /** The rider's height on screen over the frame height (0 when the rider is behind the camera). */
   share: number;
-  /** Eye to the rider's chest (m). */
+  /** Eye to the point the camera frames, the rider's centre of mass PHYS.comHeight above the feet (m). */
   distance: number;
   /** The chase boom's length before collision (m; 0 in first person): `distance` beyond it is the eye lifted clear of the snow. */
   boom: number;
@@ -70,7 +70,7 @@ export function recordFraming(camera: PerspectiveCamera, s: RiderState, speed: n
   last.right = rect.right;
   last.bottom = rect.bottom;
   last.top = rect.top;
-  last.distance = Math.hypot(camera.position.x - s.pos.x, camera.position.y - (s.pos.y + 0.9), camera.position.z - s.pos.z);
+  last.distance = Math.hypot(camera.position.x - s.pos.x, camera.position.y - (s.pos.y + PHYS.comHeight), camera.position.z - s.pos.z);
   last.boom = boom;
   last.above = camera.position.y - s.pos.y;
   last.speed = speed;

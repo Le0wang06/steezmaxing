@@ -108,10 +108,14 @@ describe('Controls', () => {
 
     pads = [pad({ axes: [-1, 0], pressed: [0] })];
     c.poll(1 / 60, true);
-    expect(c.read()).toMatchObject({ steer: -1, jump: true, brake: true });
+    // The pad's A charges an ollie: the touch Brake held into the charge turns into a back flip wind-up.
+    expect(c.read()).toMatchObject({ steer: -1, jump: true, brake: false, pitch: -1 });
 
+    // W pressed while the ollie charges is a front flip wind-up; with the touch back flip held they cancel.
     kb.input = { ...NONE, steer: 1, tuck: true };
-    expect(c.read()).toMatchObject({ steer: STEER.rampFloor, tuck: true, jump: true });
+    const both = c.read();
+    expect(both).toMatchObject({ steer: STEER.rampFloor, tuck: false, brake: false, jump: true });
+    expect(both.pitch).toBeUndefined();
   });
 
   it('inverts steering when the setting is on', () => {
@@ -204,17 +208,44 @@ describe('Controls', () => {
 });
 
 describe('steering feel', () => {
-  it('ramps a key press from the floor to full lock over rampTime, releases and reverses at once', () => {
+  it('ramps a key press from the floor to full lock over rampTime', () => {
     const ramp = new SteerRamp();
     expect(ramp.next(1, SIM_DT)).toBe(STEER.rampFloor);
     let v = 0;
     const steps = Math.ceil(STEER.rampTime / SIM_DT);
     for (let k = 0; k < steps; k++) v = ramp.next(1, SIM_DT);
     expect(v).toBe(1);
-    expect(ramp.next(-1, SIM_DT)).toBe(-STEER.rampFloor);
-    expect(ramp.next(0, SIM_DT)).toBe(0);
     // A fraction is capped by the ramp, never raised.
-    expect(ramp.next(0.3, SIM_DT)).toBe(0.3);
+    const fresh = new SteerRamp();
+    expect(fresh.next(0.3, SIM_DT)).toBe(0.3);
+  });
+
+  it('releases over releaseTime on the snow, at once in the air, and reverses through zero to the floor', () => {
+    const full = (): SteerRamp => {
+      const r = new SteerRamp();
+      for (let k = 0; k < 30; k++) r.next(1, SIM_DT);
+      return r;
+    };
+    // On the snow: down a share dt / releaseTime a step, zero after releaseTime.
+    const snow = full();
+    const first = snow.next(0, SIM_DT);
+    expect(first).toBeCloseTo(1 - SIM_DT / STEER.releaseTime, 9);
+    let v = first;
+    let steps = 1;
+    while (v !== 0 && steps < 100) {
+      v = snow.next(0, SIM_DT);
+      steps++;
+    }
+    expect(steps).toBe(Math.ceil(STEER.releaseTime / SIM_DT - 1e-9));
+    // In the air: zero at once, so a spin coasts on the physics' own momentum.
+    expect(full().next(0, SIM_DT, true)).toBe(0);
+    // A reversal runs down through zero and starts the other side at the floor, never jumping across.
+    const rev = full();
+    const seen: number[] = [];
+    for (let k = 0; k < 40; k++) seen.push(rev.next(-1, SIM_DT));
+    for (let k = 1; k < seen.length; k++) expect(Math.abs((seen[k] as number) - (seen[k - 1] as number))).toBeLessThanOrEqual(STEER.rampFloor + SIM_DT / STEER.releaseTime + 1e-9);
+    expect(seen.find((x) => x < 0)).toBe(-STEER.rampFloor);
+    expect(seen[seen.length - 1]).toBe(-1);
   });
 
   it('smooths the touch pad and releases at once when the finger lifts', () => {

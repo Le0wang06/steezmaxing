@@ -3,11 +3,31 @@
 // the game reads a single InputSource whatever the player holds.
 //
 // Gamepad, standard mapping (https://w3c.github.io/gamepad/#remapping):
-//   left stick x or d-pad: carve / spin    left stick up or RT: tuck
-//   left stick down or LT: brake           A (0): hold to charge, release to ollie
-//   B (1) or X (2): grab                   Start (9): pause    Back (8) or Y (3): restart
-//   right stick press (11): chase or first-person view
+//   left stick x or d-pad: carve / spin       A (0): hold to charge, release to ollie
+//   left stick y or d-pad up/down: on the snow tuck (up) and brake (down); in the air
+//     and while an ollie charges, a front flip (up) or back flip (down)
+//   RT (7): tuck, LT (6): brake, anywhere      B (1) or X (2): grab (indy; skis safety)
+//   LB (4): melon (skis mute)                  RB (5): method (skis tail)
+//   Start (9): pause    Back (8) or Y (3): restart    right stick press (11): view
 // Outside a run the d-pad and stick move focus, A clicks, B goes back.
+//
+// Up and down: one control, two jobs (Controls.read, VerticalRole).
+// - On the snow W/S (stick, d-pad, the Tuck and Brake buttons) tuck and brake.
+// - In the air, and while an ollie charges, they flip: RiderInput.pitch, +1 a front
+//   flip and -1 a back flip, with no tuck or brake (docs/INTERFACES.md, "Tricks").
+// - What a press does is decided when it goes down, and kept while it is held: a
+//   tuck held through the take-off stays a tuck in the air, so riding off a kicker
+//   in a tuck never flips anyone by surprise. A fresh press in the air flips. One
+//   exception, from the contract: a tuck or brake held when the ollie starts to
+//   charge turns into the flip wind-up.
+// - A flip held through the landing goes back to a tuck or brake a moment
+//   (FLIP.landGrace) after the board is down.
+//
+// Grabs: each grab has its own key or button, so W/S can flip during a grab
+// (keys J/E/Shift, K, L; pad B/X, LB, RB; touch: hold Grab, or slide up or
+// down on it). The rider physics picks the grab from tuck and brake at the press
+// (grabFor), so in the air the grab's kind is sent that way: method/tail with
+// tuck, melon/mute with brake, indy/safety with neither.
 //
 // Steering feel, per physics step (read() runs once a step):
 // - Digital steering (keys, d-pad) ramps: the first step of a press steers at
@@ -15,45 +35,68 @@
 //   builds at its own rate (edgeRate), slower than the ramp, so a carve starts
 //   on the very next step exactly as before; what the ramp softens is what
 //   reads steer directly: pivoting at walking pace, the air spin and wind-up.
-//   Release and reversal are instant.
+//   On the snow a release runs down to zero over STEER.releaseTime, and a
+//   reversal runs down through zero and starts the other side at the floor. In
+//   the air a release is instant, so a spin coasts on its own momentum.
 // - The stick has a radial dead zone (both axes together, so pushing up to
 //   tuck does not wobble the carve), an outer dead zone so worn sticks still
 //   reach full lock, and a response curve for fine carving near the centre.
+//   The flip axis uses the same shaping.
 // - The touch pad's steer is smoothed over STEER.touchSmoothing seconds; lifting
 //   the finger releases at once.
-// - Steer is quantised to the ghost tape's 1/100, so the physics sees exactly
-//   what a tape replays (src/gameplay/ghost.ts packs steer to -100..100).
+// - Steer and pitch are quantised to the ghost tape's 1/100, so the physics sees
+//   exactly what a tape replays (src/gameplay/ghost.ts packs steer to -100..100).
 
 import type { InputSource } from '../core/game.ts';
 import type { InputTape } from '../gameplay/ghost.ts';
-import type { RiderInput } from '../physics/physics.ts';
+import type { RiderInput, RiderMode } from '../physics/physics.ts';
 import { SIM_DT } from '../physics/sim.ts';
 import { toggleCameraView } from './camera.ts';
+import { seenRiderMode } from './riderSeen.ts';
 
 export type Device = 'keyboard' | 'gamepad' | 'touch';
 export type Control = 'steer' | 'tuck' | 'brake' | 'jump';
 export type PadAction = 'pause' | 'restart' | 'confirm' | 'back' | 'up' | 'down' | 'left' | 'right';
 
-/** Rider input plus the grab the rider physics may read (added there separately). */
-export type DeviceInput = RiderInput & { grab?: boolean };
+/** Which grab: 0 indy (skis safety), 1 melon (skis mute), 2 method (skis tail). */
+export type GrabKind = 0 | 1 | 2;
 
-/** What a touch layer reports; see ui/touch.ts. */
+/** What one device reports: rider input in its raw sense (tuck and brake are up and down), plus the grab's kind. */
+export type DeviceInput = RiderInput & { grab?: boolean; grabKind?: GrabKind };
+
+/** A gamepad read: the snow meaning of the stick in tuck and brake, plus what the air and flips need. */
+export interface PadRead extends DeviceInput {
+  /** Stick or d-pad up (+) and down (-), shaped like the steering: the flip axis. */
+  vert: number;
+  /** The triggers alone: they tuck and brake in the air too. */
+  triggerTuck: boolean;
+  triggerBrake: boolean;
+}
+
+/** What a touch layer reports; see touch.ts. */
 export interface TouchState {
   readonly steer: number;
   readonly tuck: boolean;
   readonly brake: boolean;
   readonly jump: boolean;
   readonly grab: boolean;
+  /** Which grab the Grab button started (a slide up or down on it picks); 0 when absent. */
+  readonly grabKind?: GrabKind;
+  /** The flip wound up by sliding up (+) or down (-) on the held Ollie button; 0 when absent. */
+  readonly pitch?: number;
 }
 
 export interface TouchSource {
   readonly state: TouchState;
+  /** Shows the Tuck and Brake buttons as Front flip and Back flip (in the air) or as themselves. */
+  showFlip?(on: boolean): void;
 }
 
 export const STEER = {
-  /** Digital steering: share of full lock on the first step of a press, and seconds to full lock. */
+  /** Digital steering: share of full lock on the first step of a press, seconds to full lock, seconds for a release from full to none (on the snow). */
   rampFloor: 0.55,
   rampTime: 0.12,
+  releaseTime: 0.06,
   /** Touch pad: smoothing time constant (s). */
   touchSmoothing: 0.035,
   /** Stick: radial dead zone, outer dead zone (tilt that already counts as full) and response exponent. */
@@ -62,14 +105,30 @@ export const STEER = {
   stickCurve: 1.6,
 } as const;
 
+export const FLIP = {
+  /** A flip still held this long (s) after the board is down (not charging) turns back into a tuck or brake. */
+  landGrace: 0.15,
+} as const;
+
 const STICK_PRESS = 0.55;
 const NAV_REPEAT_S = 0.28;
 /** Right stick press: switch the camera view. */
 const VIEW_BUTTON = 11;
+/** Grab buttons: B and X indy, LB melon, RB method. */
+const GRAB_BUTTONS: readonly (readonly [number, GrabKind])[] = [
+  [5, 2],
+  [4, 1],
+  [1, 0],
+  [2, 0],
+];
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
 
 /** Rescales a stick tilt (0..1) through the dead zones and the response curve. */
 function shapeTilt(a: number): number {
-  const t = Math.min(1, Math.max(0, (a - STEER.stickDeadzone) / (STEER.stickOuter - STEER.stickDeadzone)));
+  const t = clamp((a - STEER.stickDeadzone) / (STEER.stickOuter - STEER.stickDeadzone), 0, 1);
   return t ** STEER.stickCurve;
 }
 
@@ -90,53 +149,77 @@ export function shapeStickX(x: number, y: number): number {
   return (x / len) * shapeTilt(len);
 }
 
+/** The stick's forward push (+ up, the gamepad's -y) with the same radial shaping: the flip axis. */
+export function shapeStickUp(x: number, y: number): number {
+  const v = -shapeStickX(y, x);
+  return v === 0 ? 0 : v;
+}
+
 /** Reads one standard-mapping gamepad into rider input. */
-export function readPad(pad: Pick<Gamepad, 'axes' | 'buttons'>): DeviceInput {
+export function readPad(pad: Pick<Gamepad, 'axes' | 'buttons'>): PadRead {
   const pressed = (i: number): boolean => pad.buttons[i]?.pressed === true;
   const value = (i: number): number => pad.buttons[i]?.value ?? 0;
   const dpad = (pressed(15) ? 1 : 0) - (pressed(14) ? 1 : 0);
-  const stickX = shapeStickX(pad.axes[0] ?? 0, pad.axes[1] ?? 0);
-  const stickY = pad.axes[1] ?? 0;
-  return {
-    steer: dpad !== 0 ? dpad : stickX,
-    tuck: stickY < -STICK_PRESS || value(7) > 0.4 || pressed(12),
-    brake: stickY > STICK_PRESS || value(6) > 0.4 || pressed(13),
+  const dpadUp = (pressed(12) ? 1 : 0) - (pressed(13) ? 1 : 0);
+  const ax = pad.axes[0] ?? 0;
+  const ay = pad.axes[1] ?? 0;
+  const stickY = Number.isFinite(ay) ? ay : 0;
+  const triggerTuck = value(7) > 0.4;
+  const triggerBrake = value(6) > 0.4;
+  let grabKind: GrabKind | null = null;
+  for (const [button, kind] of GRAB_BUTTONS) {
+    if (pressed(button)) {
+      grabKind = kind;
+      break;
+    }
+  }
+  const out: PadRead = {
+    steer: dpad !== 0 ? dpad : shapeStickX(ax, ay),
+    tuck: stickY < -STICK_PRESS || triggerTuck || pressed(12),
+    brake: stickY > STICK_PRESS || triggerBrake || pressed(13),
     jump: pressed(0),
-    grab: pressed(1) || pressed(2),
+    grab: grabKind !== null,
+    vert: dpadUp !== 0 ? dpadUp : shapeStickUp(ax, ay),
+    triggerTuck,
+    triggerBrake,
   };
+  if (grabKind !== null) out.grabKind = grabKind;
+  return out;
 }
+
+const IDLE_PAD: PadRead = { steer: 0, tuck: false, brake: false, jump: false, grab: false, vert: 0, triggerTuck: false, triggerBrake: false };
 
 function idle(input: DeviceInput): boolean {
   return input.steer === 0 && !input.tuck && !input.brake && !input.jump && input.grab !== true;
 }
 
-/** Digital steering (-1, 0, +1) to a ramped steer: the floor at once, full lock after rampTime. A fraction is capped, never raised. */
+/**
+ * Digital steering (-1, 0, +1) to a ramped steer: the floor at once, full lock after rampTime. On the
+ * snow a release runs down to zero over releaseTime (and a reversal runs down, then starts the other side
+ * at the floor); in the air a release is instant. A fraction is capped, never raised.
+ */
 export class SteerRamp {
-  private side = 0;
-  private held = 0;
+  private value = 0;
 
-  next(raw: number, dt: number): number {
-    const side = Math.sign(raw);
-    if (side === 0 || !Number.isFinite(raw)) {
-      this.side = 0;
-      this.held = 0;
-      return 0;
+  next(raw: number, dt: number, airborne = false): number {
+    const target = Number.isFinite(raw) ? clamp(raw, -1, 1) : 0;
+    const side = Math.sign(target);
+    const v = this.value;
+    if (side === 0 || (v !== 0 && Math.sign(v) !== side)) {
+      // A release, or the first half of a reversal: back towards zero.
+      const fall = airborne ? Infinity : dt / STEER.releaseTime;
+      if (Math.abs(v) <= fall) this.value = side === 0 ? 0 : side * Math.min(Math.abs(target), STEER.rampFloor);
+      else this.value = v - Math.sign(v) * fall;
+      return this.value;
     }
-    if (side !== this.side) {
-      // A new press or a reversal starts at the floor on the new side.
-      this.side = side;
-      this.held = 0;
-    } else {
-      this.held += dt;
-    }
-    // A cap that rises from the floor to full lock: a fractional source is never pushed above itself.
-    const cap = STEER.rampFloor + (1 - STEER.rampFloor) * Math.min(1, this.held / STEER.rampTime);
-    return side * Math.min(Math.abs(raw), cap);
+    // A press or a hold: the floor at once, then up at the ramp's rate.
+    const up = Math.abs(v) < STEER.rampFloor ? STEER.rampFloor : Math.abs(v) + ((1 - STEER.rampFloor) / STEER.rampTime) * dt;
+    this.value = side * Math.min(Math.abs(target), up);
+    return this.value;
   }
 
   reset(): void {
-    this.side = 0;
-    this.held = 0;
+    this.value = 0;
   }
 }
 
@@ -158,21 +241,79 @@ export class SteerSmoother {
   }
 }
 
-/** Rounds steer to the tape's resolution, so a replay feeds physics the same number (and never -0). */
+/** What a held up or down control does this step: ride (tuck or brake) or flip. */
+export type VerticalRole = 'ride' | 'flip';
+
+/**
+ * Decides, for one device's up/down control, whether it tucks and brakes or flips. A press takes the
+ * role of the moment it goes down (flip in the air or while an ollie charges, ride on the snow) and keeps
+ * it while held, with two changes: a ride held into an ollie's charge becomes the flip wind-up, and a flip
+ * held FLIP.landGrace after the board is down (not charging) goes back to riding. Released, it reports
+ * what a press would do now.
+ */
+export class VerticalRoles {
+  private side = 0;
+  private role: VerticalRole | null = null;
+  private grounded = 0;
+
+  next(v: number, airborne: boolean, charging: boolean, dt: number): VerticalRole {
+    const side = Number.isFinite(v) ? Math.sign(v) : 0;
+    const flipTime = airborne || charging;
+    if (side === 0) {
+      this.side = 0;
+      this.role = null;
+      this.grounded = 0;
+      return flipTime ? 'flip' : 'ride';
+    }
+    if (side !== this.side) {
+      // A new press, or up straight to down: a new decision.
+      this.side = side;
+      this.role = null;
+      this.grounded = 0;
+    }
+    if (this.role === null) this.role = flipTime ? 'flip' : 'ride';
+    else if (this.role === 'ride' && charging) this.role = 'flip';
+    if (this.role === 'flip') {
+      this.grounded = flipTime ? 0 : this.grounded + dt;
+      if (this.grounded > FLIP.landGrace) this.role = 'ride';
+    }
+    return this.role;
+  }
+
+  /** True while a press is held. */
+  get held(): boolean {
+    return this.side !== 0;
+  }
+
+  reset(): void {
+    this.side = 0;
+    this.role = null;
+    this.grounded = 0;
+  }
+}
+
+/** Rounds a -1..1 axis to the tape's resolution, so a replay feeds physics the same number (and never -0). */
 export function quantizeSteer(v: number): number {
   // The same arithmetic as the tape: an integer count of hundredths over 100.
-  const r = Number.isFinite(v) ? Math.round(Math.max(-1, Math.min(1, v)) * 100) / 100 : 0;
+  const r = Number.isFinite(v) ? Math.round(clamp(v, -1, 1) * 100) / 100 : 0;
   return r === 0 ? 0 : r;
 }
+
+/** The rider fields the controls read: in the air or not. */
+export type RiderModeSource = { readonly mode: RiderMode };
 
 export class Controls implements InputSource {
   private readonly keyboard: InputSource;
   private touch: TouchSource | null = null;
-  private pad: DeviceInput = { steer: 0, tuck: false, brake: false, jump: false, grab: false };
+  private pad: PadRead = IDLE_PAD;
   /** The pad's steer this frame is the d-pad (digital), not the stick. */
   private padDigital = false;
   private readonly ramp = new SteerRamp();
   private readonly touchSteer = new SteerSmoother();
+  private readonly kbVertical = new VerticalRoles();
+  private readonly padVertical = new VerticalRoles();
+  private readonly touchVertical = new VerticalRoles();
+  private touchFlipShown: boolean | null = null;
   private prevButtons: boolean[] = [];
   private navHeld: PadAction | null = null;
   private navTimer = 0;
@@ -196,13 +337,14 @@ export class Controls implements InputSource {
     });
     window.addEventListener('gamepaddisconnected', (e) => {
       if (this.padIndex === e.gamepad.index) this.padIndex = null;
-      this.pad = { steer: 0, tuck: false, brake: false, jump: false, grab: false };
+      this.pad = IDLE_PAD;
       this.padDigital = false;
     });
   }
 
   setTouch(touch: TouchSource | null): void {
     this.touch = touch;
+    this.touchFlipShown = null;
   }
 
   get lastDevice(): Device {
@@ -261,36 +403,82 @@ export class Controls implements InputSource {
     this.prevButtons = now;
   }
 
-  read(): RiderInput {
+  /**
+   * One physics step of rider input. `rider` is the rider this input will move (its mode decides what up
+   * and down do); without it the controls use the mode the camera last drew (riderSeen.ts).
+   */
+  read(rider?: RiderModeSource): RiderInput {
+    const mode: RiderMode = rider?.mode ?? seenRiderMode();
+    const airborne = mode === 'air';
     const kb = this.keyboard.read() as DeviceInput;
     const t = this.touch?.state ?? null;
     const p = this.pad;
     if (!idle(kb)) this.noteDevice('keyboard');
     if (t && (t.steer !== 0 || t.tuck || t.brake || t.jump || t.grab)) this.noteDevice('touch');
-    // One source steers, keyboard first: digital sources ramp, the stick is already shaped, touch is smoothed.
+
+    // Steer. One source steers, keyboard first: digital sources ramp, the stick is already shaped, touch is smoothed.
     // The ramp and the smoother advance every step, so each releases cleanly when its source lets go.
     const digital = kb.steer !== 0 ? kb.steer : this.padDigital ? p.steer : 0;
-    const ramped = this.ramp.next(digital, SIM_DT);
+    const ramped = this.ramp.next(digital, SIM_DT, airborne);
     const touched = this.touchSteer.next(t?.steer ?? 0, SIM_DT);
-    let steer = digital !== 0 ? ramped : p.steer !== 0 ? p.steer : touched;
-    steer = Math.max(-1, Math.min(1, steer));
+    let steer = ramped !== 0 ? ramped : p.steer !== 0 && !this.padDigital ? p.steer : touched;
+    steer = clamp(steer, -1, 1);
     if (this.invertSteer) steer = -steer;
     steer = quantizeSteer(steer);
-    const out: DeviceInput = {
-      ...kb,
-      steer,
-      tuck: kb.tuck || p.tuck || (t?.tuck ?? false),
-      brake: kb.brake || p.brake || (t?.brake ?? false),
-      jump: kb.jump || p.jump || (t?.jump ?? false),
-    };
-    const grab = kb.grab === true || p.grab === true || (t?.grab ?? false);
-    if (grab || 'grab' in kb) out.grab = grab;
+
+    // Up and down: tuck and brake on the snow, a flip in the air or while an ollie charges.
+    const jump = kb.jump || p.jump || (t?.jump ?? false);
+    const charging = jump && mode === 'ground';
+    const kbV = (kb.tuck ? 1 : 0) - (kb.brake ? 1 : 0);
+    const touchV = t ? (t.tuck ? 1 : 0) - (t.brake ? 1 : 0) : 0;
+    const kbRole = this.kbVertical.next(kbV, airborne, charging, SIM_DT);
+    const padRole = this.padVertical.next(p.vert, airborne, charging, SIM_DT);
+    const touchRole = this.touchVertical.next(touchV, airborne, charging, SIM_DT);
+    let pitch = 0;
+    let tuck = p.triggerTuck;
+    let brake = p.triggerBrake;
+    if (kbRole === 'flip') pitch += kbV;
+    else {
+      tuck ||= kb.tuck;
+      brake ||= kb.brake;
+    }
+    if (padRole === 'flip') pitch += p.vert;
+    else {
+      tuck ||= p.tuck;
+      brake ||= p.brake;
+    }
+    if (touchRole === 'flip') pitch += touchV;
+    else {
+      tuck ||= t?.tuck ?? false;
+      brake ||= t?.brake ?? false;
+    }
+    // The touch flip wind-up: a slide on the held Ollie button.
+    if (charging && t?.pitch) pitch += t.pitch;
+    pitch = quantizeSteer(pitch);
+
+    // Grabs. In the air the grab's kind rides on tuck and brake, which is how the physics picks it.
+    const grabKind: GrabKind | null = kb.grab === true ? (kb.grabKind ?? 0) : p.grab === true ? (p.grabKind ?? 0) : t?.grab ? (t.grabKind ?? 0) : null;
+    if (airborne && grabKind !== null) {
+      tuck = grabKind === 2;
+      brake = grabKind === 1;
+    }
+
+    const out: RiderInput = { steer, tuck, brake, jump };
+    if (grabKind !== null || 'grab' in kb) out.grab = grabKind !== null;
+    if (pitch !== 0) out.pitch = pitch;
     if (this.coast) {
       out.steer = 0;
       out.tuck = false;
       out.jump = false;
       out.brake = true;
       if ('grab' in out) out.grab = false;
+      delete out.pitch;
+    }
+    // The touch buttons say what they do: Front flip and Back flip in the air, Tuck and Brake on the snow.
+    const flipShown = this.touchVertical.held ? touchRole === 'flip' : airborne;
+    if (this.touch?.showFlip && flipShown !== this.touchFlipShown) {
+      this.touchFlipShown = flipShown;
+      this.touch.showFlip(flipShown);
     }
     if (out.steer !== 0) this.used.add('steer');
     if (out.tuck) this.used.add('tuck');

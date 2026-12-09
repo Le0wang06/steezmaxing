@@ -170,10 +170,16 @@ Free rides and autopilot runs are not recorded.
 | Action | Keyboard (by key position) | Gamepad (standard mapping) | Touch |
 |---|---|---|---|
 | Carve / spin | A D or arrows | left stick or d-pad | slide the steering pad |
-| Tuck | W or up | stick up, RT or d-pad up | Tuck |
-| Brake (on skis: snowplough below 9 m/s, hockey stop above) | S or down | stick down, LT or d-pad down | Brake |
+| Tuck (on the snow) | W or up | stick up, RT or d-pad up | Tuck |
+| Brake (on the snow; on skis: snowplough below 9 m/s, hockey stop above) | S or down | stick down, LT or d-pad down | Brake |
 | Ollie | hold Space, release to pop | hold A | hold Ollie |
-| Grab (in the air) | E or Shift (with W a method, with S a melon; on skis a safety, with W a tail, with S a mute) | B or X | Grab |
+| Front flip / back flip (in the air) | W / S | stick or d-pad up / down | Front flip / Back flip (the Tuck and Brake buttons, relabelled in the air) |
+| Flip wind-up (while the ollie charges) | W / S with Space held | stick up / down with A held | hold Ollie and slide up / down |
+| Cork, rodeo, misty | a flip with A or D | the stick on a diagonal | Front or Back flip with the steering pad |
+| Grab: indy (skis: safety) | J, E or Shift | B or X | hold Grab |
+| Grab: melon (skis: mute) | K | LB | slide down on Grab |
+| Grab: method (skis: tail) | L | RB | slide up on Grab |
+| Tuck in the air (a tighter body) | W held from before the take-off | RT | Tuck held from before the take-off |
 | Camera: chase or first-person | C | right stick press | View button (once the HUD has one) |
 | Restart | R | Y or Back | pause, then Restart |
 | Pause | Esc or P | Start | pause button |
@@ -189,6 +195,38 @@ Touch: phones and tablets in landscape get a steering pad under the left thumb
 hold buttons under the right. Portrait shows "Turn your phone sideways" and
 holds the game paused.
 
+### Flips and grabs (`src/camera/devices.ts`, `FLIP`; `src/camera/input.ts`; `src/camera/touch.ts`)
+
+Up and down is one control with two jobs, the same on every device (the
+contract is docs/INTERFACES.md, "Tricks"):
+
+- On the snow it tucks and brakes. In the air, and while an ollie charges, it
+  flips: `RiderInput.pitch`, +1 a front flip and -1 a back flip, with no tuck or
+  brake sent alongside.
+- What a press does is decided when it goes down and kept while it is held. A
+  tuck held through the take-off stays a tuck in the air, so riding off a kicker
+  in a tuck never flips anyone by surprise; press again in the air to flip. A
+  tuck or brake held when the ollie starts to charge becomes the flip wind-up.
+- A flip still held when the board lands turns back into a tuck or brake 0.15 s
+  later (`FLIP.landGrace`); the grace also carries a wind-up through the pop.
+- The stick's flip axis has the steering's radial dead zone and curve, so a
+  diagonal spins and flips at once (a cork). `pitch` is rounded to hundredths,
+  like `steer`, so a ghost tape replays it exactly.
+- Grabs have their own keys and buttons, so W and S can flip during a grab.
+  The physics picks the grab from tuck and brake at the press (`grabFor`), so in
+  the air the controls send a grab's kind that way: method or tail with tuck,
+  melon or mute with brake, indy or safety with neither. Nothing of the kind is
+  sent on the snow, so holding K before a jump never brakes.
+- Touch: the moment the board leaves the snow the Tuck and Brake buttons turn
+  blue and read Front flip and Back flip (with a turning arrow); back on the
+  snow they read Tuck and Brake again. A slide of 18 px up or down on a held
+  Ollie winds a flip up; on Grab it picks method (up) or melon (down), and a
+  70 ms hold without a slide is the indy.
+- The controls need to know whether the rider is in the air. The game's
+  `InputSource.read()` passes nothing, so they use the mode the camera drew
+  last (`src/camera/riderSeen.ts`), at most one 120 Hz step behind at 60 Hz.
+  `Controls.read(rider)` with the physics rider is exact.
+
 ### Steering feel (`src/camera/devices.ts`, `STEER`)
 
 Input is read once per physics step (120 Hz), so everything below is measured
@@ -196,7 +234,7 @@ in steps.
 
 | Device | What happens to steer | Numbers |
 |---|---|---|
-| Keys, d-pad | ramps: the first step of a press steers at the floor, full lock follows; release and reversal are instant | floor 0.55, full after 0.12 s |
+| Keys, d-pad | ramps: the first step of a press steers at the floor, full lock follows. On the snow a release runs down to zero and a reversal runs down through zero, then starts the other side at the floor; in the air a release is instant, so a spin coasts on its own momentum | floor 0.55, full after 0.12 s, release 0.06 s |
 | Stick | radial dead zone on the stick's length (a push up to tuck doesn't move the carve), an outer dead zone so worn sticks reach full lock, then a response curve for fine carving near the centre | dead zone 0.15, full at 0.95, curve x^1.6 |
 | Touch pad | dead zone around the centre (steer starts from 0 beyond it, no jump), then smoothed; lifting the finger releases at once | dead zone 8%, time constant 35 ms |
 
@@ -207,6 +245,15 @@ the wait for the next step after the key event (at most one frame). The ramp
 softens what reads steer directly: pivoting at walking pace, air spins and the
 spin wind-up. `tests/unit/devices.test.ts` checks the edge step by step against a
 snapped key, on a board and on skis, tucked and not.
+
+Measured on the real physics (a 20 degree plane, `measure-feel.ts` from the
+phase 2 work, one run each, deterministic): a key reaches 90% of full lock in
+108 ms, before and after. A release from full reaches 10% in 58 ms (8 ms
+before, a single step), and a reversal reaches 90% the other way in 167 ms
+(108 ms before). In S-turns at 47 km/h the chase view's yaw trails the travel
+line by 12.5 degrees RMS (23.6 at most) with a yaw acceleration of 157 deg/s^2
+RMS, identical before and after: on the snow the edge unwinds at its own rate,
+slower than the key's release.
 
 Steer reaches the physics rounded to hundredths, the resolution of the ghost
 tape, so a recorded run replays exactly.
@@ -234,8 +281,23 @@ tape, so a recorded run replays exactly.
 - **Terrain:** the camera keeps 1 m from the snow under and around it (0.9 m
   in first person, 0.8 m at the peak of a shake), more than the 0.5 m near
   plane needs, and rises to keep the rider in sight over a ridge.
+- **Flips and corks:** the view never rolls or pitches with the rider. It
+  frames the pivot (`PHYS.comHeight`, 0.85 m above the feet, the point the drawn
+  rider turns about), keeps world up, levels the carve's bank quickly at the
+  take-off and drops the speed rattle in the air, so the horizon stays level.
+  The boom keeps its take-off length through the air, and the field of view and
+  boom angle keep the take-off speed, so a fall, a tuck or an upside-down body
+  never pumps the camera; after the landing the boom eases to the snow's length.
+  `tests/unit/cameraFlips.test.ts` rides a double backflip and a cork 720 with
+  the trick fields set by hand: the camera is the same to 1e-9 m with and without
+  the trick, rolls less than 0.5 degrees, and keeps the pivot in the band.
 - **First-person** (C): at head height over the board, looking down the
   travel line; it rolls with the lean and looks to the landing in the air.
+  Through a flip or a roll (past 20 degrees or 2 rad/s) it pulls back to the
+  chase view in about 0.25 s, arcing over the head, so the trick is seen with a level horizon, and eases
+  back to the eyes after the landing. Turning the eyes with the body would spin
+  the world twice a second; keeping them level would hide the trick. Under
+  reduced motion it stays in the eyes, level.
 - **Shake** on hard landings and crashes, and the speed rattle. They share a
   0 to 1 scale, and both are off when the system asks for reduced motion,
   which also halves the roll and the speed widening. Settings set these through `setCameraOptions({ view, shake,

@@ -476,7 +476,8 @@ describe('the rider on screen', () => {
       const steep = ridePlane((35 * Math.PI) / 180, () => kmh * KMH, 3);
       const reach = (r: Ride): number => Math.hypot(r.chase.eye.x - r.s.pos.x, r.chase.eye.y - (r.s.pos.y + CAMERA.chest), r.chase.eye.z - r.s.pos.z);
       expect(Math.abs(reach(steep) - reach(flat))).toBeLessThan(0.3);
-      expect(cameraFraming().distance - cameraFraming().boom).toBeLessThan(1e-6);
+      // On its boom: at 130 km/h on 35 degrees the clearance lifts the eye a couple of centimetres at most.
+      expect(cameraFraming().distance - cameraFraming().boom).toBeLessThan(0.03);
     }
   });
 
