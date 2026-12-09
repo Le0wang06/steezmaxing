@@ -8,21 +8,23 @@
 // smooths only changes of speed (facets, landings), which is how the chase view
 // keeps up at 100 km/h without bobbing over every triangle.
 //
-// Chase view:
-// - It sits behind the direction of travel; its yaw springs towards the travel
-//   line, softer in the air so spins read on the rider, not the world.
-// - Size: the rider is drawn a quarter of the frame tall at every speed. The eye
-//   sits on a boom behind the rider's chest, raised a set angle above the snow
-//   line from under the rider to under the eye (so a steep slope or a steep
-//   landing never pushes it up and away), and the boom is as long as it takes
-//   to draw a nominal rider (src/camera/framing.ts, in a fixed half crouch) at
-//   that share of the frame, through this frame's field of view. Its length is
-//   solved each frame, not sprung: the size holds while the springs move, and a
-//   tuck or a stand changes the rider, not the camera.
-// - Speed shows without shrinking the rider: the field of view widens a little
-//   (the boom shortens to match, so the world stretches past a rider of the
-//   same size), the boom drops towards the slope, and above 75 km/h a small
-//   rattle comes in.
+// Chase view (tuned towards Rider Republic's: a loose follow and a wide, speed-driven field of view):
+// - The eye sits on a fixed boom: 4.5 m behind the board and 1.6 m above it,
+//   measured in the snow line from under the rider to under the eye (so a steep
+//   slope or a steep landing never pushes it up and away). The view looks at a
+//   point 2 m ahead of the rider down the slope, at chest height.
+// - Loose follow: the point followed is a spring with a 0.15 s time constant
+//   (fed the rider's velocity, so a steady speed has no lag and only changes of
+//   speed or line show), and the yaw follows the travel line with a 0.3 s time
+//   constant, so a carve swings the view round the rider.
+// - Speed: the field of view opens from 70 degrees at rest to 90 at 30 m/s
+//   (108 km/h), eased in from 10 m/s; the rider shrinks a little on screen as it
+//   opens, which is the speed sense. From 15 m/s a rattle comes in, up to half a
+//   degree at 130 km/h.
+// - Bank: the view rolls with the rider's lean, up to 9 degrees.
+// - Landing: a dip of the eye, scaled by the impact (the physics' landImpact, or
+//   the speed into the slope measured here at touchdown): deepest 70 ms after
+//   the touchdown, a sixth of it left at 0.3 s.
 // - Framing: the view pitches so the rider stays in the lower-middle of the
 //   frame. In the air it follows the arc and, as the landing nears, pitches
 //   towards the predicted touchdown point, keeping the rider within the band.
@@ -38,10 +40,10 @@
 //   the drawn rider turns about), never the flip, roll or air tilt. Up is world
 //   up, so the horizon is level; the carve's bank levels out fast in the air and
 //   the speed rattle (snow chatter) fades out there.
-// - Through the air the boom holds the length it had at take-off, and the field
-//   of view and boom angle hold the take-off speed, so a fall, a tuck or an
-//   inverted body never pumps the camera. On the snow again the boom eases to
-//   the snow's length (CAMERA.reachRate).
+// - In the air it keeps tracking the rider's position but holds the heading of
+//   the take-off line: nothing the rider does in the air turns it. After the
+//   landing it eases back to following the travel line over 0.4 s. The field of
+//   view holds the take-off speed, so a fall never pumps it.
 //
 // First-person: the eye rides at head height above the board, looking down the
 // travel line and a little down the slope; it rolls with the lean, follows the
@@ -53,12 +55,13 @@
 // motion it stays in the eyes, level, with no pull-back.
 //
 // Hard landings and crashes add trauma: shake of size trauma squared that
-// decays. Shake has a scale (a setting) and is off under reduced motion, which
-// also halves the roll and the speed widening of the field of view.
+// decays. Shake has a scale (a setting) that also scales the landing dip and the
+// speed rattle; all three are off under reduced motion, which also halves the
+// roll and the speed widening of the field of view.
 
 import { PerspectiveCamera, Quaternion, Vector3 } from 'three';
 import { PHYS, speedOf, type RiderState } from '../physics/physics.ts';
-import { RIDER_BOX, recordFraming, riderScreenShare, type RiderBody } from './framing.ts';
+import { recordFraming } from './framing.ts';
 import { noteRiderMode } from './riderSeen.ts';
 
 /** The ground the camera keeps clear of: the ground the rider rides (terrain plus kickers). */
@@ -78,18 +81,21 @@ export interface CameraOptions {
 }
 
 export const CAMERA = {
-  /** Field of view (degrees): at rest, widening at full speed, the speed it is full at (m/s, 130 km/h); first-person the same. */
-  fovBase: 60,
-  fovSpeed: 7,
-  fovFullSpeed: 36.1,
+  /**
+   * Field of view (degrees): at rest, and how much it widens by full speed; the widening eases in
+   * (smoothstep) from fovFrom to fovFull (m/s). First person opens by the same amount over the same speeds.
+   */
+  fovBase: 70,
+  fovSpeed: 20,
+  fovFrom: 10,
+  fovFull: 30,
   fpFovBase: 72,
-  fpFovSpeed: 8,
-  fpFovFullSpeed: 27.8,
+  fpFovSpeed: 20,
   /** Spring rate of the field of view (rad/s). */
   fovRate: 2.2,
-  /** Roll per radian of the rider's lean, its cap (rad) and spring rate: chase, then first-person. */
-  rollShare: 0.08,
-  rollMax: 0.07,
+  /** Roll per radian of the rider's lean, its cap (rad, 9 degrees) and spring rate: chase, then first-person. */
+  rollShare: 0.17,
+  rollMax: (9 * Math.PI) / 180,
   fpRollShare: 0.32,
   fpRollMax: 0.2,
   rollRate: 5,
@@ -101,14 +107,24 @@ export const CAMERA = {
   shakeAngle: 0.035,
   shakeHz: 19,
   /**
-   * Speed rattle: comes in from and is full at (m/s, 75 and 130 km/h); at full, the sway round the
-   * rider and the roll round the line of sight (rad); noise frequency (Hz).
+   * Speed rattle: comes in from and is full at (m/s, 54 and 130 km/h); at full, the sway round the
+   * rider and the roll round the line of sight (rad: 0.35 and 0.5 degrees at most); noise frequency (Hz).
    */
-  speedShakeFrom: 21,
+  speedShakeFrom: 15,
   speedShakeFull: 36.1,
-  speedShakeSway: 0.004,
-  speedShakeRoll: 0.003,
+  speedShakeSway: (0.35 * Math.PI) / 180,
+  speedShakeRoll: (0.5 * Math.PI) / 180,
   speedShakeHz: 24,
+  /**
+   * Landing dip: the eye drops this far per m/s of impact (the speed into the slope at touchdown), at
+   * most landDipMax (m), and springs back at landDipRate (rad/s; the deepest point is 1/rate after the
+   * touchdown, about 70 ms; a sixth of the dip is left at 0.3 s, under 2% at 0.5 s). Impacts under
+   * landDipFrom (m/s) are soaked up by the legs: no dip.
+   */
+  landDipPerImpact: 0.04,
+  landDipMax: 0.35,
+  landDipFrom: 1,
+  landDipRate: 14,
   /**
    * Where the rider's chest sits, as a share of the half frame height below the
    * centre: held in the air, kept within [frameMin, frameMax] always (frameLand
@@ -126,37 +142,40 @@ export const CAMERA = {
    * the drawn rider turns about through flips and corks (PHYS.comHeight, docs/INTERFACES.md "Tricks").
    */
   chest: PHYS.comHeight,
-  /** The rider's height on screen, as a share of the frame height (0.25 is 270 px at 1080p). */
-  share: 0.25,
-  /** Boom angle above the slope of the travel line (rad): at rest, at full speed, the speed it is full at (m/s); its spring rate. */
-  boomAngle: 0.26,
-  boomAngleFast: 0.17,
-  boomFullSpeed: 36.1,
-  boomRate: 2.5,
+  /** The eye: this far behind the board along the snow line, and this far above it across the snow line (m). */
+  followBack: 4.5,
+  followUp: 1.6,
   /** Lowest the boom may sit above level, whatever the slope (rad). */
   elevationMin: 0.09,
   /** The snow line the boom stands on: spring rate (rad/s) and limits (rad, + rising behind the rider). */
   slopeRate: 3,
   slopeMin: -0.35,
   slopeMax: 1.0,
-  /** The crouch of the nominal rider the boom is sized for: between a riding stance (0.15) and a tuck (1). */
-  nominalCrouch: 0.6,
   /** On the snow the view looks at a point this far ahead of the rider down the slope, at chest height (m). */
-  lookAhead: 4,
+  lookAhead: 2,
   /** A crash pulls the chase view back and up this far (m), at this spring rate (rad/s). */
   crashBack: 1.6,
   crashUp: 0.8,
   offsetRate: 2.5,
-  /** Yaw spring rate (rad/s) on the ground, in the air and in a crash; share of the turn rate it leads by. */
-  yawRate: 5.5,
+  /**
+   * Yaw spring rate (rad/s) on the ground (a 0.3 s time constant), in the air and in a crash; share of the
+   * turn rate it leads by. With a lead of 0.3 a steady turn at r rad/s leaves the view 1.4 r / yawRate
+   * behind the travel line: 0.25 rad at a carve's 0.6 rad/s, the swing that shows the carve.
+   */
+  yawRate: 1 / 0.3,
   yawRateAir: 2.2,
   yawRateCrash: 1.2,
   yawLead: 0.3,
+  /** After a landing the yaw eases from the take-off line it held through the air back to the travel line over this long (s). */
+  airYawRelease: 0.4,
   /** Fastest the chase view may turn in a crash (rad/s): no whip as the rider tumbles. */
   crashTurnMax: 0.9,
-  /** Anchor (the point the view follows) spring rates: horizontal, vertical on the ground, in the air, in a crash. */
-  anchorRate: 18,
-  anchorRateY: 9,
+  /**
+   * Anchor (the point the view follows) spring rates (rad/s): horizontal and vertical on the ground (a
+   * 0.15 s time constant), vertical in the air (tighter, to keep the arc in frame), and in a crash.
+   */
+  anchorRate: 1 / 0.15,
+  anchorRateY: 1 / 0.15,
   anchorRateYAir: 11,
   anchorRateCrash: 3,
   /** Pitch spring rate (rad/s). */
@@ -191,11 +210,6 @@ export const CAMERA = {
   fpPitchRate: 6,
   /** A move further than this in one frame is a respawn: the camera starts over there (m). */
   teleport: 25,
-  /**
-   * After a landing the boom eases from the length it held through the air to the length the snow asks
-   * for (rad/s): no pump at take-off, none in the air, a smooth settle on the snow.
-   */
-  reachRate: 4,
   /**
    * First person through a flip or a roll: the view pulls back to the chase view for the trick (in, 1/s;
    * about a quarter of a second), and eases back to the eyes after the landing (out, 1/s). A flip or roll counts once past flipSeen (rad)
@@ -374,19 +388,24 @@ function snowSlope(ground: CameraGround, x: number, z: number, dx: number, dz: n
   return clamp(Number.isFinite(raw) ? raw : 0, CAMERA.slopeMin, CAMERA.slopeMax);
 }
 
-/** The boom's angle above the slope at `speed` (m/s): it drops towards the slope as speed builds. */
-function boomAngleAt(speed: number): number {
-  return CAMERA.boomAngle + (CAMERA.boomAngleFast - CAMERA.boomAngle) * smoothstep(0, CAMERA.boomFullSpeed, speed);
+/** The boom from the chest to the eye: its length (m) and its angle above the snow line (rad). */
+const BOOM_LENGTH = Math.hypot(CAMERA.followBack, CAMERA.followUp - CAMERA.chest);
+const BOOM_ANGLE = Math.atan2(CAMERA.followUp - CAMERA.chest, CAMERA.followBack);
+
+/** Degrees the chase field of view widens at `speed` (m/s): eased in from fovFrom, full at fovFull. */
+export function fovWiden(speed: number): number {
+  return smoothstep(CAMERA.fovFrom, CAMERA.fovFull, speed) * CAMERA.fovSpeed;
 }
 
-/** Degrees the chase field of view widens at `speed` (full at fovFullSpeed, eased in). */
-function fovWiden(speed: number): number {
-  return smoothstep(0, 1, speed / CAMERA.fovFullSpeed) * CAMERA.fovSpeed;
-}
-
-/** Degrees the first-person field of view widens at `speed`. */
+/** Degrees the first-person field of view widens at `speed`, over the same speeds. */
 function fpFovWiden(speed: number): number {
-  return smoothstep(0, 1, speed / CAMERA.fpFovFullSpeed) * CAMERA.fpFovSpeed;
+  return smoothstep(CAMERA.fovFrom, CAMERA.fovFull, speed) * CAMERA.fpFovSpeed;
+}
+
+/** The eye's drop (m) for a landing `impact` m/s into the slope. */
+export function landDip(impact: number): number {
+  if (!Number.isFinite(impact)) return 0;
+  return Math.min(CAMERA.landDipMax, CAMERA.landDipPerImpact * Math.max(0, impact - CAMERA.landDipFrom));
 }
 
 /**
@@ -430,7 +449,6 @@ export class ChaseCamera {
   private readonly az = spring();
   private readonly yaw = spring();
   private readonly slope = spring();
-  private readonly boom = spring(CAMERA.boomAngle);
   private readonly crash = spring();
   private readonly pitch = spring();
   private readonly lift = spring();
@@ -442,18 +460,25 @@ export class ChaseCamera {
   private readonly fpPitch = spring();
   private readonly roll = spring();
   private readonly fov = spring(CAMERA.fovBase);
-  /** The boom's length beyond the solved length: what the air held, eased out after the landing (m). */
-  private readonly reachOff = spring();
   // First-person roll and field of view.
   private readonly fpRoll = spring();
   private readonly fpFov = spring(CAMERA.fpFovBase);
+  /** The landing dip (m, + down): kicked at touchdown, springing back to 0. Both views. */
+  private readonly dip = spring();
   /** Last frame's spring targets, so each spring knows how its target moved over the frame. */
-  private readonly last = { x: 0, y: 0, z: 0, yaw: 0, slope: 0, boom: 0, crash: 0, pitch: 0, lift: 0, ex: 0, ey: 0, ez: 0, fpYaw: 0, fpPitch: 0 };
-  /** The boom's length this frame (m): eye to chest before collision. */
-  private reach = 0;
-  /** A camera and a nominal rider for sizing the boom (boomLength). */
-  private readonly probe = new PerspectiveCamera(60, 1, 0.1, 100);
-  private readonly nominal: RiderBody = { pos: { x: 0, y: 0, z: 0 }, normal: { x: 0, y: 1, z: 0 }, crouch: CAMERA.nominalCrouch, heading: 0 };
+  private readonly last = { x: 0, y: 0, z: 0, yaw: 0, slope: 0, crash: 0, pitch: 0, lift: 0, ex: 0, ey: 0, ez: 0, fpYaw: 0, fpPitch: 0 };
+  /** The boom's length this frame (m): eye to chest before collision, the crash pull included. */
+  private reach = BOOM_LENGTH;
+  /** The travel line at take-off, held through the air and released over airYawRelease after the landing; null when not held. */
+  private heldYaw: number | null = null;
+  /** Seconds since the last touchdown (Infinity before the first). */
+  private sinceTouch = Infinity;
+  /** Whether the rider was in the air last frame, and its velocity then (m/s): the impact at touchdown is measured from it. */
+  private wasAir = false;
+  private readonly airVel = { x: 0, y: 0, z: 0 };
+  /** The impact of the last touchdown (m/s into the slope) and the dip it gave (m), for tests and tuning. */
+  lastImpact = 0;
+  lastDip = 0;
   private air = 0;
   private land = 0;
   private trauma = 0;
@@ -464,9 +489,6 @@ export class ChaseCamera {
   private crashYaw: number | null = null;
   /** The speed the framing follows: the rider's, held at its take-off value through the air (m/s). */
   private heldSpeed: number | null = null;
-  /** The boom's length at take-off, held through the air (m); and this frame's length before a crash pull. */
-  private heldReach: number | null = null;
-  private baseReach = 0;
   /** First person: how far the view has pulled back to the chase view for a trick (0..1), and whether one is under way. */
   private pull = 0;
   private tricking = false;
@@ -502,16 +524,22 @@ export class ChaseCamera {
     settle(this.yaw, yaw);
     const slope = normalSlope(s, yaw);
     settle(this.slope, slope);
-    settle(this.boom, boomAngleAt(speed));
     settle(this.crash, 0);
     settle(this.lift, 0);
     settle(this.roll, 0);
     settle(this.fpRoll, 0);
     settle(this.fov, CAMERA.fovBase + fovWiden(speed));
     settle(this.fpFov, CAMERA.fpFovBase + fpFovWiden(speed));
-    settle(this.reachOff, 0);
+    settle(this.dip, 0);
     this.heldSpeed = s.mode === 'air' ? speed : null;
-    this.heldReach = null;
+    this.heldYaw = s.mode === 'air' ? yaw : null;
+    this.sinceTouch = Infinity;
+    this.wasAir = s.mode === 'air';
+    this.airVel.x = s.vel.x;
+    this.airVel.y = s.vel.y;
+    this.airVel.z = s.vel.z;
+    this.lastImpact = 0;
+    this.lastDip = 0;
     this.pull = 0;
     this.tricking = false;
     this.air = s.mode === 'air' ? 1 : 0;
@@ -524,13 +552,11 @@ export class ChaseCamera {
     l.z = s.pos.z;
     l.yaw = yaw;
     l.slope = slope;
-    l.boom = this.boom.x;
     l.crash = 0;
     l.lift = 0;
     // The pitch that frames the rider on the ground, from the resting eye.
     const elevation = this.elevation();
-    this.reach = this.boomLength(elevation, slope, this.fov.x);
-    this.baseReach = this.reach;
+    this.reach = BOOM_LENGTH;
     const p = groundPitch(-this.reach * Math.sin(elevation), this.reach * Math.cos(elevation), slope);
     settle(this.pitch, p);
     l.pitch = p;
@@ -571,6 +597,7 @@ export class ChaseCamera {
     // The line held through a crash is the one the view had when it began.
     if (s.mode === 'crashed') this.crashYaw ??= view === 'first' ? this.fpYaw.x : this.yaw.x;
     else this.crashYaw = null;
+    this.airAndLanding(s, dt);
     // The framing follows the speed of the snow: through the air it holds the take-off speed, so the
     // field of view and the boom stay put while the rider falls, flips or tucks.
     if (inAir) this.heldSpeed ??= speed;
@@ -601,7 +628,7 @@ export class ChaseCamera {
     }
 
     // The chase view always runs (first person blends towards it for tricks); first person when chosen.
-    this.chase(s, ground, dt, landIn, reduced, frameSpeed);
+    this.chase(s, ground, dt, landIn, reduced);
     if (view === 'first') this.firstPerson(s, ground, dt, landIn, reduced);
     const pose = this.compose(fp, ground);
     camera.position.set(pose.x, pose.y, pose.z);
@@ -663,6 +690,63 @@ export class ChaseCamera {
   }
 
   /**
+   * Take-off and touchdown: holds the take-off line through the air and releases it after the landing;
+   * at touchdown kicks the landing dip from the impact, and drops the anchor's own vertical overshoot
+   * (the dip replaces it, so its size is set by the impact alone). Advances the dip spring.
+   */
+  private airAndLanding(s: RiderState, dt: number): void {
+    const inAir = s.mode === 'air';
+    if (inAir) {
+      this.heldYaw ??= travelYaw(s) ?? this.last.yaw;
+      this.sinceTouch = Infinity;
+      this.airVel.x = s.vel.x;
+      this.airVel.y = s.vel.y;
+      this.airVel.z = s.vel.z;
+    } else if (s.mode === 'crashed') {
+      this.heldYaw = null;
+    } else if (this.wasAir) {
+      this.sinceTouch = 0;
+      const impact = this.touchdownImpact(s);
+      const depth = landDip(impact);
+      this.lastImpact = impact;
+      this.lastDip = depth;
+      // A critically damped spring kicked from rest with velocity v reaches v / (rate e) at t = 1 / rate.
+      if (depth > 0) this.dip.v += depth * CAMERA.landDipRate * Math.E;
+      this.ay.v = s.vel.y;
+    } else {
+      this.sinceTouch += dt;
+      if (this.sinceTouch >= CAMERA.airYawRelease) this.heldYaw = null;
+    }
+    this.wasAir = inAir;
+    springTo(this.dip, 0, 0, CAMERA.landDipRate, 0, dt);
+  }
+
+  /**
+   * The speed into the slope at this touchdown (m/s): the physics' own landImpact when it was set by this
+   * landing, otherwise last frame's air velocity against the snow's normal under the rider.
+   */
+  private touchdownImpact(s: RiderState): number {
+    if (Number.isFinite(s.landImpact) && s.landImpact > 0 && s.sinceLand >= 0 && s.sinceLand < 0.1) return s.landImpact;
+    const n = s.normal;
+    const len = Math.hypot(n.x, n.y, n.z);
+    if (!(len > 1e-6)) return Math.max(0, -this.airVel.y);
+    return Math.max(0, -(this.airVel.x * n.x + this.airVel.y * n.y + this.airVel.z * n.z) / len);
+  }
+
+  /** The yaw the view follows: the travel line, or the take-off line held through the air and eased out after the landing. */
+  private yawWant(s: RiderState, fallback: number): number {
+    const travel = travelYaw(s) ?? fallback;
+    if (this.heldYaw === null) return travel;
+    if (s.mode === 'air') return this.heldYaw;
+    return this.heldYaw + wrap(travel - this.heldYaw) * smoothstep(0, CAMERA.airYawRelease, this.sinceTouch);
+  }
+
+  /** The landing dip drawn this frame (m, + down): none under reduced motion, scaled by the shake setting. */
+  private dipShown(reduced: boolean): number {
+    return reduced ? 0 : Math.max(0, this.dip.x) * options.shake;
+  }
+
+  /**
    * The pose drawn: the chase pose, the first-person pose, or a blend of the two (`fp` the first-person
    * share): the eyes and the directions of view are blended, and a blended eye keeps clear of the snow.
    */
@@ -693,42 +777,17 @@ export class ChaseCamera {
 
   /** The boom's angle above level: the slope of the travel line plus the boom's own angle above it. */
   private elevation(): number {
-    return clamp(this.slope.x + this.boom.x, CAMERA.elevationMin, 1.3);
+    return clamp(this.slope.x + BOOM_ANGLE, CAMERA.elevationMin, 1.3);
   }
 
-  /**
-   * The boom length (eye to chest, m) that draws a nominal rider `share` of the frame tall: the rider
-   * in a half crouch on a slope of `slope` (rad, + downhill), seen from behind at `elevation` above level
-   * through a vertical field of view of `fovDeg`. The size is close to inversely proportional to the
-   * length, so two corrections from the pinhole guess land it within a hundredth of a percent.
-   */
-  private boomLength(elevation: number, slope: number, fovDeg: number): number {
-    const cam = this.probe;
-    cam.fov = fovDeg;
-    cam.updateProjectionMatrix();
-    const n = this.nominal;
-    n.normal.x = Math.sin(slope);
-    n.normal.y = Math.cos(slope);
-    const tall = RIDER_BOX.height - RIDER_BOX.crouch * n.crouch;
-    let d = tall / (2 * CAMERA.share * Math.tan((fovDeg * Math.PI) / 360));
-    for (let k = 0; k < 2; k++) {
-      cam.position.set(-d * Math.cos(elevation), CAMERA.chest + d * Math.sin(elevation), 0);
-      cam.lookAt(0, CAMERA.chest, 0);
-      cam.updateMatrixWorld();
-      const share = riderScreenShare(cam, n);
-      if (share > 1e-4) d *= share / CAMERA.share;
-    }
-    return d;
-  }
-
-  /** The chase pose for this frame, into cPose (and the chase roll). `speed` is the speed the framing follows. */
-  private chase(s: RiderState, ground: CameraGround, dt: number, landIn: number, reduced: boolean, speed: number): void {
+  /** The chase pose for this frame, into cPose (and the chase roll). */
+  private chase(s: RiderState, ground: CameraGround, dt: number, landIn: number, reduced: boolean): void {
     const l = this.last;
     const crashed = s.mode === 'crashed';
     const inAir = s.mode === 'air';
 
-    // Yaw: towards the travel line (held through a crash, with a capped turn rate).
-    const want = crashed && this.crashYaw !== null ? this.crashYaw : (travelYaw(s) ?? l.yaw);
+    // Yaw: towards the travel line (the take-off line in the air; held through a crash, with a capped turn rate).
+    const want = crashed && this.crashYaw !== null ? this.crashYaw : this.yawWant(s, l.yaw);
     const yawRate = crashed ? CAMERA.yawRateCrash : inAir ? CAMERA.yawRateAir : CAMERA.yawRate;
     springAngle(this.yaw, l.yaw, want, yawRate, crashed ? 0 : CAMERA.yawLead, dt);
     if (crashed) this.yaw.v = clamp(this.yaw.v, -CAMERA.crashTurnMax, CAMERA.crashTurnMax);
@@ -748,35 +807,21 @@ export class ChaseCamera {
     if (Math.abs(s.pos.y - this.ay.x) > 6) settle(this.ay, s.pos.y + Math.sign(this.ay.x - s.pos.y) * 6);
 
     // The boom stands on the snow line from under the rider to under the eye (last frame's reach),
-    // sprung. It drops towards it with speed; a crash pulls back and up.
+    // sprung; its length and angle above that line are fixed. A crash pulls back and up.
     const slopeWant = snowSlope(ground, s.pos.x, s.pos.z, dx, dz, this.reach * Math.cos(this.elevation()));
     springTo(this.slope, l.slope, slopeWant, CAMERA.slopeRate, 0, dt);
     l.slope = slopeWant;
-    const boomWant = boomAngleAt(speed);
-    springTo(this.boom, l.boom, boomWant, CAMERA.boomRate, 0, dt);
-    l.boom = boomWant;
     const crashWant = crashed ? 1 : 0;
     springTo(this.crash, l.crash, crashWant, CAMERA.offsetRate, 0, dt);
     l.crash = crashWant;
     const elevation = this.elevation();
-    // The boom's length: solved for this frame's field of view and elevation on the snow; held at its
-    // take-off length through the air (a flip, a tuck or the arc never pumps it); eased back after landing.
-    const solved = this.boomLength(elevation, this.slope.x, this.fov.x);
-    if (inAir) {
-      this.heldReach ??= this.baseReach;
-      settle(this.reachOff, this.heldReach - solved);
-    } else {
-      this.heldReach = null;
-      springTo(this.reachOff, 0, 0, CAMERA.reachRate, 0, dt);
-    }
-    this.baseReach = solved + this.reachOff.x;
-    this.reach = this.baseReach + CAMERA.crashBack * this.crash.x;
+    this.reach = BOOM_LENGTH + CAMERA.crashBack * this.crash.x;
 
-    // The eye before collision: behind the chest along the boom.
+    // The eye before collision: behind the chest along the boom, dropped by the landing dip.
     const back = this.reach * Math.cos(elevation);
     const ex = this.ax.x - dx * back;
     const ez = this.az.x - dz * back;
-    const ey0 = this.ay.x + CAMERA.chest + this.reach * Math.sin(elevation) + CAMERA.crashUp * this.crash.x;
+    const ey0 = this.ay.x + CAMERA.chest + this.reach * Math.sin(elevation) + CAMERA.crashUp * this.crash.x - this.dipShown(reduced);
 
     // Collision. Keep the sight line from the eye to the chest clear of the snow (lift, sprung: fast up,
     // slow down), then never closer to the snow under and around the eye than the clearance (hard).
@@ -886,7 +931,7 @@ export class ChaseCamera {
   private firstPerson(s: RiderState, ground: CameraGround, dt: number, landIn: number, reduced: boolean): void {
     const l = this.last;
     const crashed = s.mode === 'crashed';
-    const want = crashed && this.crashYaw !== null ? this.crashYaw : (travelYaw(s) ?? l.fpYaw);
+    const want = crashed && this.crashYaw !== null ? this.crashYaw : this.yawWant(s, l.fpYaw);
     springAngle(this.fpYaw, l.fpYaw, want, crashed ? CAMERA.yawRateCrash : CAMERA.fpYawRate, crashed ? 0 : 0.6, dt);
     if (crashed) this.fpYaw.v = clamp(this.fpYaw.v, -CAMERA.crashTurnMax, CAMERA.crashTurnMax);
     l.fpYaw = want;
@@ -900,7 +945,7 @@ export class ChaseCamera {
     springTo(this.ez, fz, l.ez, crashed ? CAMERA.anchorRateCrash : CAMERA.fpEyeRate, lead, dt);
     springTo(this.ey, fy, l.ey, crashed ? CAMERA.anchorRateCrash : CAMERA.fpEyeRateY, lead, dt);
     const floor = groundAround(ground, this.ex.x, this.ez.x, CAMERA.clearanceReach * 0.6) + CAMERA.clearance * 0.9;
-    const ey = Math.max(this.ey.x, floor);
+    const ey = Math.max(this.ey.x - this.dipShown(reduced), floor);
     const f = this.fPose;
     f.x = this.ex.x;
     f.y = ey;

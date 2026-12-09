@@ -4,9 +4,12 @@
 // frame-strip proof (tests/e2e/flip-camera-stills.spec.ts), which renders the same frames in a browser.
 
 import { PerspectiveCamera, Quaternion, Vector3 } from 'three';
-import { CAMERA, ChaseCamera, type CameraGround } from '../../src/camera/camera.ts';
+import { ChaseCamera, type CameraGround } from '../../src/camera/camera.ts';
 import { cameraFraming } from '../../src/camera/framing.ts';
 import { createRider, PHYS, type RiderState } from '../../src/physics/physics.ts';
+
+/** A half crouch, between a riding stance (0.15) and a tuck (1). */
+const RIDING_CROUCH = 0.6;
 
 export const SLOPE = (20 * Math.PI) / 180;
 export const ground: CameraGround = { heightAt: (x) => -Math.tan(SLOPE) * x };
@@ -41,7 +44,7 @@ export function rideTrick(trick: Trick, hz = 60, camera = new PerspectiveCamera(
   const dt = 1 / hz;
   const s: RiderState = createRider(0, 0, 0, 0);
   s.normal = { x: Math.sin(SLOPE), y: Math.cos(SLOPE), z: 0 };
-  s.crouch = CAMERA.nominalCrouch;
+  s.crouch = RIDING_CROUCH;
   const v = 18;
   s.vel.x = v * Math.cos(SLOPE);
   s.vel.y = -v * Math.sin(SLOPE);
@@ -109,7 +112,7 @@ export function rideTrick(trick: Trick, hz = 60, camera = new PerspectiveCamera(
         s.vel.y = -s.vel.x * Math.tan(SLOPE);
         s.flip = s.roll = s.flipRate = s.rollRate = s.tight = 0;
         s.airTilt = { x: 0, y: 0, z: 0, w: 1 };
-        s.crouch = CAMERA.nominalCrouch;
+        s.crouch = RIDING_CROUCH;
       }
     }
     // Seconds to touchdown, by the same ballistic sweep the frame loop uses.

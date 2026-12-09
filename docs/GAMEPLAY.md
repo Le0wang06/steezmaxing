@@ -354,22 +354,33 @@ tape, so a recorded run replays exactly.
 
 ### Camera (`src/camera/camera.ts`, `CAMERA`)
 
-- **Chase view** (default): behind the direction of travel, sized so the
-  rider is a quarter of the frame tall (270 px of a 1080p frame) at every
-  speed from standing to 130 km/h. The eye sits on a boom behind the chest,
-  15 degrees above the snow line from under the rider to under the eye, so a
-  steep slope or a steep landing never pushes it up and away. The boom's
-  length is worked out each frame from the field of view, for a rider in a
-  half crouch: a tuck draws the rider a little shorter (about 0.22 of the
-  frame) and a riding stance a little taller (about 0.29), and the camera does
-  not move for either. The view banks a little with a carve.
-- **Speed** shows without shrinking the rider: the field of view opens from 60
-  to 67 degrees by 130 km/h while the boom shortens to match, the boom drops
-  to 10 degrees over the snow by 130 km/h, and from 75 km/h a small rattle
-  turns the view about the rider (the world shakes, the rider stays put).
-- **In the air** it follows the arc and, from 1.2 s before touchdown, pitches
-  towards where the rider will land, keeping the rider in the frame, and
-  eases back to the rider over the last moments so the landing is seen.
+- **Chase view** (default), tuned towards Rider Republic's: the eye sits on a
+  fixed boom 4.5 m behind the board and 1.6 m above it, measured in the snow
+  line from under the rider to under the eye (it pivots about the chest, so a
+  steep slope or a steep landing never pushes it up and away), and looks at a
+  point 2 m ahead of the rider at chest height. A tuck or a stand changes the
+  rider, not the camera.
+- **Loose follow:** the point followed is a spring with a 0.15 s time constant,
+  fed the rider's velocity, so a steady speed has no lag and only changes of
+  speed or line show; the yaw follows the travel line with a 0.3 s time
+  constant, so a carve swings the view round the rider (about 0.25 rad behind
+  the line in a steady 0.6 rad/s turn). The view banks with the lean, 0.17 of
+  it, up to 9 degrees.
+- **Speed:** the field of view opens from 70 degrees at rest to 90 at 30 m/s
+  (108 km/h), eased in (smoothstep) from 10 m/s, so the rider shrinks from
+  about a fifth of the frame at rest to about a seventh at speed while the
+  world stretches past. From 54 km/h a rattle turns the view about the rider
+  (the world shakes, the rider stays put), up to half a degree at 130 km/h.
+- **Landing:** the eye dips 4 cm per m/s of impact past 1 m/s (at most 35 cm),
+  deepest 70 ms after the touchdown, a sixth of it left at 0.3 s. The impact is the
+  physics' `landImpact` when that landing set it, otherwise the speed into the
+  slope the camera measured from the rider's last air velocity.
+- **In the air** it keeps tracking the rider's position but holds the heading
+  of the take-off line (nothing the rider does in the air turns it), and eases
+  back to the travel line over 0.4 s after the landing. From 1.2 s before
+  touchdown it pitches towards where the rider will land, keeping the rider in
+  the frame, and eases back to the rider over the last moments so the landing
+  is seen.
 - **In a crash** it holds the line it had, eases back 1.6 m and up 0.8 m, and
   turns no faster than 0.9 rad/s, however the rider tumbles.
 - **Terrain:** the camera keeps 1 m from the snow under and around it (0.9 m
@@ -379,9 +390,9 @@ tape, so a recorded run replays exactly.
   frames the pivot (`PHYS.comHeight`, 0.85 m above the feet, the point the drawn
   rider turns about), keeps world up, levels the carve's bank quickly at the
   take-off and drops the speed rattle in the air, so the horizon stays level.
-  The boom keeps its take-off length through the air, and the field of view and
-  boom angle keep the take-off speed, so a fall, a tuck or an upside-down body
-  never pumps the camera; after the landing the boom eases to the snow's length.
+  The boom is a fixed length and the field of view keeps the take-off speed
+  through the air, so a fall, a tuck or an upside-down body never pumps the
+  camera.
   `tests/unit/cameraFlips.test.ts` rides a double backflip and a cork 720 with
   the trick fields set by hand: the camera is the same to 1e-9 m with and without
   the trick, rolls less than 0.5 degrees, and keeps the pivot in the band.
@@ -392,8 +403,8 @@ tape, so a recorded run replays exactly.
   back to the eyes after the landing. Turning the eyes with the body would spin
   the world twice a second; keeping them level would hide the trick. Under
   reduced motion it stays in the eyes, level.
-- **Shake** on hard landings and crashes, and the speed rattle. They share a
-  0 to 1 scale, and both are off when the system asks for reduced motion,
+- **Shake** on hard landings and crashes, the landing dip and the speed rattle.
+  They share a 0 to 1 scale, and all are off when the system asks for reduced motion,
   which also halves the roll and the speed widening. Settings set these through `setCameraOptions({ view, shake,
   reducedMotion })`; until reduced motion is set there, it follows the system
   preference.

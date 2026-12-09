@@ -1,8 +1,10 @@
 // Snow spray against the rider's real pose: in a hard carve, on the board and
 // on skis, turning either way, the spray must stay low and clear of the body
-// (it used to fly up the inside of the turn and cover the skier).
+// (it used to fly up the inside of the turn and cover the skier). Its amount
+// follows the lateral slip, and its shape the slip angle: a thin rooster tail in
+// a carve, a wide sheet in a skid.
 
-import { Vector3, type Bone } from 'three';
+import { Quaternion, Vector3, type Bone } from 'three';
 import { describe, expect, it } from 'vitest';
 import { RiderAnimator } from '../../src/character/animator.ts';
 import type { GearAnimator } from '../../src/character/animatorCore.ts';
@@ -13,7 +15,8 @@ import { SkiAnimator } from '../../src/character/skiAnimator.ts';
 import type { Discipline } from '../../src/core/discipline.ts';
 import { createRider, stepRider, type Ground, type RiderEvent } from '../../src/physics/physics.ts';
 import { SIM_DT } from '../../src/physics/sim.ts';
-import { SnowSpray } from '../../src/effects/riderEffects.ts';
+import { lateralSlip, sheetShare, SnowSpray, SPRAY, sprayRate } from '../../src/effects/riderEffects.ts';
+import type { GearContact } from '../../src/character/animatorCore.ts';
 import { boneWorld, loadRiderFixture } from './riderFixture.ts';
 
 const flat: Ground = {
@@ -42,9 +45,11 @@ interface Carve {
   readonly inside: number;
   /** 95th percentile height of visible spray above the snow (m). */
   readonly high: number;
+  /** Share of visible spray within 25 cm of the torso (pelvis to head). */
+  readonly onTorso: number;
 }
 
-async function carve(discipline: Discipline, steer: number): Promise<Carve> {
+async function carve(discipline: Discipline, steer: number, brake = false): Promise<Carve> {
   const { body, bones } = await loadRiderFixture();
   const rig = new Rig(bones);
   const build = buildRider(slimBody(body, jointPositions(rig.bindP)), discipline);
@@ -57,12 +62,13 @@ async function carve(discipline: Discipline, steer: number): Promise<Carve> {
   const named = (n: string): Bone => bones[rig.index(n)] as Bone;
   let live = 0;
   let onBody = 0;
+  let onTorso = 0;
   let inside = 0;
   const heights: number[] = [];
   const before = new Vector3();
   for (let k = 0; k < Math.round(1.6 / SIM_DT); k++) {
     before.set(s.vel.x, 0, s.vel.z);
-    stepRider(s, { steer, tuck: false, brake: false, jump: false, grab: false }, flat, SIM_DT, events);
+    stepRider(s, { steer, tuck: false, brake, jump: false, grab: false }, flat, SIM_DT, events);
     anim.update(s, up, SIM_DT, { heightAt: () => 0 }, 3);
     spray.update(s, anim.contacts, SIM_DT);
     if (k * SIM_DT < 0.8) continue;
@@ -87,12 +93,54 @@ async function carve(discipline: Discipline, steer: number): Promise<Carve> {
       live++;
       const near = Math.min(toSegment(p, pelvis, head), ...knees.map((kn) => toSegment(p, pelvis, kn)));
       if (near < 0.25) onBody++;
+      if (toSegment(p, pelvis, head) < 0.25) onTorso++;
       if (Math.hypot(p.x - centre.x, p.z - centre.z) < radius - 0.1) inside++;
       heights.push(p.y);
     }
   }
   heights.sort((a, b) => a - b);
-  return { live, onBody: onBody / Math.max(1, live), inside: inside / Math.max(1, live), high: heights[Math.floor(heights.length * 0.95)] ?? 0 };
+  return { live, onBody: onBody / Math.max(1, live), inside: inside / Math.max(1, live), high: heights[Math.floor(heights.length * 0.95)] ?? 0, onTorso: onTorso / Math.max(1, live) };
+}
+
+/**
+ * A straight run at 14 m/s along +x with the gear turned `slipDeg` off the travel line, the edge and carve load
+ * set by hand: the spray's footprint after 1.5 s, in the rider's frame. `thickness` is how wide the spray is
+ * across the travel line where it is (the spread across, in 1 m slices along, median over the slices, m);
+ * `live` the particles alive.
+ */
+function footprint(slipDeg: number, carveG: number, edge: number): { live: number; thickness: number } {
+  const spray = new SnowSpray();
+  const s = createRider(0, 0, 0, 0);
+  const slip = (slipDeg * Math.PI) / 180;
+  s.vel.x = 14;
+  s.heading = -slip;
+  s.carveG = carveG;
+  s.edge = edge;
+  const board: GearContact = { q: new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), slip), pos: new Vector3(), halfWidth: 0.13, front: 0.75, back: 0.75 };
+  for (let k = 0; k < Math.round(1.5 / SIM_DT); k++) {
+    s.pos.x += s.vel.x * SIM_DT;
+    spray.update(s, [board], SIM_DT);
+  }
+  const pos = spray.points.geometry.getAttribute('position');
+  const size = spray.points.geometry.getAttribute('aSize');
+  const slices = new Map<number, number[]>();
+  let live = 0;
+  for (let i = 0; i < pos.count; i++) {
+    if (!(size.getX(i) > 0)) continue;
+    live++;
+    const key = Math.floor(pos.getX(i) - s.pos.x);
+    const slice = slices.get(key) ?? [];
+    slice.push(pos.getZ(i) - s.pos.z);
+    slices.set(key, slice);
+  }
+  const spreads: number[] = [];
+  for (const zs of slices.values()) {
+    if (zs.length < 3) continue;
+    const m = zs.reduce((a, z) => a + z, 0) / zs.length;
+    spreads.push(Math.sqrt(zs.reduce((a, z) => a + (z - m) ** 2, 0) / zs.length));
+  }
+  spreads.sort((a, b) => a - b);
+  return { live, thickness: spreads[Math.floor(spreads.length / 2)] ?? 0 };
 }
 
 describe('snow spray', () => {
@@ -106,5 +154,76 @@ describe('snow spray', () => {
         expect(c.high, '95th percentile height').toBeLessThan(0.2);
       });
     }
+  }
+});
+
+describe('spray from slip', () => {
+  it('measures the lateral slip against the heading, either way round and riding switch', () => {
+    expect(lateralSlip({ vel: { x: 10, y: 0, z: 0 }, heading: 0 })).toEqual({ speed: 0, angle: 0 });
+    const side = lateralSlip({ vel: { x: 10, y: -3, z: 0 }, heading: Math.PI / 2 });
+    expect(side.speed).toBeCloseTo(10, 9);
+    expect(side.angle).toBeCloseTo(Math.PI / 2, 9);
+    const a = lateralSlip({ vel: { x: 8, y: 0, z: 6 }, heading: 0 });
+    expect(a.speed).toBeCloseTo(6, 9);
+    expect(a.angle).toBeCloseTo(Math.asin(0.6), 9);
+    // Switch: the board points the other way down the same line.
+    expect(lateralSlip({ vel: { x: 8, y: 0, z: 6 }, heading: Math.PI }).speed).toBeCloseTo(6, 9);
+    expect(lateralSlip({ vel: { x: 0, y: -2, z: 0 }, heading: 1 })).toEqual({ speed: 0, angle: 0 });
+  });
+
+  it('is a rooster tail under 7 degrees of slip and a sheet past 26', () => {
+    expect(sheetShare(0)).toBe(0);
+    expect(sheetShare((6.8 * Math.PI) / 180)).toBe(0);
+    expect(sheetShare((26 * Math.PI) / 180)).toBe(1);
+    expect(sheetShare(1.2)).toBe(1);
+  });
+
+  it('throws particles in proportion to the slip speed', () => {
+    // A skid at 40 degrees, no carve load: the rate is the slip's alone.
+    const at = (speed: number): number => sprayRate({ vel: { x: speed * Math.cos(0.7), y: 0, z: speed * Math.sin(0.7) }, heading: 0, carveG: 0 });
+    expect(at(10)).toBeCloseTo(SPRAY.perSlip * 10 * Math.sin(0.7), 9);
+    expect(at(20) / at(10)).toBeCloseTo(2, 9);
+    expect(at(0)).toBe(0);
+    // And the pool really throws them: twice the slip, twice the live spray.
+    const live = (speed: number): number => {
+      const spray = new SnowSpray();
+      const s = createRider(0, 0, 0, 0);
+      s.vel.x = speed * Math.cos(0.7);
+      s.vel.z = speed * Math.sin(0.7);
+      s.edge = 0.5;
+      const board: GearContact = { q: new Quaternion(), pos: new Vector3(), halfWidth: 0.13, front: 0.75, back: 0.75 };
+      for (let k = 0; k < Math.round(1.5 / SIM_DT); k++) spray.update(s, [board], SIM_DT);
+      const size = spray.points.geometry.getAttribute('aSize');
+      let n = 0;
+      for (let i = 0; i < size.count; i++) if (size.getX(i) > 0) n++;
+      return n;
+    };
+    const slow = live(9);
+    const fast = live(18);
+    expect(slow).toBeGreaterThan(100);
+    expect(fast / slow).toBeGreaterThan(1.9);
+    expect(fast / slow).toBeLessThan(2.1);
+  });
+
+  it('throws a thin rooster tail in a carve and a wide sheet in a skid', () => {
+    // A loaded carve slipping 2 degrees; a skid at 40 degrees with the load the physics gives one (0.9 g).
+    const tail = footprint(2, 2, 0.9);
+    const sheet = footprint(40, 0.9, -0.45);
+    console.log(`SPRAY footprint: rooster tail ${tail.live} live, ${tail.thickness.toFixed(3)} m across; sheet ${sheet.live} live, ${sheet.thickness.toFixed(3)} m across`);
+    expect(sheet.live).toBeGreaterThan(1.5 * tail.live);
+    expect(sheet.thickness).toBeGreaterThan(2.5 * tail.thickness);
+    expect(tail.thickness).toBeLessThan(0.2);
+  });
+
+  for (const discipline of ['snowboard', 'ski'] as const) {
+    it(`${discipline}: a hockey stop throws more spray than a hard carve, low and off the torso`, async () => {
+      const tail = await carve(discipline, 1);
+      const sheet = await carve(discipline, 0, true);
+      console.log(`SPRAY ${discipline}: carve ${tail.live} live; hockey stop ${sheet.live} live, ${(100 * sheet.onTorso).toFixed(1)}% on the torso, ${(100 * sheet.onBody).toFixed(1)}% within 25 cm of torso or thighs, p95 height ${sheet.high.toFixed(2)} m`);
+      expect(sheet.live).toBeGreaterThan(1.3 * tail.live);
+      expect(sheet.onTorso, 'share on the torso').toBeLessThan(0.03);
+      // The sheet rises past the boots but stays below the knees.
+      expect(sheet.high).toBeLessThan(0.5);
+    });
   }
 });

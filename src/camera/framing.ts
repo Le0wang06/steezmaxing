@@ -1,7 +1,7 @@
 // How big the rider is drawn: a measurement of the camera's framing, independent of how far away the
 // camera is. The chase camera records it every frame (cameraFraming), so tests, the ride harness and
-// the recording specs read the same number the player sees, and the chase camera sizes its boom with
-// the same function (riderScreenShare) on a nominal rider.
+// the recording specs read the same number the player sees. (The boom is a fixed length; the rider's
+// size follows the field of view.)
 //
 // The rider is measured as a slim box over the board: up the body from the board to the top of the
 // helmet in a riding stance (lower as the rider crouches), and the boots' footprint around it. The
