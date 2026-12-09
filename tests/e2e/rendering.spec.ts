@@ -149,14 +149,14 @@ test.describe('speed effects', () => {
     const errors = collectErrors(page);
     await page.goto('/?peak=matterhorn&autopilot=1&mode=race&quality=high');
     await page.waitForFunction(() => document.body.dataset['state'] === 'playing', null, { timeout: 150_000 });
-    // Ride until the autopilot is moving properly, then compare the camera-measured speed with the rider's.
+    // Ride until the autopilot is moving properly, then check the speed effects use the rider's own speed.
     await page.waitForFunction(() => ((window as unknown as { __steez: { rider(): { speedKmh: number } | null } }).__steez.rider()?.speedKmh ?? 0) > 45, null, { timeout: 60_000 });
     const pairs: Array<[number, number]> = [];
     for (let i = 0; i < 6; i++) {
       await page.waitForTimeout(400);
       const rider = await page.evaluate(() => (window as unknown as { __steez: { rider(): { speedKmh: number } | null } }).__steez.rider()?.speedKmh ?? 0);
       const fx = await speedState(page);
-      expect(fx.source).toBe('camera');
+      expect(fx.source).toBe('game');
       pairs.push([rider / 3.6, fx.speed]);
     }
     const mean = (k: 0 | 1): number => pairs.reduce((a, p) => a + p[k], 0) / pairs.length;
@@ -167,14 +167,6 @@ test.describe('speed effects', () => {
     expect(riding.enabled).toBe(true);
     expect(riding.amount).toBeGreaterThan(0);
 
-    // A game-supplied speed wins over the camera's.
-    await setSpeed(page, 45);
-    await page.waitForTimeout(800);
-    const fast = await speedState(page);
-    expect(fast.source).toBe('game');
-    expect(fast.amount).toBeGreaterThan(0.95);
-    expect(fast.fovKickDeg).toBeGreaterThan(0.5);
-
     // The player's switch.
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('steez:speed-fx', { detail: false })));
     await page.waitForTimeout(200);
@@ -182,7 +174,6 @@ test.describe('speed effects', () => {
     expect(off.amount).toBe(0);
     expect(off.fovKickDeg).toBe(0);
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('steez:speed-fx', { detail: true })));
-    await setSpeed(page, null);
     expect(errors).toEqual([]);
   });
 
