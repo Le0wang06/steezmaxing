@@ -1,14 +1,19 @@
 // Turns rider events into trick callouts and score: the real name of every
-// landed trick (snowboard or freeski naming), its points, and the crash calls.
-// Naming rules and the sources behind them: docs/GAMEPLAY.md, "Trick names".
+// landed trick (snowboard or freeski naming), its points broken into rotation,
+// grab, air, landing, style and variety, and the crash calls. Naming rules and
+// the sources behind them: docs/GAMEPLAY.md, "Trick names"; the score:
+// docs/GAMEPLAY.md, "Style scoring".
 
 import type { Discipline } from '../core/discipline.ts';
 import { PHYS, type GrabName, type RiderEvent } from '../physics/physics.ts';
 import { groundTrickName, groundTrickPoints, isGroundTrickEvent, type GroundTrickEvent } from './groundTricks.ts';
 
 export interface Callout {
+  /** The headline: for an air trick the compact line "PERFECT · BS 720 INDY +4,850 · STYLE ×2.4". */
   readonly text: string;
   readonly detail: string;
+  /** The trick's full name, kept as the run's best trick (absent on crashes and notices). */
+  readonly trick?: string;
   readonly points: number;
   readonly tone: 'good' | 'bad' | 'info';
   /** How the landing went (an air trick), for the feed's colour; absent on crashes and ground tricks. */
@@ -43,10 +48,24 @@ export interface Trick {
 
 export interface TrickScore {
   readonly points: number;
-  /** Points before the difficulty and landing factors: spin + inversions + air + grab. */
+  /** Points before the factors: rotation + grab + air. */
   readonly base: number;
+  /** Spin and inversion points. */
+  readonly rotation: number;
+  /** Grab quality: the hold's length (a longer hold is a tweak). */
+  readonly grab: number;
+  readonly air: number;
+  /** Off-axis and switch. */
   readonly difficulty: number;
   readonly landing: number;
+  /** Smooth rotation, the pop's timing and a grab held through the air (1 when the event carries no style). */
+  readonly style: number;
+  /** Repeats in the last few tricks earn less, a new trick more (1 outside a scorer's history). */
+  readonly variety: number;
+  /** The landing mode: Manual scores SCORING.manualFactor. */
+  readonly mode: number;
+  /** Every factor together: points = base x multiplier. */
+  readonly multiplier: number;
   readonly grade: LandingGrade;
 }
 
@@ -65,9 +84,27 @@ export const SCORING = {
   hardCleanLanding: 1.2,
   sketchyLanding: 1,
   hardSketchyLanding: 0.8,
+  /**
+   * Style: styleBase, plus up to styleSmooth for a rotation never corrected in the air, up to styleTiming for a pop
+   * let go on the lip, and styleTweak for a grab held through at least styleTweakShare of the air. 0.85..1.25.
+   */
+  styleBase: 0.85,
+  styleSmooth: 0.2,
+  styleTiming: 0.1,
+  styleTweak: 0.1,
+  styleTweakShare: 0.5,
+  /**
+   * Variety: each landing of the same trick (spin, flips, stance and direction; the grab aside) in the last
+   * varietyWindow tricks multiplies by repeatFactor, down to varietyFloor; a name (grab included) not landed yet this
+   * run, after the first trick, is newFactor.
+   */
+  varietyWindow: 8,
+  repeatFactor: 0.7,
+  varietyFloor: 0.15,
+  newFactor: 1.15,
+  /** Manual landing mode: no correction, so its landings pay this much more. */
+  manualFactor: 1.2,
 } as const;
-
-const GRADE_LABEL: Readonly<Record<LandingGrade, string>> = { perfect: 'Perfect landing', clean: 'Clean', sketchy: 'Sketchy' };
 
 const isSkiGrab = (g: GrabName): boolean => g === 'safety' || g === 'mute' || g === 'tail';
 /** "melon" -> "Melon": every grab's trick name is its id, capitalised. */
@@ -178,10 +215,24 @@ export function landingGrade(e: LandEvent): LandingGrade {
   return 'clean';
 }
 
-/** Points for a landed trick: base x difficulty (off-axis, switch) x landing (clean or sketchy, soft or hard). */
-export function scoreTrick(e: LandEvent, trick: Trick): TrickScore {
+/** The style factor (SCORING.styleBase..): smooth rotation, pop timing, a grab held through the air. 1 when the event has no style. */
+export function styleFactor(e: LandEvent): number {
+  if (e.smooth === undefined && e.timing === undefined) return 1;
+  const smooth = Math.max(0, Math.min(1, num(e.smooth ?? 1)));
+  const timing = Math.max(0, Math.min(1, num(e.timing ?? 1)));
+  const tweak = e.grab && e.airTime > 0 && num(e.grabTime) >= SCORING.styleTweakShare * e.airTime ? SCORING.styleTweak : 0;
+  return SCORING.styleBase + SCORING.styleSmooth * smooth + SCORING.styleTiming * timing + tweak;
+}
+
+/**
+ * Points for a landed trick: (rotation + grab + air) x difficulty (off-axis, switch) x landing (clean or sketchy, soft
+ * or hard) x style x variety (given: TrickScorer keeps the history) x the landing mode's factor.
+ */
+export function scoreTrick(e: LandEvent, trick: Trick, variety = 1): TrickScore {
   const grab = e.grab ? grabPoints(e.grabTime) : 0;
-  const base = spinPoints(trick.spinDeg) + inversionPoints(trick.inversions) + airPoints(e.airTime) + grab;
+  const rotation = spinPoints(trick.spinDeg) + inversionPoints(trick.inversions);
+  const air = airPoints(e.airTime);
+  const base = rotation + grab + air;
   const offAxis = trick.family === 'cork' || trick.family === 'rodeo' || trick.family === 'misty';
   const difficulty = (offAxis ? SCORING.offAxisFactor : 1) * (trick.switchTakeoff ? SCORING.switchFactor : 1);
   const hard = e.hard === true;
@@ -196,7 +247,63 @@ export function scoreTrick(e: LandEvent, trick: Trick): TrickScore {
         : hard
           ? SCORING.hardSketchyLanding
           : SCORING.sketchyLanding;
-  return { points: Math.round(base * difficulty * landing), base, difficulty, landing, grade };
+  const style = styleFactor(e);
+  const mode = e.assist === 'manual' ? SCORING.manualFactor : 1;
+  const multiplier = difficulty * landing * style * variety * mode;
+  return { points: Math.round(base * multiplier), base, rotation, grab, air, difficulty, landing, style, variety, mode, multiplier, grade };
+}
+
+/** The trick with its grab left off: what repeating it means for variety ("Backside 360 Indy" and "Backside 360 Melon" are one trick). */
+export function varietyKey(trick: Trick, grab: GrabName | null): string {
+  return grab ? trick.name.slice(0, Math.max(0, trick.name.length - grabName(grab).length)).trim() : trick.name;
+}
+
+/**
+ * The variety factor for landing `key` (named `name`) after `history` (oldest first, keys): SCORING.repeatFactor per
+ * time it was landed in the last SCORING.varietyWindow tricks, down to SCORING.varietyFloor; SCORING.newFactor for a
+ * name not landed yet this run after at least one other trick (`seen` holds the names landed).
+ */
+export function varietyFactor(key: string, name: string, history: readonly string[], seen: ReadonlySet<string>): number {
+  let repeats = 0;
+  for (let k = Math.max(0, history.length - SCORING.varietyWindow); k < history.length; k++) if (history[k] === key) repeats++;
+  const fresh = history.length > 0 && !seen.has(name) ? SCORING.newFactor : 1;
+  return Math.max(SCORING.varietyFloor, SCORING.repeatFactor ** repeats) * fresh;
+}
+
+const SHORT: Readonly<Record<string, string>> = { Frontside: 'FS', Backside: 'BS', Switch: 'SW' };
+
+/** The trick's name for the compact popup: upper case, Frontside / Backside / Switch shortened ("BS 720 INDY"). */
+export function shortName(name: string): string {
+  return name
+    .split(' ')
+    .map((w) => SHORT[w] ?? w)
+    .join(' ')
+    .toUpperCase();
+}
+
+/** "×2.4": a multiplier to one decimal. */
+function times(x: number): string {
+  return `×${(Math.round(x * 10) / 10).toFixed(1)}`;
+}
+
+/** The compact popup line: "PERFECT · BS 720 INDY +4,850 · STYLE ×2.4" (the multiplier is every factor together). */
+export function popupLine(grade: LandingGrade, name: string, score: TrickScore): string {
+  return `${grade.toUpperCase()} · ${shortName(name)} +${score.points.toLocaleString('en-US')} · STYLE ${times(score.multiplier)}`;
+}
+
+/** The breakdown under it: "spin 700 · grab 190 · air 80 · landing ×1.8 · style ×1.1 · new ×1.2 · 1.4 s". */
+export function breakdownLine(score: TrickScore, airTime: number, hard: boolean): string {
+  const parts: string[] = [];
+  if (score.rotation > 0) parts.push(`spin ${score.rotation.toLocaleString('en-US')}`);
+  if (score.grab > 0) parts.push(`grab ${score.grab}`);
+  if (score.air > 0) parts.push(`air ${score.air}`);
+  parts.push(`landing ${times(score.landing)}${hard ? ' hard' : ''}`);
+  if (score.difficulty !== 1) parts.push(`difficulty ${times(score.difficulty)}`);
+  if (score.style !== 1) parts.push(`style ${times(score.style)}`);
+  if (score.variety !== 1) parts.push(`${score.variety > 1 ? 'new' : 'repeat'} ${times(score.variety)}`);
+  if (score.mode !== 1) parts.push(`manual ${times(score.mode)}`);
+  parts.push(`${airTime.toFixed(1)} s`);
+  return parts.join(' · ');
 }
 
 /** "backflip", "double front flip": what a crash's flip was meant to be. */
@@ -214,9 +321,14 @@ export class TrickScorer {
    * grab (a ski grab means skis) and the take-off counts as the natural stance.
    */
   rider: (() => TrickContext | null) | null = null;
+  /** The last tricks' variety keys (oldest first, at most SCORING.varietyWindow), and every name landed this run. */
+  private readonly history: string[] = [];
+  private readonly seen = new Set<string>();
 
   reset(): void {
     this.score = 0;
+    this.history.length = 0;
+    this.seen.clear();
   }
 
   private context(e: LandEvent): TrickContext {
@@ -233,8 +345,10 @@ export class TrickScorer {
       if (points <= 0) return null;
       this.score += points;
       this.best = Math.max(this.best, this.score);
+      const name = groundTrickName(event);
       return {
-        text: groundTrickName(event),
+        text: name,
+        trick: name,
         detail: `${event.durationS.toFixed(1)} s · +${points.toLocaleString('en-US')}`,
         points,
         tone: event.clean ? 'good' : 'info',
@@ -244,13 +358,18 @@ export class TrickScorer {
       case 'land': {
         const trick = nameTrick(event, this.context(event));
         if (event.airTime < PHYS.minTrickAir && trick.spinDeg < 180 && trick.inversions === 0 && !event.grab) return null;
-        const { points, grade } = scoreTrick(event, trick);
+        const key = varietyKey(trick, event.grab);
+        const score = scoreTrick(event, trick, varietyFactor(key, trick.name, this.history, this.seen));
+        this.history.push(key);
+        if (this.history.length > SCORING.varietyWindow) this.history.shift();
+        this.seen.add(trick.name);
+        const { points, grade } = score;
         this.score += points;
         this.best = Math.max(this.best, this.score);
-        const hard = event.hard === true ? ' · hard' : '';
         return {
-          text: trick.name,
-          detail: `${GRADE_LABEL[grade]}${hard} · ${event.airTime.toFixed(1)} s · +${points.toLocaleString('en-US')}`,
+          text: popupLine(grade, trick.name, score),
+          detail: breakdownLine(score, event.airTime, event.hard === true),
+          trick: trick.name,
           points,
           tone: event.clean ? 'good' : 'info',
           grade,

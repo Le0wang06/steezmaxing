@@ -25,7 +25,7 @@ import {
   type Tuning,
 } from '../../src/physics/physics.ts';
 import type { SurfaceType } from '../../src/core/interfaces.ts';
-import { TrickScorer, grabPoints, spinPoints } from '../../src/gameplay/tricks.ts';
+import { SCORING, TrickScorer, grabPoints, spinPoints } from '../../src/gameplay/tricks.ts';
 
 const DT = 1 / 120;
 const NONE: RiderInput = { steer: 0, tuck: false, brake: false, jump: false };
@@ -937,13 +937,14 @@ describe('scoring', () => {
     expect([0, 180, 360, 540, 720].map(spinPoints)).toEqual([0, 100, 250, 450, 700]);
     const scorer = new TrickScorer();
     const call = scorer.handle({ type: 'land', clean: true, spinDeg: 360, airTime: 1, switched: false, offsetDeg: 14, grab: null, grabTime: 0, impact: 3 });
-    expect(call?.text).toBe('360');
-    expect(call?.detail).toMatch(/^Clean/);
+    expect(call?.trick).toBe('360');
+    expect(call?.text).toMatch(/^CLEAN · 360 \+/);
     expect(scorer.score).toBe(Math.round((250 + 60) * 1.5));
     expect(scorer.handle({ type: 'crash', reason: 'misaligned', airTime: 1, spinDeg: 270 })?.text).toBe('Wipeout');
     expect(scorer.handle({ type: 'land', clean: true, spinDeg: 0, airTime: 0.1, switched: false, offsetDeg: 0, grab: null, grabTime: 0, impact: 1 })).toBeNull();
     const grabbed = scorer.handle({ type: 'land', clean: true, spinDeg: 360, airTime: 1.2, switched: false, offsetDeg: 14, grab: 'indy', grabTime: 0.6, impact: 4 });
-    expect(grabbed?.text).toBe('360 Indy');
-    expect(grabbed?.points).toBe(Math.round((250 + 72 + grabPoints(0.6)) * 1.5));
+    expect(grabbed?.trick).toBe('360 Indy');
+    // The same 360 again (a repeat, whatever the grab) but a name not landed yet: both variety factors.
+    expect(grabbed?.points).toBe(Math.round((250 + 72 + grabPoints(0.6)) * 1.5 * SCORING.repeatFactor * SCORING.newFactor));
   });
 });

@@ -226,7 +226,7 @@ export class Session {
     for (const h of this.trickHints.observe(events, r)) this.trickHud.learned(h);
     for (const c of game.sim.callouts) {
       if (c.points <= 0) continue;
-      const award = this.run.trick(c.points, c.text);
+      const award = this.run.trick(c.points, c.trick ?? c.text);
       if (this.freeRide) this.saveSession();
       if (award.multiplier > 1) {
         hud.tagLatest(`x${award.multiplier.toFixed(1).replace(/\.0$/, '')} combo · +${award.points.toLocaleString('en-US')}`);

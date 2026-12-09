@@ -52,7 +52,7 @@ describe('landing quality', () => {
     const scorer = new TrickScorer();
     const call = scorer.handle(land({ spinDeg: 180, spinSignedDeg: 180, offsetDeg: 1 }));
     expect(call?.grade).toBe('perfect');
-    expect(call?.detail.startsWith('Perfect landing')).toBe(true);
+    expect(call?.text.startsWith('PERFECT · ')).toBe(true);
     expect(scorer.handle(land({ spinDeg: 180, clean: false, offsetDeg: 40 }))?.grade).toBe('sketchy');
   });
 

@@ -132,7 +132,7 @@ describe('Controls', () => {
     kb.input = { steer: 1, tuck: true, brake: false, jump: true };
     const c = new Controls(kb);
     c.coast = true;
-    expect(c.read()).toEqual({ steer: 0, tuck: false, brake: true, jump: false });
+    expect(c.read()).toEqual({ steer: 0, tuck: false, brake: true, jump: false, assist: 'assisted' });
     expect(c.used.has('brake')).toBe(false);
   });
 

@@ -84,21 +84,29 @@ export class TrickHud {
     this.hints.setAttribute('aria-hidden', 'true');
   }
 
-  /** Draws the live trick (hidden on the snow and on a bump). */
+  /**
+   * Draws the live trick (hidden on the snow and on a bump). While an ollie charges with a wind-up, the card shows
+   * just the tier it will throw ("Wind-up 720 + backflip"), so the commitment is readable before the lip.
+   */
   update(r: AirReadout): void {
-    if (!r.active) {
-      if (this.airShown) {
-        this.air.hidden = true;
-        this.airShown = false;
-        this.hints.dataset['air'] = 'false';
-      }
+    if (!r.active && r.wind !== '') {
+      this.show(true);
+      this.air.dataset['wind'] = 'true';
+      set(this.airTitle, `Wind-up ${r.wind}`);
+      this.airSpin.hidden = true;
+      this.airFlip.hidden = true;
+      this.airGrab.hidden = true;
+      set(this.airPoints, '');
+      set(this.airCue, '');
+      this.air.dataset['ready'] = 'false';
       return;
     }
-    if (!this.airShown) {
-      this.air.hidden = false;
-      this.airShown = true;
-      this.hints.dataset['air'] = 'true';
+    if (!r.active) {
+      this.show(false);
+      return;
     }
+    this.show(true);
+    this.air.dataset['wind'] = 'false';
     set(this.airTitle, r.title);
     const spin = Math.round(r.spinDeg / 5) * 5;
     set(this.airSpin, spin >= 5 ? `Spin ${spin}°` : '');
@@ -118,7 +126,14 @@ export class TrickHud {
     set(this.airPoints, `+${n(r.points)}`);
     const ready = r.landable && !r.turning;
     this.air.dataset['ready'] = ready ? 'true' : 'false';
-    set(this.airCue, ready ? 'Land it' : r.landable ? '' : 'Finish the turn');
+    set(this.airCue, ready ? 'Land it' : r.plan !== '' ? `for ${r.plan}` : r.landable ? '' : 'Finish the turn');
+  }
+
+  private show(on: boolean): void {
+    if (on === this.airShown) return;
+    this.air.hidden = !on;
+    this.airShown = on;
+    this.hints.dataset['air'] = on ? 'true' : 'false';
   }
 
   /** The combo line: tricks in the chain, its multiplier and what it has made. */

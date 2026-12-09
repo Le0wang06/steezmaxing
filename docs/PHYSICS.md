@@ -90,6 +90,55 @@ The rider turns about three body axes in the air. `spin` is the yaw, as before. 
 | Landing assist: over the last 0.3 s the rider spots the landing and eases the flip and roll onto the nearest whole turn, if it can bring it inside the crash tolerance (within crash + assist degrees). At the default a flip about 300 degrees round and no longer turning lands sketchy (the crash moved from 70 to 45 degrees off upright). The spin gets the same: the yaw it will have at touchdown is eased onto the travel line, forwards or switch, by `spinAssistDeg` at most, within clean + assist degrees. | landAssistDeg 45 / 26.5 / 8; spinAssistDeg 70 / 42.5 / 15 | Feel; the 270-degree sketchy landing is the Director's ask (via the TD) | "the landing assist eases the last few degrees, more at arcade"; movement.test.ts "a flip about 270 degrees round ... lands sketchy at the default", "a half turn let go 40 degrees short is eased round" |
 | The land event: `flipDeg` and `rollDeg` rounded to 180, `inversions` (each time the head goes below the board), `offAxis` (a spin and a flip or roll both at 2 rad/s or more at once for 0.15 s, each past a half turn, so a flip and then a spin is not a cork), `spinSignedDeg` (+ frontside for a regular rider at their take-off stance; skis have no frontside, + is a left spin riding forwards), `takeoffStance`. | offAxisRate 2, offAxisS 0.15 | The contract | "a cork 720 lands off-axis with one inversion"; "the land event carries the stance at take-off, and off-axis only when the spin and flip ran together"; "a double back flip: two inversions in about 2 s of air" |
 
+### Trick control (`src/physics/physics.ts`, `TRICK`; tests `tests/unit/trickControl.test.ts`)
+
+Everything above is the **raw momentum model**: the take-off sets the angular momentum, the body and the air
+torque change it, and a landing assist eases the last degrees. The director's review found it either overdid a
+spin or did nothing (the "before" table below). When the input carries a landing mode (`RiderInput.assist`:
+`'auto'`, `'assisted'` or `'manual'`; the game's controls always send one) the air runs the **trick assist**
+instead; with no `assist` it is the raw model, unchanged, which the autopilot and `check:mountains` ride. The
+take-off and landing physics (the ballistic path, the touchdown, the clean and crash tolerances) are the same
+in both: the assist decides only how the rotation is thrown and flown.
+
+| Rule | Number | Why | Test |
+| --- | --- | --- | --- |
+| **Wind-up.** Steer held while the ollie charges winds the spin linearly; any wind-up at all is a 180, and each sixth of a full one adds a half turn. Pitch winds the flip the same way; past half way it asks for a double. | 0.75 s of full steer for 1080 (0.125 s a tier); 0.5 s of full pitch, a double past 0.25 s | A tier a player can count, with no dead start (the raw model's wind-up chased the steer and unwound when it was let go) | "has no dead zone: any wind-up spins, and a longer one never spins less" |
+| **Take-off plan.** The air is predicted by sampling the ballistic path against the snow (`airTimeAhead`). The tier is cut to the most the air allows at the fastest rate; the spin is thrown at (tier - the board's offset from the travel line) / air and the flip at tier / air, so both land on the predicted touchdown with the board on the travel line. A firm steer (0.5) at the lip with no wind-up commits a 180. The lip's own rotation goes into the legs. | fastest spin 12 rad/s, flip 7.6 | Plausible: every rate is one a rider can throw; the plan only picks which | "every tier the air allows lands exactly, the rest land the largest that fits" |
+| **In the air** (Auto, Assisted). Each step the touchdown is refined by Newton's method from the last one (`landingIn`, for the upright rider the plan lands), and each rate moves, by at most the trim authority, towards the rate that ends its rotation on its target then. A held direction keeps the target a quarter turn (flip: half) ahead of the board, so a hold goes on to the next tier the air allows within 85% of what the rotation could still turn; a fresh press asks for one more. A counter drops the target to the nearest tier the rotation can still stop on. | trim 9 rad/s² x airControl (Auto x1.5); reach margin 0.85 | The trim is pulling the arms and knees in and out (the rate changes by the inertia ratio in about 0.1 s) and the board against the shoulders | "holding in the air extends ...", "countering early checks the spin down ..." |
+| **No dead input.** A hold with no tier left in reach is a shifty: the board twists 30 degrees off the spin (legs against shoulders, no spin of its own, so in `heading` and not in `spin`) and back, held at least 0.25 s, eased out before the magnetism. A flip held so is a 15-degree poke. | shiftyDeg 30, pokeDeg 15, tweakMinS 0.25 | A real shifty conserves angular momentum | "a press with no tier left in reach still shows: a shifty, gone by the landing" |
+| **Landing magnetism.** Over the last 0.25 s the spin, flip and roll ease onto the nearest landable angle where they will be at touchdown (the board on the travel line, forwards or switch; whole turns), by a share of the mode's limit each step, and only when within that limit of it. An error under 3 degrees is left to the plan. | Auto 45, Assisted 25, Manual 0 degrees | Honest grading: a sloppy throw past the limit lands as it is | "a small miss ... is eased", "a big miss is not saved", "manual: no magnetism" |
+| **Assisted is the rider's.** A counter too late to take a tier off checks the rotation for real (the plan does not fight it while held), so a late check lands short: sketchy or a crash. Auto steps any target the air can no longer reach down to one it can, and turns that check into a counter-shifty. | | Auto manages the landing; Assisted corrects small errors | "a late check ... lands short and sketchy in assisted, not in auto" |
+| **Manual.** No plan, no trim, no magnetism. The wind-up throws its tiers for 1.2 s of air (longer or shorter air is the rider's to make up), and the steer and pitch torque the rates directly at the trim authority. Scores x1.2 (docs/GAMEPLAY.md). | manualAirS 1.2 | | "manual is landable by a rider who steers the spin home" |
+| **Input buffer.** An ollie let go up to 0.12 s after riding off a lip while charging still pops, along the lip's normal at the charge it had (no lip bonus). A grab under an assist shows at once and holds at least 0.2 s, so a tap is a grab. | popBufferS 0.12, grabMinHoldS 0.2 | Riders Republic-style forgiveness for a 60 Hz key read | "an ollie let go just after riding off the lip still pops", "a tapped grab shows at once" |
+| **Style on the land event** (assisted only): `smooth = 1 / (1 + correction / max(2, turned))`, the rad/s of rate changed in the air against the radians turned; `timing`, the pop's timing: 1 on the lip, 0.75 caught by the buffer, 0.5 rolled off. | | The scorer's style factor | "the landing reports the assist with smoothness and timing" |
+| **Never a snap.** Every rotation change is bounded per step (the fastest rate plus the magnetism's share); the landing eases the board onto the travel line over `landSnapS` and the character eases the drawn tilt. | at most 12 rad/s x 1/120 s + 45/30 degrees a step | The director's rule for every mode | "every mode eases: no step turns the board more than the fastest rate allows" |
+
+Measured (synthetic kickers in `tests/unit/trickRig.ts`: a 20-degree lip, landing at 14 or 20 degrees; 0.94,
+1.37 and 1.97 s of air; default realism; deterministic, one run each). Each cell: the spin landed, the board's
+offset from the travel line at touchdown, clean (c) or sketchy (s).
+
+Before: the raw model (as `integrate` rides it), the steer held for the tier's time up to the pop:
+
+| Air | 0.125 s | 0.25 s | 0.375 s | 0.5 s | 0.625 s | 0.75 s | tap | held from charge to landing |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| small 0.94 s | 360 13.0° c | 360 26.9° s | 360 40.2° s | 360 38.9° s | 360 47.0° s | 360 35.1° s | 0 11.8° c | 360 15.7° s |
+| medium 1.37 s | 360 2.1° c | 540 6.5° c | 540 8.7° c | 540 12.4° c | 540 16.0° s | 540 15.3° s | 0 0.3° c | 540 16.8° s |
+| big 1.97 s | 540 1.5° c | 900 0.1° c | 900 0.6° c | 900 2.4° c | 900 3.2° c | 900 4.4° c | 0 0.0° c | 900 5.7° c |
+
+After: Assisted (Auto lands the same tiers), the steer held until the wind-up reached the tier:
+
+| Air | 180 | 360 | 540 | 720 | 900 | 1080 | tap | held from charge to landing |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| small 0.94 s | 180 1.0° c | 360 1.9° c | 540 2.7° c | 540 1.4° c | 540 1.6° c | 540 0.7° c | 180 1.1° c | 540 2.4° c |
+| medium 1.37 s | 180 0.7° c | 360 1.9° c | 540 3.1° c | 720 4.0° c | 900 5.4° c | 900 1.5° c | 180 0.7° c | 900 7.8° c |
+| big 1.97 s | 180 0.2° c | 360 0.5° c | 540 1.0° c | 720 1.7° c | 900 1.3° c | 1080 1.7° c | 180 0.2° c | 1080 5.7° c |
+
+Every tier the air allows lands exactly (the test's limit is 15 degrees; the worst is 7.8), a tier past the
+air lands the largest that fits, and nothing crashes. Flips: front and back singles land clean on all three; a
+double lands on the big kicker (4π at 7.6 rad/s needs 1.65 s) and is a single on the others; a cork (a 360
+or 720 with a backflip) lands both. Manual, with no steering in the air, lands most of them sketchy (a 1.2 s
+throw on 0.94 or 1.97 s of air): the test's closed-loop rider lands it clean on all three.
+
 ## The realism setting
 
 One exported number, `DEFAULT_REALISM = 0.5`, turned into a precomputed `Tuning` by `tuningFor(r)`: 0 is arcade, 1 is realistic, anything else is clamped. `GameSim.realism` sets it; `stepRider` takes the `Tuning` as its last argument. Everything it moves:
@@ -228,6 +277,7 @@ The flips table (`measure.ts`, "Flips by realism"): a backflip off 25° thrown a
 - Pumping on rough ground adds micro-airs: 1.1 per km straight (0 with pumping off). Not chased yet.
 - The autopilot does not ride switch, so it never lands a half turn on purpose.
 - The flip and roll are integrated as two separate angles composed into `airTilt`, not as a rigid body's angular velocity: a cork is the flip and the spin added, without the gyroscopic coupling a real body has. It reads right and lands predictably; it is not the full Euler equations.
-- At touchdown the drawn tilt snaps to upright (up to the clean tolerance, 20° at the default) as the landing assist and the clean check let it. The character could blend that out.
+- At touchdown the drawn tilt snaps to upright (up to the clean tolerance, 20° at the default) as the landing assist and the clean check let it. The character could blend that out. (Agent 05's `DrawnTilt` now eases it; the trick assist's magnetism eases the physics side.)
+- Trick control: Assisted is very forgiving on a kicker; the sketchy landings it leaves are late checks and boards knocked more than 25 degrees off in the last moments (and a grab still held at touchdown, which halves the clean tolerance). The in-air authority (9 rad/s²) is not measured from riders. A tap in the air on the small kicker can only shifty (a 180 is out of reach from rest in 0.84 s at that authority; Auto's 1.5x reaches it).
 - The kickers give 1.1 to 1.5 s of air, so the autopilot's doubles (1.9 s) only happen on the few with the most air (7 of 330). The 2 s double is proved in the unit test and the flips table, on a synthetic launch.
 - The grab is the only pull-in that speeds a spin; a player's tuck speeds a flip but not a spin. That is a choice (see the inertia row), made after a tucked rider over rough ground spun out of line.
