@@ -480,6 +480,7 @@ export class Game {
     this.chase.update(this.world.camera, r, this.sim.ground, cameraDt, landIn);
     this.shadowTarget.set(r.pos.x, r.pos.y, r.pos.z);
     this.world.followWithShadow(this.shadowTarget);
+    this.world.setSpeed(speedOf(r));
     this.hud.update(speedOf(r), r.pos.y, this.sim.start.y - r.pos.y, r.time);
   }
 
