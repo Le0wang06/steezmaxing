@@ -102,6 +102,14 @@ import { lonLatToWorld, worldToLonLat } from '../geospatial/terrainSpec.ts';
 import { layoutResort, packageLines } from '../environment/resortPlacement.ts';
 import { ResortProps } from '../environment/resortProps.ts';
 import { corridorCells, keepTree } from '../environment/corridor.ts';
+import { applyShape, type ShapeFrame } from './shape.ts';
+import { BENCH, isBenchLayout } from './benchCourse.ts';
+import { clearWidth, layTrailNetwork, type TrailNetwork } from '../environment/trailNetwork.ts';
+import { trailPlansFor } from '../environment/trailPlans.ts';
+import { TrailProps } from '../environment/trailProps.ts';
+import { setGroomedTrails } from '../environment/groomed.ts';
+import { clearTreesAlong } from '../environment/trees.ts';
+import { featureDelta } from '../environment/snowFeatures.ts';
 
 export interface StreamSettings {
   /** Half-size (m) of the square of zoom-13 tiles kept around the camera. */
@@ -213,6 +221,14 @@ export interface StreamStats {
   rockTiles: number;
   /** The free-ride starter line (kind, centre, downhill direction, lip or crest height). */
   starter: Array<{ kind: string; x: number; z: number; dirX: number; dirZ: number; height: number; len: number; halfWidth: number }>;
+  /** The groomed trails and park laid for this ride (trailNetwork.ts), and the time it took (ms). */
+  trails: Array<{ name: string; cls: string; groomed: boolean; glade: boolean; park: boolean; lengthM: number; dropM: number; medianDeg: number; p90Deg: number; points: Array<[number, number]> }>;
+  park: {
+    jumps: Array<{ size: string; x: number; z: number; dirX: number; dirZ: number; len: number; heightM: number; lipU: number; flights: Array<{ speed: number; airtime: number; diffDeg: number; ok: boolean }> }>;
+    boxes: Array<{ x: number; z: number; dirX: number; dirZ: number; len: number }>;
+    missing: string[];
+  } | null;
+  networkMs: number;
   /** Main-thread terrain time per frame, by kind of work (see terrainProbe.ts). */
   readonly frameProbe: ProbeReport;
   /** Every frame's terrain time, only on measurement runs (URL has ?terrainProbe); empty otherwise. */
@@ -252,6 +268,9 @@ function makeStats(probe: TerrainProbe): StreamStats {
     resort: null,
     rockTiles: 0,
     starter: [],
+    trails: [],
+    park: null,
+    networkMs: 0,
     // Getters on the literal, so spreading the stats (the debug hook) reads fresh values.
     get frameProbe(): ProbeReport {
       return probe.report();
@@ -326,6 +345,9 @@ export class TerrainStreamer {
   private readonly featureMeshes = new FeatureMeshes();
   /** The free-ride starter line (kickers, rollers, a lip) down the fall line from the start, before corridors. */
   private starter: SnowFeature[] = [];
+  /** The trails, their terrain shape and the park (laid in prime, before the first bake). */
+  private network: TrailNetwork | null = null;
+  private trailProps: TrailProps | null = null;
   /** Every rock within the near range, from all tiles, in one mesh. */
   private readonly nearRocks = new NearRocks();
   /** The stylised sky glow (src/environment/skyGlow.ts), off on the low level. */
@@ -456,6 +478,7 @@ export class TerrainStreamer {
    * creates the tile slots a ride at this quality needs, each drawn once.
    */
   async prime(x: number, z: number, onProgress: (done: number, total: number) => void, signal: AbortSignal): Promise<void> {
+    this.layNetwork(x, z);
     const [fx, fy] = this.toPx(x, z);
     const ftx = Math.floor(fx / TILE_SIZE);
     const fty = Math.floor(fy / TILE_SIZE);
@@ -847,8 +870,11 @@ export class TerrainStreamer {
     const z0 = (s.ty * TILE_SIZE - this.params.originPy) * this.params.spacing;
     const inTile = (f: SnowFeature): boolean => f.x >= x0 && f.x < x0 + this.tileMetres && f.z >= z0 && f.z < z0 + this.tileMetres;
     const starter = this.starter.filter((f) => inTile(f) && clearOfCorridors(f, corridors));
+    // The park stands inside its run's corridor: it is not cleared by it.
+    const park = (this.network?.park.features ?? []).filter(inTile);
     const own = unpackFeatures(bake.features);
-    const list = starter.length > 0 ? [...own.filter((f) => !overlapsAny(f, this.starter, 6)), ...starter] : own;
+    const placed = [...starter, ...park];
+    const list = placed.length > 0 ? [...own.filter((f) => !overlapsAny(f, placed, 6)), ...placed] : own;
     s.features = list;
     TERRAIN_FEATURES.setTile(key, list);
     this.stats.features = TERRAIN_FEATURES.count;
@@ -862,7 +888,8 @@ export class TerrainStreamer {
     const g = this.physics;
     // The heading the game starts the rider on (the same function, on the same heightmap).
     const heading = startAt(this.loadedNear, x, z).heading;
-    this.starter = placeStarterFeatures(g, { treeAt: (tx, tz, r) => this.treeHits(tx, tz, r) }, x, z, heading);
+    const park = this.network?.park.features ?? [];
+    this.starter = placeStarterFeatures(g, { treeAt: (tx, tz, r) => this.treeHits(tx, tz, r) }, x, z, heading).filter((f) => !overlapsAny(f, park, 10));
     this.nearRocks.invalidate();
     this.resortDirty = this.resortPackage !== null;
     this.stats.starter = this.starter.map((f) => ({ kind: f.kind, x: f.x, z: f.z, dirX: f.dirX, dirZ: f.dirZ, height: f.height, len: f.len, halfWidth: f.halfWidth }));
@@ -877,6 +904,68 @@ export class TerrainStreamer {
     // The low level draws no sky glow, so the haze takes none either (the two must meet at the horizon).
     this.skyGlow.visible = !settings.low;
     sceneUniforms.uSunGlow.value = settings.low ? 0 : 1;
+  }
+
+  private shapeFrame(): ShapeFrame {
+    return { originPx: this.params.originPx, originPy: this.params.originPy, spacing: this.params.spacing };
+  }
+
+  /**
+   * Lays the trails and the park from the start (x, z) on the loaded heightmap, before anything is baked:
+   * presses the trails' shape into the loaded heights (in place: the game's start heightmap is this one), hands
+   * the same shape to the terrain jobs for every bake and physics window after, clears the trails' trees,
+   * grooms their snow and puts up their markers, banners and landmarks.
+   */
+  private layNetwork(x: number, z: number): void {
+    // `?playground=0` leaves the playable layer out (trails, shaping, park, their props): the A/B switch for
+    // measuring what it costs (tests/e2e/playground-perf.spec.ts).
+    if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('playground') === '0') return;
+    const m = MOUNTAINS.find((c) => Math.abs(c.center.lon - this.layout.lon) < 1e-9 && Math.abs(c.center.lat - this.layout.lat) < 1e-9);
+    const near = this.loadedNear;
+    const bench = isBenchLayout(this.layout.lon, this.layout.lat);
+    const net = layTrailNetwork(near, this.layout.near.x0, this.layout.near.y0, this.shapeFrame(), x, z, trailPlansFor(bench ? BENCH.id : (m?.id ?? null)), bench);
+    this.network = net;
+    // In order with every job after it: no bake or window is made without the shape.
+    void this.service.setShape(net.shape.lines.length > 0 ? net.shape : null, this.shapeFrame()).catch((err: unknown) => console.warn(`steezmaxing: trails not shaped (${String(err)})`));
+    for (const t of net.trails) clearTreesAlong(t.points.map((p) => ({ x: p.x, z: p.z })), clearWidth(t));
+    setGroomedTrails(net.trails.filter((t) => t.groomed).map((t) => ({ points: t.points, halfWidth: t.shape.halfWidth })));
+    const boxes = net.park.boxes;
+    const ground = {
+      heightAt: (px: number, pz: number) => near.heightAt(px, pz),
+      contains: (px: number, pz: number, margin: number) => near.contains(px, pz, margin),
+      deltaAt: (px: number, pz: number) => boxes.reduce((sum, f) => sum + featureDelta(f, px, pz), 0),
+    };
+    this.trailProps = new TrailProps(net.trails, net.park.jumps.map((j) => ({ feature: j.feature, size: j.size })), boxes, ground, m?.country ?? '');
+    this.group.add(this.trailProps.group);
+    this.resortSunDirty = true;
+    this.stats.networkMs = net.ms;
+    this.stats.trails = net.trails.map((t) => ({
+      name: t.name,
+      cls: t.cls,
+      groomed: t.groomed,
+      glade: t.glade,
+      park: t.park,
+      lengthM: t.lengthM,
+      dropM: t.dropM,
+      medianDeg: t.medianDeg,
+      p90Deg: t.p90Deg,
+      points: t.points.filter((_, i) => i % 5 === 0).map((p): [number, number] => [p.x, p.z]),
+    }));
+    this.stats.park = {
+      jumps: net.park.jumps.map((j) => ({
+        size: j.size,
+        x: j.feature.x,
+        z: j.feature.z,
+        dirX: j.feature.dirX,
+        dirZ: j.feature.dirZ,
+        len: j.feature.len,
+        heightM: j.check.design.heightM,
+        lipU: j.check.design.rampM,
+        flights: j.check.flights.map((f) => ({ speed: f.speed, airtime: f.airtime, diffDeg: f.diffDeg, ok: f.ok })),
+      })),
+      boxes: boxes.map((f) => ({ x: f.x, z: f.z, dirX: f.dirX, dirZ: f.dirZ, len: f.len })),
+      missing: [...net.park.missing],
+    };
   }
 
   /** Fetches the OpenStreetMap package of the curated mountain this window is centred on, if it has lifts or pistes. */
@@ -1072,9 +1161,10 @@ export class TerrainStreamer {
     this.nearRocks.update(camX, camZ, this.rockSources, this.rockSun, this.rockKeep);
     // The resort's props: built once the package is in (a one-off cost, measured in stats.resort.buildMs).
     if (this.resortDirty) this.buildResort();
-    if (this.resortSunDirty && this.resort) {
+    if (this.resortSunDirty && (this.resort || this.trailProps)) {
       this.resortSunDirty = false;
-      this.resort.refreshSun(this.rockSun);
+      this.resort?.refreshSun(this.rockSun);
+      this.trailProps?.refreshSun(this.rockSun);
     }
     // Snow feature meshes near the camera, built on the physics ground: one cell per frame at most.
     const fm0 = performance.now();
@@ -1236,7 +1326,11 @@ export class TerrainStreamer {
       // No worker: stitch here (the old way, about a millisecond on a fast machine).
       const p0 = performance.now();
       const heights = new Float32Array(next.size * next.size);
-      if (this.field.stitch(next.gx0, next.gy0, next.size, next.size, heights, false)) this.windowReady = { win: next, heights };
+      if (this.field.stitch(next.gx0, next.gy0, next.size, next.size, heights, false)) {
+        // The trails, pressed in exactly as the worker presses them.
+        applyShape(heights, next.gx0, next.gy0, next.size, next.size, this.shapeFrame(), this.network?.shape ?? null);
+        this.windowReady = { win: next, heights };
+      }
       this.stats.physicsRebuildMs = performance.now() - p0;
       return;
     }
@@ -1390,6 +1484,11 @@ export class TerrainStreamer {
     this.skyGlow.material.dispose();
     this.resort?.dispose();
     this.resort = null;
+    if (this.trailProps) this.group.remove(this.trailProps.group);
+    this.trailProps?.dispose();
+    this.trailProps = null;
+    this.network = null;
+    setGroomedTrails([]);
     this.resortPackage = null;
     this.starter = [];
     this.tiles.clear();

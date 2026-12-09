@@ -8,6 +8,7 @@
 import './styles.css';
 import { AudioEngine } from './effects/audio.ts';
 import { MOUNTAINS, findMountain, startForMountain, type Mountain } from './geospatial/mountains.ts';
+import { BENCH_MOUNTAIN } from './terrain/benchCourse.ts';
 import { buildCourse, type Course, type LinePoint } from './gameplay/course.ts';
 import { Controls, type PadAction } from './camera/devices.ts';
 import { parseDiscipline, type Discipline } from './core/discipline.ts';
@@ -769,7 +770,10 @@ const presetParam = params.get('peak');
 const latParam = params.get('lat');
 const lonParam = params.get('lon');
 const modeParam: RunMode | undefined = params.get('mode') === 'free' ? 'free' : params.get('mode') === 'race' ? 'race' : undefined;
-if (presetParam) {
+if (params.get('course') === 'bench') {
+  // The deterministic bench course (src/terrain/benchCourse.ts, docs/BENCH_COURSE.md), always free-ride.
+  void startRide(targetFor({ ...BENCH_MOUNTAIN, key: BENCH_MOUNTAIN.id }), 'free');
+} else if (presetParam) {
   const peak = findMountain(presetParam);
   if (peak) void startRide(targetFor(peak), modeParam);
 } else if (latParam !== null && lonParam !== null) {

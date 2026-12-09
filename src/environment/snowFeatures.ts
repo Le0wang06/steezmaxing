@@ -31,9 +31,63 @@
 import type { Corridor } from './corridor.ts';
 import { FEATHER_WANDER_M } from './corridor.ts';
 
-export type FeatureKind = 'roller' | 'lip' | 'cornice' | 'moguls' | 'kicker';
+export type FeatureKind = 'roller' | 'lip' | 'cornice' | 'moguls' | 'kicker' | 'table' | 'box';
 /** In packing order: a feature's kind code is its index here (append only). */
-export const FEATURE_KINDS: readonly FeatureKind[] = ['roller', 'lip', 'cornice', 'moguls', 'kicker'];
+export const FEATURE_KINDS: readonly FeatureKind[] = ['roller', 'lip', 'cornice', 'moguls', 'kicker', 'table', 'box'];
+
+/**
+ * A park tabletop's profile along its length, heights above the natural ground (designed and checked by
+ * jumpDesign.ts): a transition ramp up to the lip, a deck at lip height, and a landing easing back down.
+ */
+export interface TableDesign {
+  /** Lip angle relative to the ground under it (degrees). */
+  readonly lipRelDeg: number;
+  /** Lip and deck height above the ground (m). */
+  readonly heightM: number;
+  readonly rampM: number;
+  readonly deckM: number;
+  readonly landM: number;
+}
+
+/** A table without its own design: shares of its length and a 28 degree lip. */
+export function defaultTable(len: number, height: number): TableDesign {
+  return { lipRelDeg: 28, heightM: height, rampM: 0.25 * len, deckM: 0.35 * len, landM: 0.4 * len };
+}
+
+/** Height above the ground of a table at u (m from its uphill edge). */
+export function tableProfile(d: TableDesign, u: number): number {
+  const end = d.rampM + d.deckM + d.landM;
+  if (u <= 0 || u >= end) return 0;
+  if (u <= d.rampM) {
+    // A power curve whose slope at the lip is tan(lipRelDeg): a transition, steepening to the lip.
+    const p = Math.max(1, (Math.tan((d.lipRelDeg * Math.PI) / 180) * d.rampM) / d.heightM);
+    return d.heightM * Math.pow(u / d.rampM, p);
+  }
+  if (u <= d.rampM + d.deckM) return d.heightM;
+  // The landing: a straight drop from the deck back to the ground, its knuckle and its foot rounded over TABLE_ROUND_M.
+  const w = u - d.rampM - d.deckM;
+  const k = tableRound(d.landM);
+  const r = d.heightM / (d.landM - k);
+  const fall = w < k ? (w * w) / (2 * k) : w <= d.landM - k ? k / 2 + (w - k) : d.landM - k - ((d.landM - w) * (d.landM - w)) / (2 * k);
+  return Math.max(0, d.heightM - r * fall);
+}
+
+/** Length over which a table's knuckle and the foot of its landing are rounded (m). */
+export const TABLE_ROUND_M = 2;
+
+export function tableRound(landM: number): number {
+  return Math.min(TABLE_ROUND_M, 0.25 * landM);
+}
+
+/** A box: a narrow ramp up to a flat deck `height` high (BOX.heightM as placed), ending square (the drawn box sits on the deck). */
+export const BOX = { heightM: 0.55, rampM: 2.6, endM: 0.25, halfWidth: 0.5 } as const;
+
+function boxProfile(len: number, height: number, u: number): number {
+  if (u <= 0 || u >= len) return 0;
+  if (u <= BOX.rampM) return height * smooth01(u / BOX.rampM);
+  if (u <= len - BOX.endM) return height;
+  return height * (1 - (u - (len - BOX.endM)) / BOX.endM);
+}
 
 /** One feature. Built once (at bake or registration time), never per frame. */
 export interface SnowFeature {
@@ -51,6 +105,8 @@ export interface SnowFeature {
   readonly height: number;
   /** 0..1, varies the wandering crest and the moguls. */
   readonly seed: number;
+  /** A table's design (only park tables built on the main thread carry one; packed ones use defaultTable). */
+  readonly table?: TableDesign;
 }
 
 /** Floats per feature in a packed array: kind code, x, z, dirX, dirZ, len, halfWidth, height, seed. */
@@ -70,7 +126,7 @@ export const FEATURE = {
   corniceFaceM: 0.5,
   corniceDrop: 0.85,
   /** Share of the half width that is full height (the rest eases down). */
-  topShare: { roller: 0.45, lip: 0.5, cornice: 0.7, moguls: 1, kicker: 0.72 } as Readonly<Record<FeatureKind, number>>,
+  topShare: { roller: 0.45, lip: 0.5, cornice: 0.7, moguls: 1, kicker: 0.72, table: 0.6, box: 0.9 } as Readonly<Record<FeatureKind, number>>,
   /** A built kicker's lip, as a share of its length; its face drops this share of the height over faceM. */
   kickerLipAt: 0.62,
   kickerFaceM: 0.45,
@@ -116,14 +172,14 @@ function hash3(a: number, b: number, c: number): number {
 
 /** How far the crest is shifted along u at v (the crest wanders across the feature), metres. */
 function bend(f: SnowFeature, v: number): number {
-  if (f.kind === 'moguls' || f.kind === 'kicker') return 0;
+  if (f.kind === 'moguls' || f.kind === 'kicker' || f.kind === 'table' || f.kind === 'box') return 0;
   const amp = Math.min(1.6, 0.07 * f.len);
   const ph = f.seed * 6.2832;
   return amp * (0.7 * Math.sin(v * 0.23 + ph) + 0.3 * Math.sin(v * 0.61 + ph * 2.3));
 }
 
 /** Height along u (metres from the uphill edge, crest wander applied) of a roller, lip or cornice. */
-export function profileAlong(kind: Exclude<FeatureKind, 'moguls'>, u: number, len: number, height: number): number {
+export function profileAlong(kind: Exclude<FeatureKind, 'moguls' | 'table' | 'box'>, u: number, len: number, height: number): number {
   if (u <= 0 || u >= len) return 0;
   if (kind === 'roller') {
     const s = Math.sin((Math.PI * u) / len);
@@ -201,6 +257,8 @@ export function featureDelta(f: SnowFeature, x: number, z: number): number {
   if (f.kind === 'moguls') return mogulField(f, u, v);
   const a = across(f, v);
   if (a <= 0) return 0;
+  if (f.kind === 'table') return tableProfile(f.table ?? defaultTable(f.len, f.height), u) * a;
+  if (f.kind === 'box') return boxProfile(f.len, f.height, u) * a;
   // The wandering crest shifts the whole profile, eased to nothing at the ends so the footprint keeps its edges.
   const ends = Math.min(1, Math.min(u, f.len - u) / 3);
   return profileAlong(f.kind, u - bend(f, v) * ends, f.len, f.height) * a;
@@ -540,6 +598,15 @@ function rowsFor(f: SnowFeature): number[] {
     for (let u = 0; u < f.len; u += 0.6) out.push(u);
   } else if (f.kind === 'roller') {
     for (let u = 0; u < f.len; u += 1.25) out.push(u);
+  } else if (f.kind === 'table') {
+    const d = f.table ?? defaultTable(f.len, f.height);
+    for (let u = 0; u < f.len; u += 0.5) out.push(u);
+    // The lip and the knuckle crisp.
+    for (let u = d.rampM - 1.2; u <= d.rampM + 0.3; u += 0.1) out.push(u);
+    for (let u = d.rampM + d.deckM - 0.5; u <= d.rampM + d.deckM + 1.5; u += 0.25) out.push(u);
+  } else if (f.kind === 'box') {
+    for (let u = 0; u < f.len; u += 0.25) out.push(u);
+    out.push(f.len - BOX.endM);
   } else if (f.kind === 'kicker') {
     const lipAt = FEATURE.kickerLipAt * f.len;
     for (let u = 0; u < f.len; u += 0.4) out.push(u);
@@ -557,7 +624,7 @@ function rowsFor(f: SnowFeature): number[] {
 }
 
 function columnsFor(f: SnowFeature): number[] {
-  const step = f.kind === 'moguls' ? 0.6 : f.kind === 'roller' ? 1.25 : f.kind === 'kicker' ? 0.5 : 1;
+  const step = f.kind === 'moguls' ? 0.6 : f.kind === 'roller' ? 1.25 : f.kind === 'kicker' || f.kind === 'table' ? 0.5 : f.kind === 'box' ? 0.1 : 1;
   const n = Math.max(2, Math.round((2 * f.halfWidth) / step));
   const out: number[] = [];
   for (let i = 0; i <= n; i++) out.push(-f.halfWidth + (i * 2 * f.halfWidth) / n);

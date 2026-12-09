@@ -5,6 +5,7 @@
 
 import type { BakeParams, FarBake, FarSpec, TileBake } from './bake.ts';
 import { TerrainJobs, type JobReply, type JobRequest, type JobResult } from './terrainJobs.ts';
+import type { ShapeFrame, TerrainShape } from './shape.ts';
 
 const JOB_TIMEOUT_MS = 60_000;
 
@@ -64,6 +65,13 @@ export class TerrainService {
     return this.call({ kind: 'window', gx0, gy0, size }).then((r) => {
       if (r.kind !== 'window') throw new Error(`Expected a window result, got ${r.kind}`);
       return r.heights;
+    });
+  }
+
+  /** Sets the trails pressed into the ground for every later bake and physics window (in order with them). */
+  setShape(shape: TerrainShape | null, frame: ShapeFrame): Promise<void> {
+    return this.call({ kind: 'shape', shape, frame }).then((r) => {
+      if (r.kind !== 'shape') throw new Error(`Expected a shape result, got ${r.kind}`);
     });
   }
 

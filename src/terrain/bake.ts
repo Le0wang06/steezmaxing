@@ -31,6 +31,7 @@ import type { TileField } from './tileField.ts';
 import { TILE_SIZE } from '../geospatial/tileMath.ts';
 import { TREE_STRIDE } from '../environment/forest.ts';
 import { MORPH_STRIDE, edgeSpread, morphData, skirtFor } from './lodMorph.ts';
+import { applyShape, type TerrainShape } from './shape.ts';
 
 /** Pixels of neighbourhood read around a tile: long enough for low-sun shadows across a valley. */
 export const BAKE_MARGIN = 320;
@@ -245,17 +246,23 @@ function slopeDeg(b: HeightBlock, u: number, v: number, spacing: number): number
   return (Math.atan(Math.hypot(dx, dz)) * 180) / Math.PI;
 }
 
-/** Reads the tile and its margin into a HeightBlock (zoom-10 fallback outside loaded zoom-13 tiles). */
-export function tileBlock(field: TileField, tx: number, ty: number, margin = BAKE_MARGIN): HeightBlock {
+/**
+ * Reads the tile and its margin into a HeightBlock (zoom-10 fallback outside loaded zoom-13 tiles), with the
+ * trails of `shape` pressed in exactly as the physics windows press them (shape.ts), when a frame is given.
+ */
+export function tileBlock(field: TileField, tx: number, ty: number, margin = BAKE_MARGIN, shape: TerrainShape | null = null, frame: BakeParams | null = null): HeightBlock {
   const size = DETAIL_SIZE + 2 * margin;
   const h = new Float32Array(size * size);
-  field.stitch(tx * TILE_SIZE - margin, ty * TILE_SIZE - margin, size, size, h, true);
+  const gx0 = tx * TILE_SIZE - margin;
+  const gy0 = ty * TILE_SIZE - margin;
+  field.stitch(gx0, gy0, size, size, h, true);
+  if (frame) applyShape(h, gx0, gy0, size, size, frame, shape);
   return new HeightBlock(size, h);
 }
 
-export function bakeTile(field: TileField, tx: number, ty: number, p: BakeParams): TileBake {
+export function bakeTile(field: TileField, tx: number, ty: number, p: BakeParams, shape: TerrainShape | null = null): TileBake {
   const m = BAKE_MARGIN;
-  const block = tileBlock(field, tx, ty, m);
+  const block = tileBlock(field, tx, ty, m, shape, p);
   const sp = p.spacing;
 
   // Detail texture.
