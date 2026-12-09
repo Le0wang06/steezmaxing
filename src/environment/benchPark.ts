@@ -1,6 +1,6 @@
 // The bench course's features (src/terrain/benchCourse.ts has its ground and sections): rollers in the
-// ollie section, a medium tabletop, a large jump onto the 30 degree landing slope, and a park line of a box
-// and two small tables. Every table is designed and accepted by trajectory (jumpDesign.ts) on the shaped
+// ollie section, a medium and a large tabletop on their 18 degree sections, and a park line of a box and two
+// small tables on the 21 degree park section. Every table is designed and accepted by trajectory (jumpDesign.ts) on the shaped
 // ground it sits on, searched only inside its own section, so the course is the same on every machine.
 
 import { BOX, type SnowFeature } from './snowFeatures.ts';
@@ -12,7 +12,7 @@ import type { Trail } from './trails.ts';
 export const BENCH_FEATURES = {
   rollersZ: [1250, 1310, 1370, 1430],
   mediumZ: [1520, 1640],
-  largeZ: [1880, 1985],
+  largeZ: [1915, 2010],
   boxZ: 2830,
   smallZ: [2870, 3250],
 } as const;
@@ -63,7 +63,7 @@ export function layBenchPark(ground: ParkGround, course: Trail): Park {
         table: check.design,
       };
       features.push(feature);
-      jumps.push({ name, size, feature, check, atM: i * 4 });
+      jumps.push({ name, size, feature, check, run: course.name, atM: i * 4, lipM: i * 4 + check.design.rampM });
       return z + len;
     }
     missing.push(size);

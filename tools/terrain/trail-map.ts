@@ -35,13 +35,17 @@ for (const t of trails) {
 {
   const park = net.park;
   console.log(`park: ${park.jumps.length} tables, ${park.boxes.length} boxes, missing [${park.missing.join(', ')}]`);
-  console.log('kicker          size    at m  lip deg  height m  deck m  land m  speed m/s  airtime s  takeoff deg  path deg  landing deg  diff deg  in zone');
+  for (const run of new Set(park.jumps.map((j) => j.run))) {
+    const lips = park.jumps.filter((j) => j.run === run).map((j) => j.lipM);
+    const gaps = lips.slice(1).map((l, i) => l - (lips[i] ?? 0));
+    console.log(`  ${run}: first lip ${lips[0]?.toFixed(0)} m, ${lips.length} lips, gaps ${gaps.map((g) => g.toFixed(0)).join(' ')}`);
+  }
+  console.log('run                 size    lip m  inrun m  height m  lip deg  build m  window km/h  flights (km/h airtime s impact m/s)');
   for (const j of park.jumps) {
     const d = j.check.design;
-    for (const f of j.check.flights) {
-      const inZone = f.landU >= f.zone[0] && f.landU <= f.zone[1];
-      console.log(`${j.name.padEnd(16)}${j.size.padEnd(8)}${j.atM.toFixed(0).padStart(4)}${d.lipRelDeg.toFixed(0).padStart(9)}${d.heightM.toFixed(2).padStart(10)}${d.deckM.toFixed(0).padStart(8)}${d.landM.toFixed(0).padStart(8)}${f.speed.toFixed(1).padStart(11)}${f.airtime.toFixed(2).padStart(11)}${f.takeoffDeg.toFixed(1).padStart(13)}${f.pathDeg.toFixed(1).padStart(10)}${f.surfaceDeg.toFixed(1).padStart(13)}${f.diffDeg.toFixed(1).padStart(10)}  ${inZone}`);
-    }
+    const w = j.check.window;
+    const fl = j.check.flights.map((f) => `${(f.speed * 3.6).toFixed(0)} ${f.airtime.toFixed(2)} ${f.impact.toFixed(1)}${f.ok ? '' : ' X'}`).join(' | ');
+    console.log(`${j.run.padEnd(20)}${j.size.padEnd(8)}${j.lipM.toFixed(0).padStart(5)}${(d.inrunM ?? 0).toFixed(1).padStart(9)}${d.heightM.toFixed(2).padStart(10)}${d.lipRelDeg.toFixed(0).padStart(9)}${(d.knuckleM ?? 0).toFixed(1).padStart(9)}${(w ? `${(w[0] * 3.6).toFixed(0)}-${(w[1] * 3.6).toFixed(0)}` : '-').padStart(13)}  ${fl}`);
   }
 }
 const N = near.size;

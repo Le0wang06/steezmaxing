@@ -8,10 +8,10 @@
 //    300-900   fast descent, 20 degrees
 //    900-1200  banked S-turn (the line swings 90 m right and back), 12 degrees
 //   1200-1500  ollie section (rollers), 10 degrees
-//   1500-1900  medium tabletop: 15 degree run-in, a 27 degree landing slope, run-out
-//   1900-2300  large jump: 13 degree run-in, a 34 degree landing slope, run-out
+//   1500-1900  medium table on an 18 degree section (the table carries its own landing), 12 degree run-out
+//   1900-2300  large table on an 18 degree section, 12 degree run-out
 //   2300-2800  forest, 12 degrees (below the tree line at this latitude), with a glade beside the run
-//   2800-3300  park line (box, small tables), 15 degrees
+//   2800-3300  park line (box, small tables), 21 degrees
 //   3300-      run-out
 // Across, the ground rises gently from the line (so the fall line stays on it) and, 0.6 to 2.4 km out,
 // into ridges 600 m high: landmarks on both sides.
@@ -34,14 +34,12 @@ export const BENCH_SECTIONS: ReadonlyArray<{ readonly name: string; readonly fro
   { name: 'descent', from: 300, deg: 20 },
   { name: 'turn', from: 900, deg: 12 },
   { name: 'ollie', from: 1200, deg: 10 },
-  { name: 'medium-runin', from: 1500, deg: 15 },
-  { name: 'medium-landing', from: 1640, deg: 27 },
+  { name: 'medium-table', from: 1500, deg: 18 },
   { name: 'medium-runout', from: 1760, deg: 12 },
-  { name: 'large-runin', from: 1900, deg: 13 },
-  { name: 'large-landing', from: 1985, deg: 34 },
+  { name: 'large-table', from: 1900, deg: 18 },
   { name: 'large-runout', from: 2160, deg: 12 },
   { name: 'forest', from: 2300, deg: 12 },
-  { name: 'park', from: 2800, deg: 15 },
+  { name: 'park', from: 2800, deg: 21 },
   { name: 'runout', from: 3300, deg: 4 },
   { name: 'flat', from: 3700, deg: 0 },
 ];

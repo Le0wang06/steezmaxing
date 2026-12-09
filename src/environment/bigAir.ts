@@ -141,7 +141,7 @@ function flyOnto(speed: number, pitch: number, drag: number, below: (x: number) 
  * down, sloped so the speed into it is `impact`. The slope never flattens again, never tilts uphill and
  * stops steepening at `maxDeg`.
  */
-export function designLanding(takeoffDeg: number, deckDrop: number, impact: number, drag: number, maxDeg: number, step = 0.25): LandingCurve {
+export function designLanding(takeoffDeg: number, deckDrop: number, impact: number, drag: number, maxDeg: number, step = 0.25, speedStep = 0.01): LandingCurve {
   const pitch = takeoffDeg * DEG;
   const maxBeta = maxDeg * DEG;
   const xs: number[] = [0];
@@ -165,7 +165,7 @@ export function designLanding(takeoffDeg: number, deckDrop: number, impact: numb
     return y0 + ((y1 - y0) * (x - x0)) / (x1 - x0);
   };
   let capX = Infinity;
-  for (let v = 1; v <= 45; v += 0.01) {
+  for (let v = 1; v <= 45; v += speedStep) {
     const n = xs.length - 1;
     const hit = flyOnto(v, pitch, drag, below, 0);
     if (!hit || hit.x <= (xs[n] ?? 0) + 1e-4) continue;

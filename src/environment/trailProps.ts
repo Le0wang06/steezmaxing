@@ -2,8 +2,8 @@
 //   - trail markers: a pole with a disc in the run's colour (the resort's convention: green, blue, black in
 //     North America; blue, red, black elsewhere; orange for freeride lines) every MARKER_STEP_M, alternating
 //     edges, just outside the groomed width;
-//   - kicker banners: a tall feather flag either side of every table's lip, in the size's colour, so a jump
-//     is seen from far up the run;
+//   - kicker banners: either side of every table's lip a tall pole with a feather flag and, at its foot, a
+//     long low banner, in the size's colour and facing up the run, so a jump is seen from 150 m and more;
 //   - the boxes' decks: a steel box on each box feature's flat top (the snow under it is the ride surface);
 //   - landmarks: a tall mast with a wide flag at the top and the foot of every run, seen from kilometres off.
 // Every kind is one instanced mesh (resortProps.ts materials: lit like the other props, baked sun per instance).
@@ -19,6 +19,29 @@ export const MARKER_STEP_M = 36;
 /** Markers stand this far outside a run's half width (m). */
 const MARKER_OUT_M = 2.5;
 const BANNER_PAINT: Readonly<Record<JumpSize, number>> = { small: 0x2f9e44, medium: 0x1c5fd1, large: 0xf06a10 };
+/**
+ * The take-off banners, in metres from the lip's height beside the table: the pole runs from POLE_FOOT_M
+ * (under the snow on any table) to POLE_TOP_M, the feather flag hangs off its outer side below the top, and the
+ * low banner stands on the snow at the pole's foot, out from the table. Both face up the run.
+ */
+const BANNER = {
+  outM: 1.4,
+  poleFootM: -6,
+  poleTopM: 7,
+  flagW: 1.6,
+  flagH: 4.6,
+  flagTopM: 6.8,
+  lowW: 3.6,
+  lowH: 1.1,
+} as const;
+
+/**
+ * The yaw `instanced` (which turns by -yaw about up) needs to point a prop's local +z along (dirX, dirZ) on
+ * the ground, so its local +x lies across that direction.
+ */
+export function yawAlong(dirX: number, dirZ: number): number {
+  return -Math.atan2(dirX, dirZ);
+}
 const CLASS_DIFFICULTY: Readonly<Record<TrailClass, 'easy' | 'intermediate' | 'advanced' | 'freeride'>> = {
   green: 'easy',
   blue: 'intermediate',
@@ -107,21 +130,30 @@ export class TrailProps {
       add(instanced('trail-marker-discs', geo(new CylinderGeometry(0.32, 0.32, 0.05, 16, 1).rotateX(Math.PI / 2).translate(0, 2.05, 0)), mat('marker', 1400), markers, () => [1, 1, 1]), markers, false);
     }
 
-    // Banners: a pole and a tall flag beside each side of every table's lip, facing up the run.
+    // Banners: beside each side of every table's lip, a pole with a feather flag and a low banner, facing up the
+    // run. Each side's is turned so its local +x points away from the table (flags fly outwards).
     const banners: Coloured[] = [];
+    const lows: Coloured[] = [];
     for (const { feature: f, size } of tables) {
       const d = f.table;
       if (!d) continue;
       const lipU = d.rampM - f.len / 2;
+      const along = yawAlong(f.dirX, f.dirZ);
       for (const side of [-1, 1]) {
-        const x = f.x + f.dirX * lipU + -f.dirZ * (f.halfWidth + 1.2) * side;
-        const z = f.z + f.dirZ * lipU + f.dirX * (f.halfWidth + 1.2) * side;
-        banners.push({ x, y: ground.heightAt(x, z) + tableProfile(d, d.rampM) * 0.5, z, yaw: Math.atan2(f.dirX, f.dirZ), paint: BANNER_PAINT[size] });
+        // (-dirZ, dirX) is the table's right; local +x is its left at `along`, its right half a turn round.
+        const x = f.x + f.dirX * lipU + -f.dirZ * (f.halfWidth + BANNER.outM) * side;
+        const z = f.z + f.dirZ * lipU + f.dirX * (f.halfWidth + BANNER.outM) * side;
+        const ground0 = ground.heightAt(x, z);
+        const yaw = side > 0 ? along + Math.PI : along;
+        banners.push({ x, y: ground0 + tableProfile(d, d.rampM), z, yaw, paint: BANNER_PAINT[size] });
+        lows.push({ x, y: ground0, z, yaw, paint: BANNER_PAINT[size] });
       }
     }
     if (banners.length > 0) {
-      add(instanced('kicker-banner-poles', geo(new CylinderGeometry(0.06, 0.06, 5, 6, 1).translate(0, 2.5, 0)), mat('banner', 1600), banners.map((b) => ({ ...b, paint: 0x2a2a2e })), () => [1, 1, 1]), banners, true);
-      add(instanced('kicker-banners', geo(new BoxGeometry(0.06, 3, 1.1).translate(0, 3.3, 0.6)), mat('banner', 1600), banners, () => [1, 1, 1]), banners, true);
+      const poleLen = BANNER.poleTopM - BANNER.poleFootM;
+      add(instanced('kicker-banner-poles', geo(new CylinderGeometry(0.07, 0.07, poleLen, 6, 1).translate(0, BANNER.poleFootM + poleLen / 2, 0)), mat('banner', 1600), banners.map((b) => ({ ...b, paint: 0x2a2a2e })), () => [1, 1, 1]), banners, true);
+      add(instanced('kicker-banners', geo(new BoxGeometry(BANNER.flagW, BANNER.flagH, 0.06).translate(0.08 + BANNER.flagW / 2, BANNER.flagTopM - BANNER.flagH / 2, 0)), mat('banner', 1600), banners, () => [1, 1, 1]), banners, true);
+      add(instanced('kicker-banners-low', geo(new BoxGeometry(BANNER.lowW, BANNER.lowH, 0.06).translate(0.3 + BANNER.lowW / 2, 0.15 + BANNER.lowH / 2, 0)), mat('banner', 1200), lows, () => [1, 1, 1]), lows, true);
     }
 
     // Boxes: the steel deck over each box feature's flat top.
