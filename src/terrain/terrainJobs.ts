@@ -39,7 +39,7 @@ export function transferables(result: JobResult): ArrayBuffer[] {
   if (result.kind === 'fetch') add(result.heights);
   if (result.kind === 'bake') {
     const b = result.bake;
-    for (const a of [b.detail, b.canopy, b.trees, b.treeCells, b.treeDraw.matrices, b.treeDraw.tints, b.treeDraw.offsets, b.positions, b.normals, b.morph, b.bounds, b.skirts]) add(a);
+    for (const a of [b.detail, b.canopy, b.trees, b.treeCells, b.treeDraw.matrices, b.treeDraw.tints, b.treeDraw.offsets, b.features, b.rocks, b.rockDraw.matrices, b.rockDraw.looks, b.rockDraw.offsets, b.rockDraw.farCounts, b.positions, b.normals, b.morph, b.bounds, b.skirts]) add(a);
   }
   if (result.kind === 'far') {
     const f = result.far;

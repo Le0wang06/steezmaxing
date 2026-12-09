@@ -11,6 +11,9 @@
 //  - canopy, 129 x 129 bytes: expected forest cover, for tinting the ground
 //    where tree meshes are not drawn (it is the same density the trees use).
 //  - the forest itself (seeded per tile, so a place always grows the same trees).
+//  - off-piste snow features (rollers, wind lips, cornices, mogul fields) found
+//    from the shape of the ground, packed (snowFeatures.ts), and rocks on steep
+//    ground ready to draw (rockPlacement.ts); both seeded per tile.
 //  - vertex positions, normals and geomorph offsets of all 21 quadtree nodes,
 //    each with a skirt deep enough to close any gap to a neighbour at any
 //    level (see lodMorph.ts).
@@ -19,7 +22,9 @@
 // y = metres, the same frame Heightmap and the physics use.
 
 import { mulberry32 } from '../core/rng.ts';
-import { clearTrees, type Corridor } from '../environment/corridor.ts';
+import { clearTrees, keepTree, type Corridor } from '../environment/corridor.ts';
+import { clearOfCorridors, packFeatures, placeFeatures, unpackFeatures, type FeatureSite } from '../environment/snowFeatures.ts';
+import { ROCK_STRIDE, placeRocks, rockInstances, type RockInstances, type RockSite } from '../environment/rockPlacement.ts';
 import { fromHalf, toHalf } from './halfFloat.ts';
 import { NODE_CELLS, NODE_VERTS, NODES_PER_TILE, nodeFromIndex, nodeSpan, nodeStep } from './streamPlan.ts';
 import type { TileField } from './tileField.ts';
@@ -74,6 +79,13 @@ export interface TileBake {
   readonly treeCells: Int32Array;
   /** The same trees ready to draw, grouped by tile quarter (see treeInstances). */
   readonly treeDraw: TreeInstances;
+  /** Off-piste snow features, FEATURE_STRIDE floats each (packFeatures). */
+  readonly features: Float32Array;
+  /** Rocks placed (ROCK_STRIDE floats each), kept so corridors can clear them later. */
+  readonly rocks: Float32Array;
+  readonly rockCount: number;
+  /** The same rocks ready to draw, grouped by tile quarter. */
+  readonly rockDraw: RockInstances;
   /** NODES_PER_TILE * NODE_VERTEX_COUNT * 3 world positions. */
   readonly positions: Float32Array;
   /** Normalised int8 normals, same layout as positions. */
@@ -338,7 +350,47 @@ export function bakeTile(field: TileField, tx: number, ty: number, p: BakeParams
   }
 
   const treeDraw = treeInstances(trees, count, (tx * TILE_SIZE - p.originPx) * sp, (ty * TILE_SIZE - p.originPy) * sp, TILE_SIZE * sp);
-  return { tx, ty, detail, canopy, trees, treeCount: count, treeCells, treeDraw, positions, normals, morph, bounds, skirts };
+
+  // Snow features and rocks, on the drawn triangles (the physics heightmap's), from the tile's own block.
+  const x0 = (tx * TILE_SIZE - p.originPx) * sp;
+  const z0 = (ty * TILE_SIZE - p.originPy) * sp;
+  const ground = {
+    heightAt: (x: number, z: number): number => block.tri((x - x0) / sp + m, (z - z0) / sp + m),
+  };
+  const cover = (x: number, z: number): number => {
+    const u = (x - x0) / sp;
+    const v = (z - z0) / sp;
+    const gx = tx * TILE_SIZE + u;
+    const gy = ty * TILE_SIZE + v;
+    const clump = 0.6 * clumpNoise(gx, gy, p.seed) + 0.4 * clumpNoise(gx, gy, p.seed + 1, 5);
+    return forestCover(block.tri(u + m, v + m), slopeDeg(block, u + m, v + m, sp), clump, p.treeLine);
+  };
+  const corridors = p.corridors ?? [];
+  const featureSite: FeatureSite = { cover, corridors };
+  const features = packFeatures(placeFeatures(ground, { x0, z0, size: TILE_SIZE * sp }, tileSeed(tx, ty, p.seed + 17), featureSite));
+  const rockSite: RockSite = { cover, cleared: (x, z) => corridors.length > 0 && !keepTree(corridors, x, z) };
+  const placedRocks = placeRocks(ground, x0, z0, TILE_SIZE * sp, tileSeed(tx, ty, p.seed + 29), rockSite);
+  const rockDraw = rockInstances(placedRocks.rocks, placedRocks.count, x0, z0, TILE_SIZE * sp);
+
+  return {
+    tx,
+    ty,
+    detail,
+    canopy,
+    trees,
+    treeCount: count,
+    treeCells,
+    treeDraw,
+    features,
+    rocks: placedRocks.rocks,
+    rockCount: placedRocks.count,
+    rockDraw,
+    positions,
+    normals,
+    morph,
+    bounds,
+    skirts,
+  };
 }
 
 function placedTrees(p: { trees: Float32Array; count: number }): [Float32Array, number] {
@@ -351,12 +403,34 @@ function placedTrees(p: { trees: Float32Array; count: number }): [Float32Array, 
  * Returns the bake itself when no tree is affected.
  */
 export function withCorridors(bake: TileBake, p: BakeParams): TileBake {
-  const cleared = clearTrees(bake.trees, bake.treeCount, p.corridors ?? []);
-  if (cleared.count === bake.treeCount) return bake;
-  const { trees, cells: treeCells } = sortTreesByPixel(cleared.trees, cleared.count, bake.tx, bake.ty, p);
+  const corridors = p.corridors ?? [];
+  let out = bake;
   const sp = p.spacing;
-  const treeDraw = treeInstances(trees, cleared.count, (bake.tx * TILE_SIZE - p.originPx) * sp, (bake.ty * TILE_SIZE - p.originPy) * sp, TILE_SIZE * sp);
-  return { ...bake, trees, treeCount: cleared.count, treeCells, treeDraw };
+  const x0 = (bake.tx * TILE_SIZE - p.originPx) * sp;
+  const z0 = (bake.ty * TILE_SIZE - p.originPy) * sp;
+  const cleared = clearTrees(bake.trees, bake.treeCount, corridors);
+  if (cleared.count !== bake.treeCount) {
+    const { trees, cells: treeCells } = sortTreesByPixel(cleared.trees, cleared.count, bake.tx, bake.ty, p);
+    const treeDraw = treeInstances(trees, cleared.count, x0, z0, TILE_SIZE * sp);
+    out = { ...out, trees, treeCount: cleared.count, treeCells, treeDraw };
+  }
+  if (corridors.length === 0) return out;
+  const features = unpackFeatures(bake.features);
+  const kept = features.filter((f) => clearOfCorridors(f, corridors));
+  if (kept.length !== features.length) out = { ...out, features: packFeatures(kept) };
+  const rocks: number[] = [];
+  for (let k = 0; k < bake.rockCount; k++) {
+    const o = k * ROCK_STRIDE;
+    if (keepTree(corridors, bake.rocks[o] ?? 0, bake.rocks[o + 2] ?? 0)) {
+      for (let c = 0; c < ROCK_STRIDE; c++) rocks.push(bake.rocks[o + c] ?? 0);
+    }
+  }
+  const rockCount = rocks.length / ROCK_STRIDE;
+  if (rockCount !== bake.rockCount) {
+    const kept32 = new Float32Array(rocks);
+    out = { ...out, rocks: kept32, rockCount, rockDraw: rockInstances(kept32, rockCount, x0, z0, TILE_SIZE * sp) };
+  }
+  return out;
 }
 
 /** Tile quarters per side that tree meshes are split into, for culling. */

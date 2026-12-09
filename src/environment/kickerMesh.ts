@@ -87,7 +87,8 @@ function columns(k: Kicker): number[] {
 export function kickerGeometry(k: Kicker, ground: KickerGround): BufferGeometry {
   const us = rows(k);
   const vs = columns(k);
-  const only = new KickerSet([k]);
+  // The kicker alone: the terrain's snow features are drawn by their own meshes.
+  const only = new KickerSet([k], null);
   const positions = new Float32Array(us.length * vs.length * 3);
   const normals = new Float32Array(us.length * vs.length * 3);
   const colors = new Float32Array(us.length * vs.length * 4);

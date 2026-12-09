@@ -17,6 +17,7 @@
 // Placement is a pure function of the course and the ground (no randomness): it looks along
 // the line the autopilot rides for the spots where the real terrain suits a jump.
 
+import { TERRAIN_FEATURES, type FeatureField } from './snowFeatures.ts';
 import type { Course } from '../gameplay/course.ts';
 import { ridePath } from '../physics/ridePath.ts';
 import { BIG_AIR, buildProfile, dragAtAltitude, profileAt, profileLength, rampFor, type BigAirProfile } from './bigAir.ts';
@@ -189,9 +190,16 @@ export function kickerDelta(k: Kicker, x: number, z: number): number {
 export class KickerSet {
   readonly list: readonly Kicker[];
   private readonly reach: number;
+  /**
+   * The off-piste snow features of the streamed terrain (rollers, lips, cornices, moguls): part of the ground
+   * every set rides, so free ride and races alike get them. Not in `list`: the course logic and the autopilot
+   * only see the course's kickers. Null for a set that is only its kickers (a kicker's own mesh).
+   */
+  private readonly terrain: FeatureField | null;
 
-  constructor(list: readonly Kicker[]) {
+  constructor(list: readonly Kicker[], terrain: FeatureField | null = TERRAIN_FEATURES) {
     this.list = list;
+    this.terrain = terrain;
     this.reach = list.reduce((r, k) => Math.max(r, k.rampLen + k.tailLen + k.halfWidth + 2), KICKER.rampLenM + KICKER.tailLenM + KICKER.halfWidthM + 2);
   }
 
@@ -206,7 +214,7 @@ export class KickerSet {
 
   /** Metres of snow the kickers add to the ground at (x, z). */
   deltaAt(x: number, z: number): number {
-    let sum = 0;
+    let sum = this.terrain ? this.terrain.deltaAt(x, z) : 0;
     for (const k of this.list) {
       if (Math.abs(x - k.x) > this.reach || Math.abs(z - k.z) > this.reach) continue;
       sum += kickerDelta(k, x, z);
@@ -230,6 +238,8 @@ export class KickerSet {
 
   /** Tilts a unit surface normal (y up) by the kickers' slope at (x, z), in place. */
   tiltNormal(x: number, z: number, n: { x: number; y: number; z: number }): void {
+    // Snow features never overlap a course's kickers (corridors clear them), so the two tilts simply add.
+    this.terrain?.tiltNormal(x, z, n);
     let gx = 0;
     let gz = 0;
     for (const k of this.list) {

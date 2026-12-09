@@ -1,4 +1,4 @@
-// Kickers in the browser: a race course carries two to four of them, the autopilot rides over one in the
+// Kickers in the browser: a race course carries two to four of them and at most one big air, the autopilot rides over one in the
 // air, lands it clean, scores a trick through the combo and takes the kicker bonus off the time.
 //   STEEZ_PORT=5189 npx playwright test kickers
 import { expect, test, type Page } from '@playwright/test';
@@ -39,6 +39,9 @@ function collectErrors(page: Page): string[] {
   return errors;
 }
 
+/** BIG_AIR.minLipHeightM in src/environment/bigAir.ts (the spec runs in Node, apart from the game's modules). */
+const BIG_AIR_MIN_LIP_M = 2.5;
+
 const call = <T>(page: Page, name: string): Promise<T> => page.evaluate(`window.__steez.${name}()`) as Promise<T>;
 
 test('the autopilot clears a kicker in a race: it is airborne over the kicker, lands clean, scores a trick and earns the bonus', async ({ page }) => {
@@ -48,8 +51,11 @@ test('the autopilot clears a kicker in a race: it is airborne over the kicker, l
   await page.waitForFunction(() => document.body.dataset['state'] === 'playing', null, { timeout: 120_000 });
 
   const kickers = await call<KickerView[]>(page, 'kickers');
-  expect(kickers.length).toBeGreaterThanOrEqual(2);
-  expect(kickers.length).toBeLessThanOrEqual(4);
+  // Two to four kickers, plus at most one big air (its lip stands 2.5 to 3.5 m; a kicker's under 2 m).
+  const big = kickers.filter((k) => k.height >= BIG_AIR_MIN_LIP_M);
+  expect(kickers.length - big.length).toBeGreaterThanOrEqual(2);
+  expect(kickers.length - big.length).toBeLessThanOrEqual(4);
+  expect(big.length).toBeLessThanOrEqual(1);
   const first = kickers[0]!;
 
   // Poll until the rider has landed a clean kicker jump, noting that it was in the air over the first kicker's lip.

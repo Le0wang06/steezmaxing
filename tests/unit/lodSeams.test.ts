@@ -263,7 +263,8 @@ describe('terrain level-of-detail seams', () => {
         }
       }
     }
-  });
+    // About 4.3 s alone (before this change too); with the whole suite running in parallel it passed the 5 s default.
+  }, 20_000);
 
   it('draws what the selector picks with no step between neighbours', () => {
     let worst = 0;

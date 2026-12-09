@@ -165,3 +165,29 @@ export function clearTrees(
   }
   return { trees: out.slice(0, n * TREE_STRIDE), count: n };
 }
+
+/**
+ * A quick test for "could a corridor clear this point?": true on a coarse grid of cells (`cellM` metres)
+ * around every corridor, out to its half width plus its feathered edge. False means keepTree is surely true,
+ * so a caller testing thousands of points runs keepTree only where this says true.
+ */
+export function corridorCells(corridors: readonly Corridor[], cellM = 32): (x: number, z: number) => boolean {
+  const cells = new Set<number>();
+  const key = (i: number, j: number): number => (i + 32768) * 65536 + (j + 32768);
+  for (const c of corridors) {
+    const reach = c.halfWidth + FEATHER_WANDER_M + FEATHER_BAND_M + cellM;
+    const r = Math.ceil(reach / cellM);
+    for (let k = 0; k < c.points.length; k++) {
+      const a = c.points[k];
+      const b = c.points[k + 1] ?? a;
+      if (!a || !b) continue;
+      const steps = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / (cellM / 2)));
+      for (let s = 0; s <= steps; s++) {
+        const ci = Math.floor((a.x + ((b.x - a.x) * s) / steps) / cellM);
+        const cj = Math.floor((a.z + ((b.z - a.z) * s) / steps) / cellM);
+        for (let dj = -r; dj <= r; dj++) for (let di = -r; di <= r; di++) cells.add(key(ci + di, cj + dj));
+      }
+    }
+  }
+  return (x, z) => cells.has(key(Math.floor(x / cellM), Math.floor(z / cellM)));
+}

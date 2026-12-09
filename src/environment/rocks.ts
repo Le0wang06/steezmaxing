@@ -1,0 +1,407 @@
+// Instanced rocks for streamed tiles (placed by rockPlacement.ts in the terrain worker).
+//
+// One unit rock, lumpy and faceted, in two levels of detail: a near mesh (a once-subdivided icosahedron, eighty
+// triangles) and a far one (twenty). They cross-fade with complementary screen-door dither, as the
+// trees do, and the far one fades out with distance. Each tile's rocks are split into quarters so distance
+// and frustum culling work per quarter.
+//
+// Shading matches the terrain's rock: near-neutral grey with blotches and joints projected along the face
+// (triplanar), snow on faces turned up, the tile's baked sun visibility (a rock in a mountain's shadow is in
+// shadow) and the shared aerial perspective.
+
+import {
+  DynamicDrawUsage,
+  Group,
+  IcosahedronGeometry,
+  InstancedBufferAttribute,
+  InstancedMesh,
+  MeshStandardMaterial,
+  Sphere,
+  Vector3,
+  Vector4,
+  type BufferGeometry,
+} from 'three';
+import { mulberry32 } from '../core/rng.ts';
+import { AERIAL_GLSL, sceneUniforms } from '../rendering/sceneUniforms.ts';
+import { ROCK_SPLIT, type RockInstances } from './rockPlacement.ts';
+import type { TreeTileInputs } from './trees.ts';
+
+/** A lumpy unit rock (radius about 1, bottom near y = -1): an icosahedron pushed about by a few seeded lumps. */
+export function rockGeometry(detail: number, seed = 7): BufferGeometry {
+  const g = new IcosahedronGeometry(1, detail);
+  const pos = g.getAttribute('position');
+  const rand = mulberry32(seed);
+  // A few planes cut the rock (flattened faces read as fractured stone), plus low-frequency lumps.
+  const cuts: Array<[number, number, number, number]> = [];
+  for (let k = 0; k < 6; k++) {
+    const a = rand() * Math.PI * 2;
+    const b = (rand() - 0.3) * Math.PI;
+    cuts.push([Math.cos(a) * Math.cos(b), Math.sin(b), Math.sin(a) * Math.cos(b), 0.62 + rand() * 0.22]);
+  }
+  const lumps: Array<[number, number, number, number]> = [];
+  for (let k = 0; k < 5; k++) lumps.push([rand() * 2 - 1, rand() * 2 - 1, rand() * 2 - 1, 0.1 + rand() * 0.12]);
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+    let r = 1;
+    for (const [lx, ly, lz, amp] of lumps) r += amp * Math.max(0, x * lx + y * ly + z * lz);
+    x *= r;
+    y *= r;
+    z *= r;
+    for (const [cx, cy, cz, d] of cuts) {
+      const s = x * cx + y * cy + z * cz;
+      if (s > d) {
+        x -= (s - d) * cx;
+        y -= (s - d) * cy;
+        z -= (s - d) * cz;
+      }
+    }
+    // The bottom is flatter (it sits in the ground).
+    if (y < -0.55) y = -0.55 + (y + 0.55) * 0.4;
+    pos.setXYZ(i, x, y, z);
+  }
+  // Renormalise to radius ~1 vertically: bottom at -1 after the instance's lift (see rockInstances).
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < pos.count; i++) {
+    minY = Math.min(minY, pos.getY(i));
+    maxY = Math.max(maxY, pos.getY(i));
+  }
+  const sy = 2 / (maxY - minY);
+  for (let i = 0; i < pos.count; i++) pos.setY(i, (pos.getY(i) - minY) * sy - 1);
+  g.computeVertexNormals();
+  return g;
+}
+
+/**
+ * Fade distances shared by every rock material: x, y fade in, z, w fade out (metres). The near mesh fades
+ * out where the far one fades in.
+ */
+export const rockRanges = {
+  near: { value: new Vector4(-1, 0, 200, 260) },
+  far: { value: new Vector4(200, 260, 1400, 1800) },
+};
+
+export function setRockRanges(nearEnd: number, farEnd: number): void {
+  const band = Math.max(15, nearEnd * 0.2);
+  if (nearEnd <= 0) {
+    rockRanges.near.value.set(-1, 0, -1, 0);
+    rockRanges.far.value.set(-1, 0, farEnd * 0.8, farEnd);
+    return;
+  }
+  rockRanges.near.value.set(-1, 0, nearEnd - band, nearEnd);
+  rockRanges.far.value.set(nearEnd - band, nearEnd, farEnd * 0.8, farEnd);
+}
+
+const ROCK_COLOUR_GLSL = /* glsl */ `
+float stzRockHash(vec3 p) {
+  p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+  p += dot(p, p.yxz + 33.33);
+  return fract((p.x + p.y) * p.z);
+}
+float stzRockNoise(vec3 p) {
+  vec3 i = floor(p);
+  vec3 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(stzRockHash(i), stzRockHash(i + vec3(1, 0, 0)), f.x),
+                 mix(stzRockHash(i + vec3(0, 1, 0)), stzRockHash(i + vec3(1, 1, 0)), f.x), f.y),
+             mix(mix(stzRockHash(i + vec3(0, 0, 1)), stzRockHash(i + vec3(1, 0, 1)), f.x),
+                 mix(stzRockHash(i + vec3(0, 1, 1)), stzRockHash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+}`;
+
+/**
+ * The rock material. Near: one mesh for the rocks around the camera from every tile, its baked sun visibility
+ * per instance (instance colour b). Far: per tile, the baked sun read from the tile's detail texture.
+ */
+function rockMaterial(lod: 'near' | 'far', tile: TreeTileInputs | null): MeshStandardMaterial {
+  const material = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0 });
+  material.fog = false;
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, sceneUniforms);
+    shader.uniforms['uRange'] = lod === 'near' ? rockRanges.near : rockRanges.far;
+    if (tile) {
+      shader.uniforms['uDetail'] = { value: tile.detail };
+      shader.uniforms['uTileOrigin'] = { value: tile.origin };
+      shader.uniforms['uInvSpacing'] = { value: 1 / tile.spacing };
+    }
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        /* glsl */ `#include <common>
+uniform vec4 uRange;
+varying float vStzFade;
+varying vec3 vStzWorldPos;
+varying vec3 vStzWorldNormal;
+varying vec2 vStzBase;
+varying vec3 vStzLook;`,
+      )
+      .replace(
+        '#include <project_vertex>',
+        /* glsl */ `#include <project_vertex>
+{
+  vec3 base = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+  vStzBase = base.xz;
+  vStzLook = instanceColor;
+  float d = distance(base, cameraPosition);
+  float fade = smoothstep(uRange.x, uRange.y, d) * (1.0 - smoothstep(uRange.z, uRange.w, d));
+  vStzFade = fade;
+  vStzWorldPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+  vStzWorldNormal = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * objectNormal);
+  if (fade <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+}`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        /* glsl */ `#include <common>
+varying float vStzFade;
+varying vec3 vStzWorldPos;
+varying vec3 vStzWorldNormal;
+varying vec2 vStzBase;
+varying vec3 vStzLook;
+${tile ? 'uniform sampler2D uDetail;\nuniform vec2 uTileOrigin;\nuniform float uInvSpacing;' : ''}
+uniform float uSunScale;
+float stzRockSnow = 0.0;
+${ROCK_COLOUR_GLSL}
+${AERIAL_GLSL}
+float stzBayerR(vec2 p) {
+  ivec2 q = ivec2(mod(p, 4.0));
+  int i = q.x + q.y * 4;
+  int m[16] = int[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
+  return (float(m[i]) + 0.5) / 16.0;
+}`,
+      )
+      .replace(
+        '#include <clipping_planes_fragment>',
+        /* glsl */ `#include <clipping_planes_fragment>
+{
+  float b = stzBayerR(gl_FragCoord.xy);
+  ${lod === 'far' ? 'b = 1.0 - b;' : ''}
+  if (vStzFade < b) discard;
+}`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        /* glsl */ `#include <color_fragment>
+{
+  vec3 p = vStzWorldPos;
+  vec3 wn = normalize(vStzWorldNormal);
+  vec3 w = pow(abs(wn), vec3(4.0));
+  w /= max(w.x + w.y + w.z, 1e-4);
+  // Blotches and strata in the face's own plane, the terrain's palette: near-neutral grey.
+  float b1 = stzRockNoise(p * 0.9) * w.y + stzRockNoise(p.zyx * 0.9 + 3.1) * (w.x + w.z);
+  float b2 = stzRockNoise(p * 3.7 + 11.0);
+  float strata = 0.5 + 0.5 * sin(p.y * 2.3 + b1 * 4.0);
+  float tone = clamp(0.25 + b1 * 0.45 + b2 * 0.18 + strata * 0.12 + (vStzLook.x - 0.5) * 0.25, 0.0, 1.0);
+  vec3 rock = mix(vec3(0.085, 0.086, 0.09), vec3(0.3, 0.295, 0.285), tone);
+  rock *= mix(vec3(1.0), vec3(1.05, 0.99, 0.93), smoothstep(0.6, 0.85, b2));
+  // Snow on the faces turned up, in patches with an edge.
+  float load = wn.y + (b2 - 0.5) * 0.5 + (vStzLook.y - 0.4);
+  stzRockSnow = smoothstep(0.58, 0.68, load);
+  diffuseColor.rgb = mix(rock, vec3(0.9, 0.92, 0.96), stzRockSnow);
+}`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+roughnessFactor = mix(0.9, 0.72, stzRockSnow);`,
+      )
+      .replace(
+        '#include <lights_fragment_end>',
+        /* glsl */ `#include <lights_fragment_end>
+{
+${
+  tile
+    ? `  vec2 px = (vStzBase - uTileOrigin) * uInvSpacing;
+  vec4 det = texture2D(uDetail, (px + 0.5) / 257.0);
+  float sunVis = det.a;
+  float ao = det.b;`
+    : `  float sunVis = vStzLook.z;
+  float ao = 1.0;`
+}
+  reflectedLight.directDiffuse *= sunVis * uSunScale;
+  reflectedLight.directSpecular *= sunVis * uSunScale;
+  reflectedLight.indirectDiffuse *= mix(1.0, ao, 0.7);
+}`,
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        `outgoingLight = stzAerial(outgoingLight, vStzWorldPos);
+#include <opaque_fragment>`,
+      );
+  };
+  material.customProgramCacheKey = () => `steez-rock-v1-${lod}`;
+  return material;
+}
+
+let nearGeometry: BufferGeometry | null = null;
+let farGeometry: BufferGeometry | null = null;
+
+/** Shared rock geometries (built once, while loading). */
+export function rockGeometries(): { near: BufferGeometry; far: BufferGeometry } {
+  nearGeometry ??= rockGeometry(1);
+  farGeometry ??= rockGeometry(0);
+  return { near: nearGeometry, far: farGeometry };
+}
+
+interface RockChunk {
+  readonly far: InstancedMesh;
+  readonly cx: number;
+  readonly cz: number;
+  readonly radius: number;
+}
+
+export interface TileRocks {
+  readonly group: Group;
+  readonly chunks: RockChunk[];
+  readonly material: MeshStandardMaterial;
+}
+
+/**
+ * A tile's far rocks: per quarter, its rocks of at least ROCK.farMinSizeM (they come first in each quarter),
+ * twenty triangles each. Small rocks are drawn only by NearRocks.
+ */
+export function createTileRocks(draw: RockInstances, tile: TreeTileInputs, tileMetres: number, yRange: readonly [number, number]): TileRocks {
+  const group = new Group();
+  group.name = 'rocks';
+  const { far: gFar } = rockGeometries();
+  const material = rockMaterial('far', tile);
+  const chunks: RockChunk[] = [];
+  const half = tileMetres / ROCK_SPLIT / 2;
+  for (let q = 0; q < ROCK_SPLIT * ROCK_SPLIT; q++) {
+    const from = draw.offsets[q] ?? 0;
+    const n = draw.farCounts[q] ?? 0;
+    if (n <= 0) continue;
+    const far = new InstancedMesh(gFar, material, 0);
+    far.instanceMatrix = new InstancedBufferAttribute(draw.matrices.subarray(from * 16, (from + n) * 16), 16);
+    // The looks ride in the instance colour; the material reads them and sets its own colour.
+    far.instanceColor = new InstancedBufferAttribute(draw.looks.subarray(from * 3, (from + n) * 3), 3);
+    far.count = n;
+    far.receiveShadow = true;
+    far.name = 'rocks-far';
+    const bi = q % ROCK_SPLIT;
+    const bj = Math.floor(q / ROCK_SPLIT);
+    const cx = tile.origin.x + (bi * 2 + 1) * half;
+    const cz = tile.origin.y + (bj * 2 + 1) * half;
+    far.boundingSphere = new Sphere(new Vector3(cx, (yRange[0] + yRange[1]) / 2, cz), Math.hypot(half * Math.SQRT2, (yRange[1] - yRange[0]) / 2 + 20));
+    group.add(far);
+    chunks.push({ far, cx, cz, radius: half * Math.SQRT2 });
+  }
+  return { group, chunks, material };
+}
+
+/** Shows each quarter's far rocks only while some of them can be inside their fade range. */
+export function updateRockVisibility(t: TileRocks, camX: number, camZ: number): void {
+  const farEnd = rockRanges.far.value.w;
+  const farStart = rockRanges.far.value.x;
+  for (const c of t.chunks) {
+    const d = Math.hypot(c.cx - camX, c.cz - camZ);
+    c.far.visible = d - c.radius < farEnd && d + c.radius > farStart;
+  }
+}
+
+export function disposeTileRocks(t: TileRocks): void {
+  for (const c of t.chunks) c.far.dispose();
+  t.material.dispose();
+}
+
+/** One tile's rocks as the near set reads them. */
+export interface RockSource {
+  readonly draw: RockInstances;
+  /** World x, z of the tile's corner and its edge, metres. */
+  readonly x0: number;
+  readonly z0: number;
+  readonly size: number;
+}
+
+/** Rocks the near set holds at most. */
+export const NEAR_ROCKS_MAX = 6000;
+/** The near set is gathered again once the camera has moved this far (m). */
+const NEAR_REGATHER_M = 20;
+
+/**
+ * The rocks around the camera from every tile, in one instanced mesh of the detailed rock: gathered again
+ * whenever the camera has moved NEAR_REGATHER_M or the tiles changed, with each rock's baked sun visibility.
+ */
+export class NearRocks {
+  readonly mesh: InstancedMesh;
+  private readonly matrices: InstancedBufferAttribute;
+  private readonly looks: InstancedBufferAttribute;
+  private lastX = Number.POSITIVE_INFINITY;
+  private lastZ = Number.POSITIVE_INFINITY;
+  private dirty = true;
+
+  constructor() {
+    const material = rockMaterial('near', null);
+    this.matrices = new InstancedBufferAttribute(new Float32Array(NEAR_ROCKS_MAX * 16), 16);
+    this.looks = new InstancedBufferAttribute(new Float32Array(NEAR_ROCKS_MAX * 3), 3);
+    this.matrices.setUsage(DynamicDrawUsage);
+    this.looks.setUsage(DynamicDrawUsage);
+    this.mesh = new InstancedMesh(rockGeometries().near, material, 0);
+    this.mesh.instanceMatrix = this.matrices;
+    this.mesh.instanceColor = this.looks;
+    this.mesh.count = 0;
+    this.mesh.castShadow = true;
+    this.mesh.receiveShadow = true;
+    // Its instances move with the camera; the bounds are set on each gather.
+    this.mesh.frustumCulled = false;
+    this.mesh.name = 'rocks-near';
+  }
+
+  /** The tile set changed: gather again on the next update. */
+  invalidate(): void {
+    this.dirty = true;
+  }
+
+  /** Gathers the rocks within the near range of (camX, camZ) that `keep` accepts, when due; returns true when it did. */
+  update(camX: number, camZ: number, sources: Iterable<RockSource>, sunAt: (x: number, z: number) => number, keep: (x: number, z: number) => boolean): boolean {
+    const end = rockRanges.near.value.w;
+    if (end <= 0) {
+      this.mesh.count = 0;
+      this.mesh.visible = false;
+      return false;
+    }
+    this.mesh.visible = true;
+    if (!this.dirty && Math.hypot(camX - this.lastX, camZ - this.lastZ) < NEAR_REGATHER_M) return false;
+    this.dirty = false;
+    this.lastX = camX;
+    this.lastZ = camZ;
+    const reach = end + NEAR_REGATHER_M + 10;
+    const m = this.matrices.array as Float32Array;
+    const l = this.looks.array as Float32Array;
+    let n = 0;
+    for (const src of sources) {
+      const qs = src.size / ROCK_SPLIT;
+      for (let q = 0; q < ROCK_SPLIT * ROCK_SPLIT && n < NEAR_ROCKS_MAX; q++) {
+        const qx = src.x0 + ((q % ROCK_SPLIT) + 0.5) * qs;
+        const qz = src.z0 + (Math.floor(q / ROCK_SPLIT) + 0.5) * qs;
+        if (Math.hypot(qx - camX, qz - camZ) - qs * Math.SQRT1_2 > reach) continue;
+        const to = src.draw.offsets[q + 1] ?? 0;
+        for (let k = src.draw.offsets[q] ?? 0; k < to && n < NEAR_ROCKS_MAX; k++) {
+          const x = src.draw.matrices[k * 16 + 12] ?? 0;
+          const z = src.draw.matrices[k * 16 + 14] ?? 0;
+          if (Math.abs(x - camX) > reach || Math.abs(z - camZ) > reach || Math.hypot(x - camX, z - camZ) > reach || !keep(x, z)) continue;
+          m.set(src.draw.matrices.subarray(k * 16, k * 16 + 16), n * 16);
+          l[n * 3] = src.draw.looks[k * 3] ?? 0.5;
+          l[n * 3 + 1] = src.draw.looks[k * 3 + 1] ?? 0.4;
+          l[n * 3 + 2] = sunAt(x, z);
+          n++;
+        }
+      }
+    }
+    this.mesh.count = n;
+    this.matrices.clearUpdateRanges();
+    this.matrices.addUpdateRange(0, n * 16);
+    this.matrices.needsUpdate = true;
+    this.looks.clearUpdateRanges();
+    this.looks.addUpdateRange(0, n * 3);
+    this.looks.needsUpdate = true;
+    return true;
+  }
+
+  dispose(): void {
+    (this.mesh.material as MeshStandardMaterial).dispose();
+    this.mesh.dispose();
+  }
+}

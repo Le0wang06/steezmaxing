@@ -87,6 +87,18 @@ import {
   type TileTrees,
 } from '../environment/trees.ts';
 import type { Corridor } from '../environment/corridor.ts';
+import { TERRAIN_FEATURES, clearOfCorridors, nearAnyFeature, overlapsAny, placeStarterFeatures, unpackFeatures, type SnowFeature } from '../environment/snowFeatures.ts';
+import { FeatureMeshes, setFeatureRange } from '../environment/snowFeatureMesh.ts';
+import { NearRocks, createTileRocks, disposeTileRocks, rockGeometries, rockRanges, setRockRanges, updateRockVisibility, type RockSource, type TileRocks } from '../environment/rocks.ts';
+import { addSnowDetail, loadSnowDetail } from './snowDetail.ts';
+import { startAt } from '../geospatial/startSearch.ts';
+import { MOUNTAINS } from '../geospatial/mountains.ts';
+import { loadMountainPackage } from '../geospatial/mountainPackageLoader.ts';
+import { packageLayout, type MountainPackage } from '../geospatial/mountainPackage.ts';
+import { lonLatToWorld, worldToLonLat } from '../geospatial/terrainSpec.ts';
+import { layoutResort, packageLines } from '../environment/resortPlacement.ts';
+import { ResortProps } from '../environment/resortProps.ts';
+import { corridorCells, keepTree } from '../environment/corridor.ts';
 
 export interface StreamSettings {
   /** Half-size (m) of the square of zoom-13 tiles kept around the camera. */
@@ -150,6 +162,9 @@ interface TileState {
   /** Selection mask now drawn (see selectMask). */
   shown: number;
   trees: TileTrees | null;
+  rocks: TileRocks | null;
+  /** The snow features this tile puts in the physics ground (its own, plus the starter line's inside it), or null before its bake. */
+  features: readonly SnowFeature[] | null;
   /** Per-frame scratch: Chebyshev distance (px) from the focus and from the rider's path ahead; inside the wanted square. */
   dist: number;
   pathDist: number;
@@ -186,6 +201,15 @@ export interface StreamStats {
   nodePoolFree: number;
   slotsCreated: number;
   slotsFree: number;
+  /** Off-piste snow features in the physics ground, feature mesh cells drawn and built, rock tiles drawn. */
+  features: number;
+  featureCells: number;
+  featureMeshesBuilt: number;
+  /** The resort's props (from its OpenStreetMap package): counts, and the last build's time (ms). */
+  resort: { towers: number; stations: number; carriers: number; poles: number; nets: number; cableSegments: number; buildMs: number } | null;
+  rockTiles: number;
+  /** The free-ride starter line (kind, centre, downhill direction, lip or crest height). */
+  starter: Array<{ kind: string; x: number; z: number; dirX: number; dirZ: number; height: number; len: number; halfWidth: number }>;
   /** Main-thread terrain time per frame, by kind of work (see terrainProbe.ts). */
   readonly frameProbe: ProbeReport;
   /** Every frame's terrain time, only on measurement runs (URL has ?terrainProbe); empty otherwise. */
@@ -219,6 +243,12 @@ function makeStats(probe: TerrainProbe): StreamStats {
     nodePoolFree: 0,
     slotsCreated: 0,
     slotsFree: 0,
+    features: 0,
+    featureCells: 0,
+    featureMeshesBuilt: 0,
+    resort: null,
+    rockTiles: 0,
+    starter: [],
     // Getters on the literal, so spreading the stats (the debug hook) reads fresh values.
     get frameProbe(): ProbeReport {
       return probe.report();
@@ -230,6 +260,13 @@ function makeStats(probe: TerrainProbe): StreamStats {
 }
 
 type Span = 'request' | 'attach' | 'nodes' | 'trees' | 'drop' | 'physics' | 'far';
+
+/** Rock and snow-feature draw distances (m) for a level of detail; features stay inside the band where the drawn ground is the physics ground. */
+function sceneryRanges(settings: StreamSettings): { rockNear: number; rockFar: number; features: number } {
+  if (settings.low) return { rockNear: 0, rockFar: 500, features: Math.min(200, settings.l0M * 0.6) };
+  if (settings.l0M >= 1100) return { rockNear: 240, rockFar: 1800, features: 450 };
+  return { rockNear: 160, rockFar: 1200, features: Math.min(400, settings.l0M * 0.6) };
+}
 
 export class TerrainStreamer {
   readonly group = new Group();
@@ -281,7 +318,31 @@ export class TerrainStreamer {
   private frameStart = 0;
   private frameUnbounded = false;
   /** Running averages of what one attach, one level change and one forest cost here (ms): work starts only if it fits. */
-  private readonly cost = { attach: 0.3, nodes: 0.1, trees: 0.5 };
+  private readonly cost = { attach: 0.3, nodes: 0.1, trees: 0.5, rocks: 0.3, features: 0.8 };
+  /** Snow feature meshes near the camera. */
+  private readonly featureMeshes = new FeatureMeshes();
+  /** The free-ride starter line (kickers, rollers, a lip) down the fall line from the start, before corridors. */
+  private starter: SnowFeature[] = [];
+  /** Every rock within the near range, from all tiles, in one mesh. */
+  private readonly nearRocks = new NearRocks();
+  /** The baked tiles' rocks, as the near set reads them (iterated only when it gathers). */
+  private readonly rockSources: Iterable<RockSource> = { [Symbol.iterator]: () => this.rockSourceList() };
+  /** Baked sun visibility for a near rock (bound once; the gather calls it per rock). */
+  private readonly rockSun = (x: number, z: number): number => this.sunAt(x, z);
+  /** Whether a snow feature mesh cell fits in this frame (bound once). */
+  private readonly featureRoom = (): boolean => this.hasRoom(this.cost.features);
+  /** Near rocks stay off the free-ride starter line, so the rider never rides through one. */
+  private readonly rockKeep = (x: number, z: number): boolean => !nearAnyFeature(this.starter, x, z, STARTER_ROCK_CLEAR_M);
+  /** The curated mountain's OpenStreetMap package once loaded, its country, and its drawn props. */
+  private resortPackage: MountainPackage | null = null;
+  private resortCountry = '';
+  private resort: ResortProps | null = null;
+  /** The props need (re)building: the package arrived, or the corridors, starter line or quality changed. */
+  private resortDirty = false;
+  /** A tile baked since the props last read their sun visibility. */
+  private resortSunDirty = false;
+  /** The heightmap loaded with the spot (the game's start is found on it). */
+  private readonly loadedNear: Heightmap;
   /** prime() has finished: from here on a frame without ground under the camera is a hole the player sees. */
   private primed = false;
   private readonly updateTimes = new Float64Array(600);
@@ -324,10 +385,16 @@ export class TerrainStreamer {
     morphUniforms.uMorphStep.value = opts.params.spacing;
     onTreeCorridors((c) => this.setCorridors(c));
     this.physics = opts.near;
+    this.loadedNear = opts.near;
     this.window = { gx0: opts.layout.near.x0, gy0: opts.layout.near.y0, size: opts.layout.near.count };
     this.tileMetres = TILE_SIZE * opts.params.spacing;
     this.group.name = 'terrain';
     this.warm.name = 'terrain-warm';
+    this.group.add(this.featureMeshes.group);
+    this.group.add(this.nearRocks.mesh);
+    this.loadResort();
+    this.applySceneryRanges(opts.settings);
+    void loadSnowDetail(opts.renderer);
     this.group.add(this.warm);
     const coverData = new Uint8Array(COVER_SIZE * COVER_SIZE);
     this.cover = new DataTexture(coverData, COVER_SIZE, COVER_SIZE, RedFormat, UnsignedByteType);
@@ -364,6 +431,8 @@ export class TerrainStreamer {
         nodes: new Array<Mesh | null>(NODES_PER_TILE).fill(null),
         shown: 0,
         trees: null,
+        rocks: null,
+        features: null,
         dist: 0,
         pathDist: 0,
         wanted: false,
@@ -405,7 +474,9 @@ export class TerrainStreamer {
     });
     await farJob;
     if (signal.aborted) return;
+    this.placeStarter(x, z);
     geometries();
+    rockGeometries();
     this.ensureSlots(this.slotsForRadius());
     this.update(x, z, true);
     // Spare node meshes, their GPU buffers created now (drawn once, degenerate), not mid-ride.
@@ -467,6 +538,9 @@ export class TerrainStreamer {
       const r0 = performance.now();
       // A course laid while this tile was baking: clear it here.
       s.bake = used.corridors === this.params.corridors ? bake : withCorridors(bake, this.params);
+      this.registerFeatures(s);
+      this.nearRocks.invalidate();
+      this.resortSunDirty = true;
       this.stats.bakesDone++;
       this.bakeMsTotal += ms;
       this.stats.bakeMsAvg = this.bakeMsTotal / this.stats.bakesDone;
@@ -604,6 +678,7 @@ export class TerrainStreamer {
       { kind: 'tile', low: this.settings.low, treeLine: this.params.treeLine, treeFade: canopyBand() },
       { tile: { detail, canopy, origin, spacing: this.params.spacing } },
     );
+    addSnowDetail(material);
     return { group: new Group(), material, detail, canopy, origin };
   }
 
@@ -743,6 +818,103 @@ export class TerrainStreamer {
       disposeTileTrees(s.trees);
       s.trees = null;
     }
+    if (s.rocks) {
+      this.group.remove(s.rocks.group);
+      disposeTileRocks(s.rocks);
+      s.rocks = null;
+    }
+    this.featureMeshes.removeTile(tileKey(s.tx, s.ty));
+  }
+
+  /**
+   * Puts a tile's snow features in the physics ground: its own (less any the starter line overlaps) and the
+   * starter line's whose centre is in it, all clear of the race corridors.
+   */
+  private registerFeatures(s: TileState): void {
+    const bake = s.bake;
+    if (!bake) return;
+    const key = tileKey(s.tx, s.ty);
+    const corridors = this.params.corridors ?? [];
+    const x0 = (s.tx * TILE_SIZE - this.params.originPx) * this.params.spacing;
+    const z0 = (s.ty * TILE_SIZE - this.params.originPy) * this.params.spacing;
+    const inTile = (f: SnowFeature): boolean => f.x >= x0 && f.x < x0 + this.tileMetres && f.z >= z0 && f.z < z0 + this.tileMetres;
+    const starter = this.starter.filter((f) => inTile(f) && clearOfCorridors(f, corridors));
+    const own = unpackFeatures(bake.features);
+    const list = starter.length > 0 ? [...own.filter((f) => !overlapsAny(f, this.starter, 6)), ...starter] : own;
+    s.features = list;
+    TERRAIN_FEATURES.setTile(key, list);
+    this.stats.features = TERRAIN_FEATURES.count;
+  }
+
+  /**
+   * Lays the free-ride starter line down the fall line from (x, z), on the physics ground, clear of the
+   * trunks of the tiles baked so far, and registers it. A race course's corridor clears it again.
+   */
+  private placeStarter(x: number, z: number): void {
+    const g = this.physics;
+    // The heading the game starts the rider on (the same function, on the same heightmap).
+    const heading = startAt(this.loadedNear, x, z).heading;
+    this.starter = placeStarterFeatures(g, { treeAt: (tx, tz, r) => this.treeHits(tx, tz, r) }, x, z, heading);
+    this.nearRocks.invalidate();
+    this.resortDirty = this.resortPackage !== null;
+    this.stats.starter = this.starter.map((f) => ({ kind: f.kind, x: f.x, z: f.z, dirX: f.dirX, dirZ: f.dirZ, height: f.height, len: f.len, halfWidth: f.halfWidth }));
+    for (const st of this.order) this.registerFeatures(st);
+  }
+
+  private applySceneryRanges(settings: StreamSettings): void {
+    const r = sceneryRanges(settings);
+    setRockRanges(r.rockNear, r.rockFar);
+    setFeatureRange(r.features);
+    this.nearRocks.invalidate();
+  }
+
+  /** Fetches the OpenStreetMap package of the curated mountain this window is centred on, if it has lifts or pistes. */
+  private loadResort(): void {
+    const m = MOUNTAINS.find((c) => Math.abs(c.center.lon - this.layout.lon) < 1e-9 && Math.abs(c.center.lat - this.layout.lat) < 1e-9);
+    if (!m?.osm || (m.osm.lifts === 0 && m.osm.pistes === 0)) return;
+    this.resortCountry = m.country;
+    loadMountainPackage(m.id).then(
+      (pkg) => {
+        if (this.disposed || !pkg) return;
+        this.resortPackage = pkg;
+        this.resortDirty = true;
+      },
+      (err: unknown) => console.warn(`steezmaxing: no lifts or piste markers (${String(err)})`),
+    );
+  }
+
+  /** Lays out and draws the resort's props on the loaded ground, keeping them out of corridors and off the starter line. */
+  private buildResort(): void {
+    this.resortDirty = false;
+    const pkg = this.resortPackage;
+    if (!pkg) return;
+    const t0 = performance.now();
+    const from = packageLayout(pkg);
+    const lines = packageLines(pkg.lifts, pkg.pistes, (x, z) => {
+      const ll = worldToLonLat(from, x, z);
+      return lonLatToWorld(this.layout, ll.lon, ll.lat);
+    });
+    const corridors = this.params.corridors ?? [];
+    const nearCorridor = corridorCells(corridors);
+    const keep = (x: number, z: number): boolean => (!nearCorridor(x, z) || keepTree(corridors, x, z)) && !nearAnyFeature(this.starter, x, z, STARTER_ROCK_CLEAR_M);
+    const layout = layoutResort(this.loadedNear, lines.lifts, lines.pistes, this.resortCountry, keep);
+    if (this.resort) {
+      this.group.remove(this.resort.group);
+      this.resort.dispose();
+    }
+    this.resort = new ResortProps(layout, { low: this.settings.low });
+    this.group.add(this.resort.group);
+    this.stats.resort = { ...this.resort.stats, buildMs: performance.now() - t0 };
+    this.resortSunDirty = true;
+  }
+
+  private *rockSourceList(): Generator<RockSource> {
+    const sp = this.params.spacing;
+    for (const s of this.order) {
+      const b = s.bake;
+      if (!b || b.rockCount === 0) continue;
+      yield { draw: b.rockDraw, x0: (s.tx * TILE_SIZE - this.params.originPx) * sp, z0: (s.ty * TILE_SIZE - this.params.originPy) * sp, size: this.tileMetres };
+    }
   }
 
   /** Per frame: request, attach, choose levels, move the physics window and the backdrop. */
@@ -827,6 +999,9 @@ export class TerrainStreamer {
     let tilesDrawn = 0;
     let nodesDrawn = 0;
     let treesLeft = unbounded ? Infinity : 1;
+    let rocksLeft = unbounded ? Infinity : 1;
+    let rockTiles = 0;
+    const rockReach = rockRanges.far.value.w + this.tileMetres * 0.75;
     for (const s of this.order) {
       const slot = s.slot;
       if (!slot) continue;
@@ -868,7 +1043,34 @@ export class TerrainStreamer {
         }
       }
       if (s.trees) updateTreeVisibility(s.trees, camX, camZ);
+      // Rocks: one tile's instances per frame at most, within the far rock range of the camera.
+      if (bake && !s.rocks && hasFarRocks(bake.rockDraw.farCounts) && rocksLeft > 0 && s.dist * sp < rockReach && this.hasRoom(this.cost.rocks)) {
+        const r0 = performance.now();
+        s.rocks = createTileRocks(bake.rockDraw, { detail: slot.detail, origin: slot.origin, spacing: sp }, this.tileMetres, [bake.bounds[0] ?? 0, bake.bounds[1] ?? 0]);
+        this.group.add(s.rocks.group);
+        this.learnScenery('rocks', performance.now() - r0);
+        rocksLeft--;
+      }
+      if (s.rocks) {
+        updateRockVisibility(s.rocks, camX, camZ);
+        rockTiles++;
+      }
+      if (s.features) this.featureMeshes.setTile(tileKey(s.tx, s.ty), s.features, { detail: slot.detail, origin: slot.origin, spacing: sp }, this.tileMetres);
     }
+    // Rocks around the camera, gathered from every tile when the camera has moved far enough.
+    this.nearRocks.update(camX, camZ, this.rockSources, this.rockSun, this.rockKeep);
+    // The resort's props: built once the package is in (a one-off cost, measured in stats.resort.buildMs).
+    if (this.resortDirty) this.buildResort();
+    if (this.resortSunDirty && this.resort) {
+      this.resortSunDirty = false;
+      this.resort.refreshSun(this.rockSun);
+    }
+    // Snow feature meshes near the camera, built on the physics ground: one cell per frame at most.
+    const fm0 = performance.now();
+    if (this.featureMeshes.update(camX, camZ, this.physics, this.featureRoom) > 0) this.learnScenery('features', performance.now() - fm0);
+    this.stats.featureCells = this.featureMeshes.cellsDrawn;
+    this.stats.featureMeshesBuilt = this.featureMeshes.built;
+    this.stats.rockTiles = rockTiles;
 
     // Slots of tiles that left the wanted square go back to the pool; data well outside it is dropped.
     const d0 = performance.now();
@@ -884,6 +1086,9 @@ export class TerrainStreamer {
         this.service.evict(NEAR_ZOOM, s.tx, s.ty);
       }
       this.tiles.delete(tileKey(s.tx, s.ty));
+      TERRAIN_FEATURES.removeTile(tileKey(s.tx, s.ty));
+      this.stats.features = TERRAIN_FEATURES.count;
+      this.nearRocks.invalidate();
       const last = this.order.pop();
       if (last && last !== s) this.order[i] = last;
     }
@@ -948,6 +1153,10 @@ export class TerrainStreamer {
     // The estimate is capped at half the budget, so on a machine where one piece of work costs more than the whole
     // budget, it still runs on frames that start light (instead of never, which would leave holes ahead).
     return this.frameUnbounded || performance.now() - this.frameStart + Math.min(next, FRAME_BUDGET_MS / 2) < FRAME_BUDGET_MS;
+  }
+
+  private learnScenery(kind: 'rocks' | 'features', ms: number): void {
+    this.cost[kind] += (ms - this.cost[kind]) * 0.2;
   }
 
   /** Folds a measured cost into its running average. */
@@ -1053,6 +1262,8 @@ export class TerrainStreamer {
   /** Removes the trees of new corridors from tiles already baked; later bakes leave them out. */
   setCorridors(corridors: readonly Corridor[]): void {
     this.params = { ...this.params, corridors };
+    this.resortDirty = this.resortPackage !== null;
+    for (const st of this.order) this.registerFeatures(st);
     for (const s of this.order) {
       if (!s.bake) continue;
       const next = withCorridors(s.bake, this.params);
@@ -1064,6 +1275,13 @@ export class TerrainStreamer {
         // Recreated from the cleared bake on a following frame.
         s.trees = null;
       }
+      if (s.rocks) {
+        this.group.remove(s.rocks.group);
+        disposeTileRocks(s.rocks);
+        s.rocks = null;
+      }
+      this.registerFeatures(s);
+      this.nearRocks.invalidate();
     }
   }
 
@@ -1129,22 +1347,36 @@ export class TerrainStreamer {
   /** New level-of-detail distances and shader cost; switches every pooled material when the shader changes. */
   setSettings(settings: StreamSettings): void {
     const shaderChanged = settings.low !== this.settings.low;
+    if (shaderChanged && this.resortPackage) this.resortDirty = true;
     this.settings = settings;
     this.ranges = { l1: settings.l1M / this.params.spacing, l0: settings.l0M / this.params.spacing };
     setMorph(settings);
+    this.applySceneryRanges(settings);
     if (this.far) this.far.mesh.geometry.setIndex(settings.low ? this.far.coarse : this.far.full);
     // A wider radius needs more slots: create (and prepare) them now, not tile by tile mid-ride.
     this.ensureSlots(this.slotsForRadius());
     if (!shaderChanged) return;
     // Every slot recompiles on its next draw: a quality change costs one hitch, not one per tile.
-    for (const slot of this.allSlots) setTerrainShaderLow(slot.material, 'tile', settings.low);
+    for (const slot of this.allSlots) {
+      setTerrainShaderLow(slot.material, 'tile', settings.low);
+      addSnowDetail(slot.material);
+    }
     setTerrainShaderLow(this.farMaterial, 'far', settings.low);
   }
 
   dispose(): void {
     this.disposed = true;
     onTreeCorridors(null);
-    for (const s of this.order) this.detach(s);
+    for (const s of this.order) {
+      this.detach(s);
+      TERRAIN_FEATURES.removeTile(tileKey(s.tx, s.ty));
+    }
+    this.featureMeshes.dispose();
+    this.nearRocks.dispose();
+    this.resort?.dispose();
+    this.resort = null;
+    this.resortPackage = null;
+    this.starter = [];
     this.tiles.clear();
     this.order.length = 0;
     for (const m of this.freeNodes) m.geometry.dispose();
@@ -1261,4 +1493,13 @@ let shared: BufferAttribute | null = null;
 function sharedIndex(): BufferAttribute {
   shared ??= new BufferAttribute(NODE_INDEX, 1);
   return shared;
+}
+
+/** Metres around each starter feature kept free of near rocks. */
+const STARTER_ROCK_CLEAR_M = 6;
+
+/** True when some quarter has rocks big enough to draw far away. */
+function hasFarRocks(farCounts: Int32Array): boolean {
+  for (let q = 0; q < farCounts.length; q++) if ((farCounts[q] ?? 0) > 0) return true;
+  return false;
 }

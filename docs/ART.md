@@ -7,8 +7,9 @@ Every outside asset must be CC0, checked on the asset's own page. This file reco
 | Asset | Source | Licence | Used for |
 | --- | --- | --- | --- |
 | Universal Base Characters, Standard pack (male base body and its 65-joint skeleton) | [quaternius.itch.io/universal-base-characters](https://quaternius.itch.io/universal-base-characters) by Quaternius | CC0 1.0 ("Creative Commons Zero v1.0 Universal" in the page's licence field; "Free to use in personal, educational and commercial projects"), checked on the page on 2026-12-08 | `public/models/rider.glb`, built by `tools/character/build-rider-model.ts`. It is a build input and a test fixture only: the Blender build (`tools/character/build-gear.sh`) models the clothes and face from it and ships its skeleton inside `gear.glb`. The game does not download `rider.glb` |
+| Snow 02, displacement map (1k JPEG) | [polyhaven.com/a/snow_02](https://polyhaven.com/a/snow_02) by Rob Tuytel, Poly Haven | CC0 1.0 (every Poly Haven asset; [polyhaven.com/license](https://polyhaven.com/license)), checked on 2026-12-09 | `public/terrain/snow-height.jpg`: the displacement map scaled from 1024 to 512 pixels, greyscale JPEG (51 KB). It covers 2 m by 2 m of real snow. The terrain shader (`src/terrain/snowDetail.ts`) tilts the snow's normal by its gradient at two scales (2 m and 7.3 m, rotated against each other) out to about 120 m, so wind-packed surface shows close to the rider. Nothing else from the asset is used |
 
-No other outside asset is in the build: no mesh, texture, animation, sound or font.
+No other outside asset is in the build: no mesh, texture, animation, sound or font. Rocks, snow features, lift towers, stations, chairs, cabins, piste poles and nets are built in code (`src/environment/`), from OpenStreetMap lift and piste lines where they stand for real ones (© OpenStreetMap contributors, ODbL, credited on the start screen).
 
 ## Checked and not used
 
