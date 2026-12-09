@@ -52,13 +52,14 @@ Set by the Technical Director on 9 December 2026. The fields exist in `src/physi
 - Ghost tapes pack it, and `PHYSICS_VERSION` goes to 3 (game systems, 10).
 
 **State** (all zero or identity on the ground and reset at take-off):
-- `flip`, `flipRate`: signed rotation this air about the board's width (toe-heel) axis, radians and rad/s; + is a front flip.
-- `roll`, `rollRate`: the same about the board's length (nose-tail) axis; + is the toe edge going down.
+- The axes are the rider's body axes, because a snowboarder stands sideways (corrected 9 December, 01:20 UTC).
+- `flip`, `flipRate`: the rider's somersault this air, about the body's shoulder-to-shoulder axis: the board's length axis on a snowboard, the skis' width axis on skis. Radians and rad/s; + is a front flip (the head goes forward over the chest side). A snowboard backflip therefore reads as a wheel from the chase camera behind, as real ones do.
+- `roll`, `rollRate`: the rider's cartwheel, about the chest-to-back axis: the board's width axis on a snowboard (+ = the nose goes down, a tamedog; - = a wildcat), the skis' length axis on skis (a side flip, + = toward the rider's right).
 - `airTilt` {x, y, z, w}: the whole rider's rotation in the heading frame, applied after the heading: drawn rotation = yaw(heading) * airTilt. It carries the flip and the roll. The yaw spin stays in `heading` and `spin`, as before.
 - The pivot is `PHYS.comHeight` above `pos` along world up (the centre of mass; physics adds the constant). `pos` stays where the feet would be with no tilt, so the pivot's path is the same ballistic path as today. Touchdown is judged where the rotated board meets the snow.
 - `tight` (0..1): how compact the body is. Holding a grab or a tuck pulls it in; the angular momentum set at take-off is kept, so tighter turns faster and opening up slows the rotation before the landing.
 
-**Events.** The land event gains `flipDeg` and `rollDeg` (signed, rounded to 180), `inversions` (times the head went below the board), `offAxis` (a spin and a flip ran together) and `spinSignedDeg` (+ is frontside for the stance at take-off). The crash event gains `flipDeg`. All are optional on the type, so events built elsewhere stay valid; the physics always sets them.
+**Events.** The land event gains `flipDeg` and `rollDeg` (signed, rounded to 180, on the body axes above), `takeoffStance` (+1 natural, -1 switch), `inversions` (times the head went below the board), `offAxis` (a spin and a flip ran together) and `spinSignedDeg` (+ is frontside for the stance at take-off). The crash event gains `flipDeg`, and a flip short of upright crashes with the reason `'under-rotated'`. All are optional on the type, so events built elsewhere stay valid; the physics always sets them.
 
 **Landing.** Clean needs the board's up within a tolerance of the slope normal after any whole number of flips, and the board on the travel line forward or switch within `cleanLandingDeg`. A flip short of upright is a crash. The tolerances follow the realism setting, as the spin ones do.
 
