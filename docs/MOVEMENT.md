@@ -135,6 +135,49 @@ Stance: bindings at +-0.26 m, +15 / -6 degrees, boot sole 25 mm above the base.
 
 Tests (`tests/unit/rider.test.ts`, on the real glb loaded in Node): over a 24 s autopilot run with carves both ways, an indy, a 360 with a melon, landings, a forced wipeout and the get-up, both boot soles stay within 1 cm of the bindings every frame and both knees stay on the toe side of the hip-ankle line; weights stay normalised. The knees fold to within 10% of the same depth, and track within 12 mm, at 30, 60, 120 and 150 frames a second; a harder landing folds deeper and a huge one stops at the bump stop; a touchdown blended over two frames gives one kick; a compression crouches and a crest extends. The jacket springs swing the same at 30, 60 and 144 frames a second, start at rest after a teleport and flare in a spin. In `tests/unit/gear.test.ts`, each grab's fist centre lands within 15 mm of its edge point with the fingers pointing down past the edge, and the indy keeps the back within 57 degrees of vertical, the face no more than 11 degrees down and the knees within 25 cm of the chest (it read as a head-down dive before).
 
+## Flips, corks and spins
+
+The physics owns the rotation (docs/INTERFACES.md, "Tricks"): it writes `airTilt`, `flip`, `roll`, their rates, `spinRate` and `tight`. The character draws it and poses the body to it. Until the physics fills those fields they stay identity and zero, and everything below is inert: a rider who never flips is drawn exactly as before.
+
+**Drawn tilt** (`src/character/airTilt.ts`). The rider is drawn rotated by `W = yaw(heading) x airTilt x yaw(heading)^-1` about the pivot `PHYS.comHeight` (0.85 m) above `pos`, so the drawn rotation is `yaw(heading) x airTilt` and the animators keep posing in the untilted heading frame. The root sits at `pos + pivot - W x pivot`. In the air the tilt is exact (no smoothing: the physics already smooths it, and the frame view nlerps it). On the snow, or in a crash, any tilt left over eases to identity at 16/s (6/s in a crash) and snaps to exact identity under 1e-4, which covers the frame view snapping its rotation when the mode changes. Flip and roll are on the rider's body axes (contract): the flip is the somersault about the shoulder-to-shoulder axis (+ front, the head going forward over the chest side) and the roll the cartwheel about the chest-to-back axis. A snowboarder faces the toe edge, so a board flip turns about the board's length (+flip about the local +x, the head going to the toe side; a backflip reads as a wheel from the chase camera behind) and +roll (a tamedog, the nose going down) is -roll about the local +z. A skier faces the tips: +flip is -flip about the local +z and +roll (a side flip to the right) +roll about the local +x; riding switch on skis both turn the other way. The studio driver builds `airTilt` this way (`tiltFrom`). Ground clamps (`keepAbove`) move the pelvis and hands along the drawn model up, so with no tilt they are the old clamps exactly. The jacket hem and hood springs anchor on the drawn (tilted) skeleton.
+
+**Trick layer** (`src/character/trickMotion.ts`, applied in both animators). The raw rates become eased signals, all exact exponentials so they match at any frame rate:
+
+| Signal | Rule | Constants (`TRICK`) |
+| --- | --- | --- |
+| somersault, cartwheel, spin | the rate over `fullRate`, clamped to +-1, eased. The somersault is `flipRate` and the cartwheel `rollRate` for both disciplines (the rates are on the body axes; a skier riding switch faces backwards, so both change sign) | `fullRate` 6 rad/s, `rateEase` 8/s |
+| cork | `smoothstep(corkFlipMin, corkFlipFull, |flip or roll rate|) x min(1, |spinRate| / corkSpin)` | 1 and 3 rad/s, `corkSpin` 5 rad/s, `corkEase` 6/s |
+| spin lead | `smoothstep(leadMin, leadFull, |spinRate|)` | 2 and 6 rad/s |
+| spot | the head turns to the landing from `spotFar` seconds out, fully by `spotNear`, and comes in over 0.2 s once the air passes `spotAfter` | 0.8 s, 0.32 s, 0.12 s, `spotEase` 7/s, `spotAimEase` 10/s |
+| stomp | after a flip, `flipLand x exp(-sinceLand / stompDecay)`, where `flipLand` is the largest flip or roll of the air over pi, at most 1 | `stompDecay` 0.45 s, `stompKick` 0.7 m/s more knee kick |
+
+What the signals do, on top of the blended pose (`ANIM` and `SKI_ANIM`):
+
+| Layer | Rule | Constants |
+| --- | --- | --- |
+| Tuck and layout | two poses (below) weighted by `tight` and by `flipShare = smoothstep(1.2, 3.5, max(|flipRate|, |rollRate|))` | |
+| Chest leads a flip | chest pitch += `flipChest x somersault + corkFold x cork` | 0.3, 0.18 rad |
+| Shoulder drop | a turn of the spine about the body's facing (so it drops a shoulder even in a tuck), spread 35/70/100%: board `-(flipRoll x cartwheel - corkRoll x cork x sign(spin))`, ski `+(flipRoll x cartwheel + corkRoll x cork x sign(spin))`. Spinning + (the nose towards the toe side) that drops the right shoulder: the board rider's rear one in a backside spin, the skier's right in a right-hand spin | `flipRoll` 0.32; `corkRoll` 0.42 board, 0.75 ski (a skier folds forward in the air, and the spin's chest lead twisting a folded torso lifts that shoulder about 16 cm by itself) |
+| Hands | from each shoulder in the chest frame: + `flipReach x cartwheel` towards the nose (the ski's x is mirrored), + `0.8 x flipReach x max(|som|, |cart|)` up, + `flipReach x som` towards the face, then swept round the chest's up axis by `-spinSweep x` the eased spin over `PHYS.spinRate` (clamped to +-1) | `flipReach` 0.12 m, `spinSweep` 0.55 rad |
+| Head | leads the spin by `-headLead x spinRate` (at most `headLeadMax`), weighted by the spin lead; late in the air it turns to the ballistic landing point plus 0.15 s of horizontal travel, seen in the drawn chest frame, pitch clamped to `spotUp`..`spotDown`. The spot weight overrides the spin lead | `headLead` 0.11, `headLeadMax` 1.2 rad, `spotUp` -1.05, `spotDown` 0.95 rad |
+| Stomp | the `stomp` pose by the stomp signal, and the knee kick topped up by `stompKick x flipLand` | |
+
+In the air the board, skis and body smooth in the heading's frame: each frame they are first carried round by the heading's change, then eased into the pose. Eased in world space they trailed a fast spin by about a radian, and by more at lower frame rates.
+
+Trick poses (`poses.ts`, `skiPoses.ts`):
+
+| Pose | Board | Skis |
+| --- | --- | --- |
+| flipTuck | hip 0, 0.34, -0.08; hip rot 0.55, 0.18; chest 0.55; head -0.55; rear hand on the toe edge between the feet (`[-0.06, toe]`), lead hand at the shin; knees 0.5 | hip 0, 0.66, -0.06; hip rot 0.95; chest 0.5; skis pulled up 0.46 m and parallel; poles tucked back along the forearms; knees 1.4 |
+| layout | hip 0, 0.9, 0.02; chest -0.22 (arched); arms wide; knees 0.22 | hip 0, 0.92; chest -0.2; arms wide, poles out and back; knees 0.5 |
+| stomp | hip 0, 0.5, 0.02; hip rot 0.62; chest 0.36; head -0.5; knees 0.4 | hip 0, 0.58, -0.12; hip rot 0.7; chest 0.3; knees 1.45 |
+
+Blend order: in the air landing, pop, grab, then `flipTuck` by `tight`, `layout` by `flipShare`, and air takes the rest; on the ground `stomp` comes before landing.
+
+**Scripted tricks** (`src/character/trickDriver.ts`, dev and test only). Until the physics makes flips, `trickState(spec, t, slope, rider)` writes the state a trick would give: it leaves a kicker lip along +x and lands on the slope `air` seconds later, with the spin in the heading and the flip and roll in `airTilt`. The rotation rate keeps angular momentum (a tucked body turns about 2.2 times as fast), so it peaks while tucked and slows as the body opens before landing; the turn is whole 0.14 s before touchdown. Tricks: backflip, layout, frontflip, cork720, doublecork (1080), rodeo (540) and misty (720).
+
+**Tests** (`tests/unit/tricks.test.ts`, on the real skeleton, for both disciplines): the tilt is exact identity on the snow; `W x yaw = yaw x airTilt`; the pivot stays put; the contract's signs; the post-landing settle falls as an exact exponential at 60 and 144 Hz and reaches identity. Through every scripted trick and its landing both boot soles stay within 1 cm of their bindings. A backflip and a cork 720 played at 60, 120 and 144 Hz agree within 4 cm at every twelfth of a second (the touchdown frame aside), and no joint, drawn round the pivot, moves faster than 16 m/s. The tuck brings the knees within 42 cm of the chest; the layout is at least 12 cm longer there, 20 cm longer in the legs and 30 cm wider in the hands. Late in a backflip the head points at the landing at least 0.25 rad better than the chest does. A cork drops the shoulder on the spin's side at least 8 cm, 6 cm more than a flat spin. A flip lands at least 4 cm deeper than a straight air of the same impact. On skis, the skis stay within 0.06 rad of parallel and the pole tips trail behind the grips in a tucked flip.
+
 **Cost.** Posing a frame (animator, cloth springs, bone matrices) took 21 us on average, 30 us at the 95th percentile and 0.21 ms at worst, for either discipline, over a 35 s autopilot run on the real skeleton (Node on the studio machine, scratch benchmark), against the 1 ms budget.
 
 ## Effects

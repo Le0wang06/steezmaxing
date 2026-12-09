@@ -1,7 +1,9 @@
 // The rider on screen: the modelled outfit, face and gear (public/models/gear.glb)
 // skinned to the skeleton that comes with them, on the board or on skis with
 // poles, posed every frame by that discipline's procedural animator, with the
-// jacket's hem and hood swinging on springs.
+// jacket's hem and hood swinging on springs. In the air the whole rider turns
+// by the physics' air tilt about the centre of mass (airTilt.ts): flips, rolls
+// and the off-axis part of corks.
 //
 // Draw calls: face 1, clothes 1, gear 1 (helmet, goggles, gloves, boots and
 // highbacks; for the skier the ski boots, skis, bindings and poles instead of
@@ -12,7 +14,7 @@ import { Bone, Group, Matrix4, Mesh, Quaternion, Skeleton, SkinnedMesh, Vector3,
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { RiderAnimator } from './animator.ts';
 import type { GearAnimator, GearContact, GroundSampler } from './animatorCore.ts';
-import { ClothSwing, hemTent } from './clothSwing.ts';
+import { ClothSwing, HEM_TUCK, hemTent, hemTuck } from './clothSwing.ts';
 import { Rig } from './rig.ts';
 import { SkiAnimator } from './skiAnimator.ts';
 import type { Discipline } from '../core/discipline.ts';
@@ -86,6 +88,7 @@ export class RiderModel {
   private readonly frameHem = new Quaternion();
   private readonly frameHood = new Quaternion();
   private readonly frameThigh = new Quaternion();
+  private readonly frameThighR = new Quaternion();
 
   constructor(asset: RiderAsset, renderer: WebGLRenderer, sunDir: Vector3, discipline: Discipline = 'snowboard') {
     this.root.name = 'rider';
@@ -168,7 +171,11 @@ export class RiderModel {
   }
 
   update(s: RiderState, smoothedNormal: Vector3, dt: number, ground: GroundSampler, timeToLand: number): void {
-    this.root.position.set(s.pos.x, s.pos.y, s.pos.z);
+    // The animator poses in the heading frame; the root turns it by the air tilt about the pivot.
+    const tilt = this.animator.tilt;
+    tilt.update(s, dt);
+    this.root.position.set(s.pos.x + tilt.offset.x, s.pos.y + tilt.offset.y, s.pos.z + tilt.offset.z);
+    this.root.quaternion.copy(tilt.q);
     this.animator.update(s, smoothedNormal, dt, ground, timeToLand);
     if (this.board && this.boardAnimator) {
       this.board.position.copy(this.boardAnimator.boardPos);
@@ -182,22 +189,32 @@ export class RiderModel {
     const rig = this.rig;
     const hem = this.hemBone;
     const hood = this.hoodBone;
-    // The rider group only moves, never turns: model space is world space shifted by its position.
-    this.anchorHem.copy(rig.modelP[hem] as Vector3).add(this.root.position);
-    this.anchorHood.copy(rig.modelP[hood] as Vector3).add(this.root.position);
-    rig.deltaOf(hem, this.frameHem);
-    rig.deltaOf(hood, this.frameHood);
+    // Model space is world space turned by the air tilt (identity on the snow) and shifted by the root's position.
+    const tiltQ = this.root.quaternion;
+    this.anchorHem.copy(rig.modelP[hem] as Vector3).applyQuaternion(tiltQ).add(this.root.position);
+    this.anchorHood.copy(rig.modelP[hood] as Vector3).applyQuaternion(tiltQ).add(this.root.position);
+    rig.deltaOf(hem, this.frameHem).premultiply(tiltQ);
+    rig.deltaOf(hood, this.frameHood).premultiply(tiltQ);
     this.swing.update(this.anchorHem, this.frameHem, this.anchorHood, this.frameHood, dt);
     this.fabric.swing.uHem.value.copy(this.swing.hem);
     this.fabric.swing.uHood.value.copy(this.swing.hood);
     this.fabric.swing.uFlare.value = this.swing.flare;
-    // The tent is kinematic: it follows the pose even when time stands still (dt = 0).
-    hemTent(this.frameHem, rig.deltaOf(this.thighBones[0], this.frameThigh), this.fabric.swing.uTentL.value);
-    hemTent(this.frameHem, rig.deltaOf(this.thighBones[1], this.frameThigh), this.fabric.swing.uTentR.value);
+    // The tent is kinematic: it follows the pose even when time stands still (dt = 0). Pelvis and
+    // thigh are compared in the same (model) space.
+    rig.deltaOf(hem, this.frameHem);
+    const thighL = rig.deltaOf(this.thighBones[0], this.frameThigh);
+    const thighR = rig.deltaOf(this.thighBones[1], this.frameThighR);
+    hemTent(this.frameHem, thighL, this.fabric.swing.uTentL.value);
+    hemTent(this.frameHem, thighR, this.fabric.swing.uTentR.value);
+    // Knees to the chest, the hem rides up and draws in round the hips instead of standing out as a tube.
+    const tuck = hemTuck(this.frameHem, thighL, thighR);
+    this.fabric.swing.uHem.value.y += HEM_TUCK.rise * tuck;
+    this.fabric.swing.uFlare.value -= HEM_TUCK.cinch * tuck;
   }
 
   reset(): void {
     this.animator.reset();
+    this.animator.tilt.reset();
     this.swing.reset();
   }
 

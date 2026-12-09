@@ -5,6 +5,7 @@
 
 import { Euler, Quaternion, Vector3 } from 'three';
 import type { RiderState } from '../physics/physics.ts';
+import type { DrawnTilt } from './airTilt.ts';
 import { alignFrames, solveTwoBone } from './ik.ts';
 import type { Rig } from './rig.ts';
 
@@ -257,7 +258,8 @@ export class KneeSpring {
   private landing = 0;
   private kicked = 0;
 
-  update(s: RiderState, normal: Vector3, dt: number, primed: boolean): number {
+  /** `extraKick` (m/s) adds to a landing's kick: a landing after a flip folds deeper. */
+  update(s: RiderState, normal: Vector3, dt: number, primed: boolean, extraKick = 0): number {
     if (!primed) {
       this.value = 0;
       this.vel = 0;
@@ -281,7 +283,7 @@ export class KneeSpring {
     this.lastSinceLand = s.sinceLand;
     let an = 0;
     if (s.mode === 'ground' && this.landing > 0) {
-      const kick = Math.max(0, Math.min(MOTION.maxLandKick, s.landImpact * MOTION.landKick) - this.kicked);
+      const kick = Math.max(0, Math.min(MOTION.maxLandKick, s.landImpact * MOTION.landKick) + extraKick - this.kicked);
       this.vel -= kick;
       this.kicked += kick;
       this.landing -= dt;
@@ -357,8 +359,19 @@ const lookScratch = { look: new Vector3(), facing: new Vector3(), q: new Quatern
  * Neck and head: look along the travel line (in a spin this spots the
  * landing), within the neck's range of the chest's facing, which is the
  * skeleton's +z turned by `chestQ`. `pitch` and `extraYaw` come from the pose.
+ * `aim`, when given, blends the yaw (from the chest's facing) and the pitch
+ * towards its own by its weight: a head leading a spin or spotting a landing.
  */
-export function aimHead(rig: Rig, neck: number, head: number, s: RiderState, chestQ: Quaternion, pitch: number, extraYaw: number): void {
+export function aimHead(
+  rig: Rig,
+  neck: number,
+  head: number,
+  s: RiderState,
+  chestQ: Quaternion,
+  pitch: number,
+  extraYaw: number,
+  aim?: { readonly yaw: number; readonly pitch: number; readonly weight: number },
+): void {
   const t = lookScratch;
   const look = t.look.set(s.vel.x, 0, s.vel.z);
   if (look.lengthSq() < 0.5 || s.mode === 'crashed') look.set(Math.cos(s.heading), 0, Math.sin(s.heading));
@@ -371,7 +384,12 @@ export function aimHead(rig: Rig, neck: number, head: number, s: RiderState, che
     // Signed angle about +y from the chest's facing to the look direction.
     yaw = Math.atan2(facing.z * look.x - facing.x * look.z, facing.x * look.x + facing.z * look.z);
   }
-  yaw = Math.max(-MOTION.lookMax, Math.min(MOTION.lookMax, yaw)) + extraYaw;
+  yaw = Math.max(-MOTION.lookMax, Math.min(MOTION.lookMax, yaw));
+  if (aim && aim.weight > 0) {
+    yaw += (aim.yaw - yaw) * aim.weight;
+    pitch += (aim.pitch - pitch) * aim.weight;
+  }
+  yaw += extraYaw;
   t.e.set(pitch * MOTION.neckShare, yaw * MOTION.neckShare, 0, 'YXZ');
   t.r.setFromEuler(t.e);
   rig.setDelta(neck, t.q.copy(chestQ).multiply(t.r));
@@ -552,6 +570,12 @@ export interface GearContact {
 /** What the renderer and effects need from either discipline's animator. */
 export interface GearAnimator {
   readonly bodyQ: Quaternion;
+  /**
+   * The drawn tilt in the air (airTilt.ts), set by the rider model before each
+   * update: the animator poses in the heading frame and uses it only to keep
+   * hands, hips and pole tips above the snow as drawn and to spot the landing.
+   */
+  readonly tilt: DrawnTilt;
   readonly contacts: readonly GearContact[];
   /** Latest sole targets (model space), for tests. */
   readonly soleTargets: readonly Vector3[];

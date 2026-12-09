@@ -2,14 +2,23 @@
 // slope, for close-up stills (tests/e2e/rider-stills.spec.ts). Not part of the
 // production build; open /studio.html?pose=heelside&view=front in `npm run dev`,
 // or /studio.html?discipline=ski&pose=carveRight for the skier.
+//
+// Tricks (trickDriver.ts): /studio.html?trick=backflip&at=0.5 poses the rider
+// half way round a backflip (at = share of the rotation done; t = seconds after
+// the pop instead, past the air time for the landing), played from the pop at
+// 60 frames a second so every spring and blend is where it would be in the
+// game. &seq=8 lays eight moments of the whole trick, landing included, out
+// on one sheet. &view=chase (the game's chase distance), side or close.
 
-import { Mesh, MeshStandardMaterial, PlaneGeometry, Vector3, type Material } from 'three';
+import { Mesh, MeshStandardMaterial, PlaneGeometry, Quaternion, Vector3, type Material } from 'three';
 import { parseDiscipline } from '../core/discipline.ts';
 import { createRider, PHYS, SKI_PHYS, type RiderState } from '../physics/physics.ts';
 import { RiderModel } from './rider.ts';
 import { loadRiderAsset } from './riderAsset.ts';
 import { SnowSpray } from '../effects/riderEffects.ts';
 import { SUN_DIR, World } from '../rendering/world.ts';
+import { headingYaw, PIVOT } from './airTilt.ts';
+import { slopeHeight, timeAtShare, TRICKS, trickState, trickTimeToLand, type TrickSpec } from './trickDriver.ts';
 
 /** Slope of the studio hill (rad); the fall line runs towards +x. */
 const SLOPE = 0.3;
@@ -310,6 +319,8 @@ const SKI_SHOTS: Record<SkiKey, Shot> = {
 async function main(): Promise<void> {
   const params = new URLSearchParams(location.search);
   const discipline = parseDiscipline(params.get('discipline')) ?? 'snowboard';
+  const trick = params.get('trick');
+  if (trick !== null) return trickMain(params, discipline, trick);
   const key = params.get('pose') ?? (discipline === 'ski' ? 'neutral' : 'ride');
   const shot = discipline === 'ski' ? (SKI_SHOTS[key as SkiKey] ?? SKI_SHOTS.neutral) : (SHOTS[key as PoseKey] ?? SHOTS.ride);
   const view = params.get('view') ?? 'default';
@@ -417,6 +428,134 @@ async function main(): Promise<void> {
   world.followWithShadow(target);
   world.render();
   (window as unknown as { __studio: { ready: boolean } }).__studio = { ready: true };
+}
+
+/** Camera for a trick shot, from the rider's pivot as drawn. */
+function trickCamera(world: World, view: string, pivot: Vector3, focus: Vector3, face: Vector3): void {
+  const cam = world.camera;
+  if (view === 'side') {
+    cam.fov = 42;
+    cam.position.set(pivot.x, pivot.y + 0.6, pivot.z + 7.5);
+  } else if (view === 'close') {
+    // In front of the chest as drawn (`face`, the way the chest faces), a little above and behind, so a tuck shows its knees and hands.
+    cam.fov = 32;
+    cam.position.copy(focus).addScaledVector(face, 2.6).add(new Vector3(-0.6, 0.5, 0));
+    cam.position.y = Math.max(cam.position.y, slopeHeight(SLOPE, cam.position.x) + 0.3);
+  } else {
+    // The game's chase view: a boom about 5.3 m behind on the travel line, 0.26 rad up, 62 degrees.
+    cam.fov = 62;
+    const back = 5.3;
+    const x = pivot.x - back * Math.cos(0.26);
+    cam.position.set(x, Math.max(pivot.y + back * Math.sin(0.26), slopeHeight(SLOPE, x) + 1.2), pivot.z);
+  }
+  cam.updateProjectionMatrix();
+  cam.lookAt(focus);
+}
+
+/**
+ * A trick played from the pop at 60 frames a second, stopped at one moment
+ * (?t= or ?at=), or eight moments laid out on one sheet (?seq=8).
+ */
+async function trickMain(params: URLSearchParams, discipline: 'snowboard' | 'ski', name: string): Promise<void> {
+  const spec: TrickSpec = TRICKS[name] ?? (TRICKS['backflip'] as TrickSpec);
+  const view = params.get('view') ?? 'chase';
+  const focusName = params.get('focus');
+  const canvas = document.getElementById('c') as HTMLCanvasElement;
+  const label = document.getElementById('label');
+  const seq = Number(params.get('seq') ?? 0);
+  const tileW = seq > 0 ? 480 : window.innerWidth;
+  const tileH = seq > 0 ? 480 : window.innerHeight;
+  const world = new World(canvas);
+  world.resize(tileW, tileH);
+
+  const snow = new Mesh(new PlaneGeometry(600, 600, 1, 1), new MeshStandardMaterial({ color: 0xffffff, emissive: 0x6b7a90, roughness: 0.85 }));
+  snow.rotation.set(-Math.PI / 2, 0, 0);
+  snow.rotateOnWorldAxis(new Vector3(0, 0, 1), -SLOPE);
+  snow.receiveShadow = true;
+  world.scene.add(snow);
+
+  const asset = await loadRiderAsset();
+  const model = new RiderModel(asset, world.renderer, SUN_DIR, discipline);
+  world.scene.add(model.root);
+  const ground = { heightAt: (x: number) => slopeHeight(SLOPE, x) };
+  const s = createRider(0, 0, 0, 0, discipline);
+  s.normal = { x: normal.x, y: normal.y, z: normal.z };
+
+  const fps = 60;
+  const at = params.get('at');
+  const single = at !== null ? timeAtShare(spec, Math.max(0, Math.min(1, Number(at)))) : Number(params.get('t') ?? spec.air / 2);
+  const times =
+    seq > 0
+      ? Array.from({ length: seq }, (_, i) => (i === seq - 1 ? spec.air + 0.1 : spec.air * (0.06 + (0.88 * i) / Math.max(1, seq - 2))))
+      : [single];
+
+  // Ride into the lip for a second so the stance and springs settle, then play the air.
+  trickState(spec, 0, SLOPE, s);
+  s.mode = 'ground';
+  for (let i = 0; i < fps; i++) model.update(s, normal, 1 / fps, ground, 3);
+
+  const sheet = document.createElement('canvas');
+  const cols = Math.min(4, Math.max(1, seq));
+  const rows = Math.max(1, Math.ceil(Math.max(1, seq) / cols));
+  sheet.width = tileW * cols;
+  sheet.height = tileH * rows;
+  const ctx = sheet.getContext('2d');
+  if (!ctx) throw new Error('No 2D context for the sheet');
+  const pivot = new Vector3();
+  const focus = new Vector3();
+  let t = 0;
+  for (let k = 0; k < times.length; k++) {
+    const until = times[k] ?? 0;
+    while (t < until - 1e-9) {
+      const dt = Math.min(1 / fps, until - t);
+      t += dt;
+      trickState(spec, t, SLOPE, s);
+      model.update(s, normal, dt, ground, trickTimeToLand(spec, t));
+    }
+    // The pivot as drawn (the physics position plus the centre of mass), and what the camera aims at.
+    pivot.set(s.pos.x, s.pos.y, s.pos.z).add(PIVOT);
+    focus.copy(pivot);
+    const bones = focusName ? FOCUS[focusName] : undefined;
+    if (bones) {
+      model.root.updateMatrixWorld(true);
+      focus.set(0, 0, 0);
+      for (const b of bones) {
+        const bone = model.root.getObjectByName(b);
+        if (bone) focus.add(new Vector3().setFromMatrixPosition(bone.matrixWorld).multiplyScalar(1 / bones.length));
+      }
+    }
+    // The chest's facing as drawn: the toe side on a board, the tips on skis, turned by the heading and the tilt.
+    const face = new Vector3(discipline === 'ski' ? 1 : 0, 0, discipline === 'ski' ? 0 : 1).applyQuaternion(headingYaw(s.heading, new Quaternion())).applyQuaternion(model.root.quaternion);
+    trickCamera(world, view, pivot, focus, face);
+    world.followWithShadow(pivot);
+    world.render();
+    if (seq > 0) {
+      const x = (k % cols) * tileW;
+      const y = Math.floor(k / cols) * tileH;
+      ctx.drawImage(canvas, x, y, tileW, tileH);
+      ctx.fillStyle = 'rgba(16, 32, 48, 0.8)';
+      ctx.font = '600 17px system-ui, sans-serif';
+      const turn = (r: number): string => `${Math.round((r * 180) / Math.PI)}`;
+      const what = t < spec.air ? `t ${t.toFixed(2)} s  spin ${turn(s.spin)}  flip ${turn(s.flip)}  tight ${s.tight.toFixed(2)}` : `landed +${(t - spec.air).toFixed(2)} s`;
+      ctx.fillText(what, x + 12, y + tileH - 14);
+    }
+  }
+  if (seq > 0) {
+    canvas.style.display = 'none';
+    sheet.style.width = `${sheet.width}px`;
+    sheet.style.height = `${sheet.height}px`;
+    sheet.style.display = 'block';
+    document.body.style.overflow = 'auto';
+    document.body.appendChild(sheet);
+  }
+  const title = `${discipline === 'ski' ? 'Ski: ' : ''}${spec.label}`;
+  if (seq > 0) {
+    ctx.fillStyle = 'rgba(16, 32, 48, 0.85)';
+    ctx.font = '700 22px system-ui, sans-serif';
+    ctx.fillText(`${title}, ${view} view`, 12, 30);
+  }
+  if (label) label.textContent = seq > 0 ? '' : `${title} at ${single.toFixed(2)} s`;
+  (window as unknown as { __studio: { ready: boolean; width: number; height: number } }).__studio = { ready: true, width: sheet.width, height: sheet.height };
 }
 
 /** Bones each close-up aims at (their average). */

@@ -53,8 +53,10 @@ import {
   type GroundSampler,
   type LegChain,
 } from './animatorCore.ts';
+import { DrawnTilt, keepAbove } from './airTilt.ts';
 import { alignFrames } from './ik.ts';
 import type { Rig } from './rig.ts';
+import { TRICK, TrickMotion } from './trickMotion.ts';
 import { blendSkiPoses, easeSkiWeights, emptySkiPose, SKI_POSE_NAMES, targetSkiWeights, zeroSkiWeights, type MutableSkiPose, type SkiPoseWeights } from './skiPoses.ts';
 
 export { gripFrame, type GripFrame } from './animatorCore.ts';
@@ -128,6 +130,17 @@ export const SKI_ANIM = {
   pelvisClearance: 0.12,
   /** Chest pitch forward per metre the knees absorb (rad/m), as for the board. */
   absorbChest: 1.2,
+  /** Tricks, as for the board (animator.ts ANIM): the chest leads a flip, the hands reach into it and sweep into a spin, a cork drops the leading shoulder. */
+  flipChest: 0.3,
+  flipRoll: 0.32,
+  flipReach: 0.12,
+  spinSweep: 0.55,
+  /**
+   * Larger than the board's 0.42: a skier folds forward in the air, and the spin's chest lead twisting a
+   * folded torso lifts the leading shoulder by about 16 cm on its own; 0.42 only levelled it.
+   */
+  corkRoll: 0.75,
+  corkFold: 0.18,
 } as const;
 
 export interface SkiBinding {
@@ -160,6 +173,8 @@ export class SkiAnimator implements GearAnimator {
   readonly grips = [new Vector3(), new Vector3()];
   readonly tips = [new Vector3(), new Vector3()];
   kneeBend = 1;
+  readonly tilt = new DrawnTilt();
+  readonly trick = new TrickMotion('ski');
 
   private readonly rig: Rig;
   private readonly legs: [SkiLeg, SkiLeg];
@@ -204,6 +219,15 @@ export class SkiAnimator implements GearAnimator {
   private readonly shaft = new Vector3();
   private readonly carryTip = new Vector3();
   private readonly touch = new Vector3();
+  private readonly w1 = new Vector3();
+  private readonly w2 = new Vector3();
+  private readonly look = { yaw: 0, pitch: 0, weight: 0 };
+  private step = 1 / 60;
+  private timeToLand = 3;
+  private bodyRoll = 0;
+  private lastHeading = 0;
+  private readonly rollAxis = new Vector3();
+  private readonly carry = new Quaternion();
 
   constructor(rig: Rig, soles: { left: SkiBinding; right: SkiBinding }) {
     this.rig = rig;
@@ -232,11 +256,15 @@ export class SkiAnimator implements GearAnimator {
     this.lastPoleTime = 10;
     this.plantDone = true;
     this.face = 0;
+    this.trick.reset();
   }
 
   update(s: RiderState, smoothedNormal: Vector3, dt: number, ground: GroundSampler, timeToLand: number): void {
     const step = Math.min(0.1, Math.max(1e-4, dt));
-    targetSkiWeights(s, timeToLand, this.target);
+    this.step = step;
+    this.timeToLand = timeToLand;
+    this.trick.update(s, timeToLand, step, this.primed);
+    targetSkiWeights(s, timeToLand, this.target, this.trick.stomp(s));
     if (!this.primed) {
       for (const n of SKI_POSE_NAMES) this.weights[n] = this.target[n];
     } else {
@@ -245,11 +273,22 @@ export class SkiAnimator implements GearAnimator {
     const pose = blendSkiPoses(this.weights, this.pose);
 
     const turnG = this.turn.update(s, step, this.primed);
+    // In the air the smoothing runs in the heading's frame, as on the board (animator.ts): the body and
+    // skis turn with the spin exactly and only ease into the pose.
+    if (this.primed && s.mode === 'air') {
+      this.carry.setFromAxisAngle(Y, -(s.heading - this.lastHeading));
+      this.bodyQ.premultiply(this.carry);
+      for (let k = 0; k < 2; k++) {
+        (this.skiQ[k] as Quaternion).premultiply(this.carry);
+        (this.skiPos[k] as Vector3).applyQuaternion(this.carry);
+      }
+    }
+    this.lastHeading = s.heading;
     this.computeBody(s, smoothedNormal, step, turnG);
     this.computeSkis(s, smoothedNormal, step, pose);
 
     this.armSpring.update(s, this.bodyQ, step, this.primed);
-    const knee = this.knee.update(s, smoothedNormal, step, this.primed);
+    const knee = this.knee.update(s, smoothedNormal, step, this.primed, TRICK.stompKick * this.trick.flipLand);
     const lean = s.mode === 'ground' ? Math.max(-1, Math.min(1, turnG)) : 0;
     // Angulation follows the turn actually made, on top of the pose's own.
     pose.hip[0] = (pose.hip[0] ?? 0) - 0.03 * lean;
@@ -259,6 +298,12 @@ export class SkiAnimator implements GearAnimator {
     this.face = this.primed ? this.face + (faceTarget - this.face) * (1 - Math.exp(-SKI_ANIM.faceRate * step)) : faceTarget;
     pose.chest[1] = (pose.chest[1] ?? 0) + this.face * SKI_ANIM.faceChest + SKI_ANIM.windupChest * s.windup - Math.max(-0.6, Math.min(0.6, SKI_ANIM.spinLead * s.spinRate));
     pose.hipRot[1] = (pose.hipRot[1] ?? 0) + this.face * SKI_ANIM.faceHips + SKI_ANIM.windupHips * s.windup;
+    // Flips and corks, as on the board: a skier faces the tips, so the flip is the somersault and the
+    // roll the cartwheel (+ to the right); in a cork the shoulder on the spin's side drops.
+    const t = this.trick;
+    pose.chest[0] = (pose.chest[0] ?? 0) + SKI_ANIM.flipChest * t.somLead + SKI_ANIM.corkFold * t.cork;
+    // About the body's facing (the tips), so it drops a shoulder even in a tuck: + tips the head to the right.
+    this.bodyRoll = SKI_ANIM.flipRoll * t.cartLead + SKI_ANIM.corkRoll * t.cork * Math.sign(t.spin);
 
     this.rig.clear();
     this.solveBody(s, pose, ground);
@@ -368,8 +413,7 @@ export class SkiAnimator implements GearAnimator {
   private solveBody(s: RiderState, pose: MutableSkiPose, ground: GroundSampler): void {
     const rig = this.rig;
     const hip = this.v1.set(pose.hip[0] ?? 0, pose.hip[1] ?? 0, pose.hip[2] ?? 0).applyQuaternion(this.bodyQ);
-    const floor = ground.heightAt(s.pos.x + hip.x, s.pos.z + hip.z) - s.pos.y + SKI_ANIM.pelvisClearance;
-    if (hip.y < floor) hip.y = floor;
+    keepAbove(this.tilt, hip, s.pos, (x, z) => ground.heightAt(x, z), SKI_ANIM.pelvisClearance, this.w1);
     this.hipP.copy(hip);
     this.e.set(pose.hipRot[0] ?? 0, pose.hipRot[1] ?? 0, pose.hipRot[2] ?? 0, 'YXZ');
     this.qPelvis.copy(this.bodyQ).multiply(this.q1.setFromEuler(this.e));
@@ -387,15 +431,21 @@ export class SkiAnimator implements GearAnimator {
     rig.setModelPosition(this.pelvis, this.hipP);
     rig.setDelta(this.pelvis, this.qPelvis);
     const shares = [0.35, 0.7, 1] as const;
+    this.rollAxis.copy(Z).applyQuaternion(this.bodyQ);
     for (let k = 0; k < 3; k++) {
       const f = shares[k] ?? 1;
       this.e.set((pose.chest[0] ?? 0) * f, (pose.chest[1] ?? 0) * f, (pose.chest[2] ?? 0) * f, 'YXZ');
       this.q2.copy(this.qPelvis).multiply(this.q1.setFromEuler(this.e));
+      if (this.bodyRoll !== 0) this.q2.premultiply(this.q1.setFromAxisAngle(this.rollAxis, this.bodyRoll * f));
       rig.setDelta(this.spine[k] as number, this.q2);
     }
     this.qChest.copy(this.q2);
     const pitch = (pose.head[0] ?? 0) + (s.mode === 'air' ? 0.15 : 0) - (pose.chest[0] ?? 0) * 0.5 - (pose.hipRot[0] ?? 0) * 0.6;
-    aimHead(rig, this.neck, this.head, s, this.qChest, pitch, pose.head[1] ?? 0);
+    if (s.mode === 'air') {
+      rig.fk();
+      this.trick.aimSpot(s, this.tilt, rig.modelP[this.head] as Vector3, this.qChest, this.timeToLand, this.step, this.primed);
+    }
+    aimHead(rig, this.neck, this.head, s, this.qChest, pitch, pose.head[1] ?? 0, this.trick.look(pitch, this.look));
   }
 
   /** Binding point for a leg in model space; also returns the foot's rotation from the bind pose in `footDelta`. */
@@ -444,7 +494,9 @@ export class SkiAnimator implements GearAnimator {
       const sigma = k === 0 ? 1 : -1;
       const shoulder = rig.modelP[arm.upper] as Vector3;
       const hand = k === 0 ? pose.handL : pose.handR;
-      const grip = (this.grips[k] as Vector3).set(sigma * (hand[0] ?? 0), hand[1] ?? 0, hand[2] ?? 0).add(this.armSpring.x[k] as Vector3).applyQuaternion(this.qChest).add(shoulder);
+      const grip = (this.grips[k] as Vector3).set(sigma * (hand[0] ?? 0), hand[1] ?? 0, hand[2] ?? 0).add(this.armSpring.x[k] as Vector3);
+      this.trickReach(grip);
+      grip.applyQuaternion(this.qChest).add(shoulder);
       const carry = k === 0 ? pose.poleL : pose.poleR;
       const shaft = this.shaft.set(sigma * (carry[0] ?? 0), carry[1] ?? 0, carry[2] ?? 0).applyQuaternion(this.bodyQ).normalize();
 
@@ -457,8 +509,7 @@ export class SkiAnimator implements GearAnimator {
         const onSki = this.v1.set(at[1] ?? 0, SKI.thickWaist + 0.03, outer * (at[2] ?? 0)).applyQuaternion(this.skiQ[ski] as Quaternion).add(this.skiPos[ski] as Vector3);
         grip.lerp(onSki, grabW);
       }
-      const handFloor = ground.heightAt(s.pos.x + grip.x, s.pos.z + grip.z) - s.pos.y + SKI_ANIM.handClearance;
-      if (grip.y < handFloor) grip.y = handFloor;
+      keepAbove(this.tilt, grip, s.pos, (x, z) => ground.heightAt(x, z), SKI_ANIM.handClearance, this.w1);
 
       // Carry: keep the tip off the snow by swinging the shaft up.
       this.keepTipUp(s, grip, shaft, ground);
@@ -510,17 +561,37 @@ export class SkiAnimator implements GearAnimator {
     if (this.releaseAt >= 0 && s.poleTime > this.releaseAt + SKI_ANIM.plantReturn) this.plantDone = true;
   }
 
-  /** Swings a carried pole's shaft up so its tip stays off the snow. */
+  /**
+   * The hands in a trick (an offset from the shoulder in the chest frame: x to
+   * the left, y up, z towards the tips): they reach into a flip and sweep round
+   * into a spin with the chest.
+   */
+  private trickReach(o: Vector3): void {
+    const t = this.trick;
+    const som = t.somLead;
+    const cart = t.cartLead;
+    if (som === 0 && cart === 0 && t.spin === 0) return;
+    o.x -= SKI_ANIM.flipReach * cart;
+    o.y += SKI_ANIM.flipReach * 0.8 * Math.max(Math.abs(som), Math.abs(cart));
+    o.z += SKI_ANIM.flipReach * som;
+    o.applyAxisAngle(Y, -SKI_ANIM.spinSweep * t.spinLead);
+  }
+
+  /** Swings a carried pole's shaft up so its tip stays off the snow (as drawn, so also in a flip). */
   private keepTipUp(s: RiderState, grip: Vector3, shaft: Vector3, ground: GroundSampler): void {
-    const tipX = grip.x + shaft.x * POLE.gripToTip;
-    const tipZ = grip.z + shaft.z * POLE.gripToTip;
+    const g = this.tilt.toWorld(grip, this.w1);
+    const d = this.w2.copy(shaft);
+    if (!this.tilt.upright) d.applyQuaternion(this.tilt.q);
+    const tipX = g.x + d.x * POLE.gripToTip;
+    const tipZ = g.z + d.z * POLE.gripToTip;
     const floor = ground.heightAt(s.pos.x + tipX, s.pos.z + tipZ) - s.pos.y + SKI_ANIM.tipClearance;
-    const minY = Math.max(-1, Math.min(1, (floor - grip.y) / POLE.gripToTip));
-    if (shaft.y >= minY) return;
-    const h = Math.hypot(shaft.x, shaft.z);
+    const minY = Math.max(-1, Math.min(1, (floor - g.y) / POLE.gripToTip));
+    if (d.y >= minY) return;
+    const h = Math.hypot(d.x, d.z);
     const scale = h > 1e-6 ? Math.sqrt(1 - minY * minY) / h : 0;
-    shaft.set(shaft.x * scale, minY, shaft.z * scale);
-    if (h <= 1e-6) shaft.set(0, minY, Math.sqrt(1 - minY * minY));
+    d.set(d.x * scale, minY, d.z * scale);
+    if (h <= 1e-6) d.set(0, minY, Math.sqrt(1 - minY * minY));
+    this.tilt.dirToModel(d, shaft);
   }
 }
 

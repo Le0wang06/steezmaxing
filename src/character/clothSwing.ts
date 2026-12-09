@@ -6,7 +6,10 @@
 // fluttering), and spin (the hem flares out from the body). The front of the
 // hem also tents over each thigh as it swings forward (a kinematic offset, no
 // spring): the jacket follows the pelvis only, so without it the pants' thighs
-// push through the hem whenever the hips flex.
+// push through the hem whenever the hips flex. Folded further, knees to the
+// chest in a flip's tuck, the band of jacket that hung round the upper thighs
+// would stand out empty as an open tube: there the hem rides up towards the
+// waist and draws in round the hips instead (also kinematic).
 //
 // The fabric shader adds the offsets before skinning, weighted per vertex by
 // the swing weights baked into the _cloth attribute, so they are expressed in
@@ -49,6 +52,29 @@ export function hemTent(pelvis: Quaternion, thigh: Quaternion, out: Vector3): Ve
   const d = out.copy(THIGH_BIND_DIR).applyQuaternion(tentQ.copy(pelvis).invert().multiply(thigh));
   const forward = Math.max(0, Math.min(1, d.z));
   return out.set(0, HEM_TENT.up * forward, HEM_TENT.forward * forward);
+}
+
+/**
+ * The hem riding up in a deep fold: the thighs' swing from hanging (rad, from
+ * the pelvis' frame) over which it comes in, how far the hem's edge rises
+ * towards the waist along the pelvis (m) and how far it draws in round the hips
+ * (m). Riding (40 to 50 degrees) and a landing's crouch stay
+ * below `from` (106 degrees; a ski landing reaches about 102); a flip's tuck folds
+ * about 120 (board) to 145 degrees (skis).
+ */
+export const HEM_TUCK = { from: 1.85, full: 2.25, rise: 0.13, cinch: 0.045 } as const;
+const tuckDir = new Vector3();
+
+/** How far (0..1) the hem rides up for these thighs, from both thighs' swing forward and up in the pelvis' frame. */
+export function hemTuck(pelvis: Quaternion, thighL: Quaternion, thighR: Quaternion): number {
+  const inv = tentQ.copy(pelvis).invert();
+  const fold = (thigh: Quaternion): number => {
+    const d = tuckDir.copy(THIGH_BIND_DIR).applyQuaternion(thigh).applyQuaternion(inv);
+    return Math.acos(Math.max(-1, Math.min(1, -d.y)));
+  };
+  const angle = (fold(thighL) + fold(thighR)) / 2;
+  const t = Math.max(0, Math.min(1, (angle - HEM_TUCK.from) / (HEM_TUCK.full - HEM_TUCK.from)));
+  return t * t * (3 - 2 * t);
 }
 
 /** Accelerations beyond this are clamped (teleports, restarts, single-frame spikes), m/s^2. */

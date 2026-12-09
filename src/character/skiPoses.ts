@@ -21,6 +21,7 @@
 // docs/MOVEMENT.md describes every pose and when it is used.
 
 import { PHYS, SKI_PHYS, type RiderState } from '../physics/physics.ts';
+import { flipShare } from './poseWeights.ts';
 
 export type V3 = readonly [number, number, number];
 
@@ -73,7 +74,10 @@ export const SKI_POSE_NAMES = [
   'safety',
   'mute',
   'tail',
+  'flipTuck',
+  'layout',
   'landing',
+  'stomp',
   'wipeout',
   'getup',
 ] as const;
@@ -312,6 +316,43 @@ export const SKI_POSES: Readonly<Record<SkiPoseName, SkiPose>> = {
     grabAtR: [1, -0.28, 0.03],
     knees: 1.0,
   },
+  // Flip tuck: knees pulled to the chest with the skis together and parallel right under the hips,
+  // chest folded over the knees, head up; the fists hold in front of the shins with the poles
+  // tucked back along the body, tips trailing, so nothing flails.
+  flipTuck: {
+    ...base,
+    hip: [0, 0.66, -0.06],
+    hipRot: [0.95, 0, 0],
+    chest: [0.5, 0, 0],
+    head: [-0.55, 0],
+    handL: [0.1, -0.3, 0.3],
+    handR: [0.1, -0.3, 0.3],
+    elbow: [0.5, -0.4, -0.4],
+    poleL: [0.12, -0.2, -0.97],
+    poleR: [0.12, -0.2, -0.97],
+    skiL: [0.08, 0.46, 0.06],
+    skiR: [0.08, 0.46, 0.06],
+    knees: 1.4,
+    spread: 0.08,
+  },
+  // Layout: opened right out through a flip, legs long and together, skis parallel, chest proud,
+  // arms spread wide with the poles held out and back.
+  layout: {
+    ...base,
+    hip: [0, 0.92, 0],
+    hipRot: [0.08, 0, 0],
+    chest: [-0.2, 0, 0],
+    head: [0.05, 0],
+    handL: [0.44, 0.08, 0.06],
+    handR: [0.44, 0.08, 0.06],
+    elbow: [0.4, -0.5, -0.6],
+    poleL: [0.45, -0.35, -0.82],
+    poleR: [0.45, -0.35, -0.82],
+    skiL: [0.08, 0, 0],
+    skiR: [0.08, 0, 0],
+    knees: 0.5,
+    spread: 0.08,
+  },
   // Landing: absorbing, low, hands forward.
   landing: {
     ...base,
@@ -322,6 +363,17 @@ export const SKI_POSES: Readonly<Record<SkiPoseName, SkiPose>> = {
     handL: [0.22, -0.3, 0.36],
     handR: [0.22, -0.3, 0.36],
     knees: 1.3,
+  },
+  // Stomp: the landing after a flip, folded deep to soak it up, head up, hands forward and low.
+  stomp: {
+    ...base,
+    hip: [0, 0.58, -0.12],
+    hipRot: [0.7, 0, 0],
+    chest: [0.3, 0, 0],
+    head: [-0.45, 0],
+    handL: [0.22, -0.28, 0.4],
+    handR: [0.22, -0.28, 0.4],
+    knees: 1.45,
   },
   // Wipeout: slammed down on the left hip and side beside the skis, as a fall on skis goes.
   // The pelvis is down at the snow and off to the side, the body lies over on its side, the
@@ -416,7 +468,7 @@ function smoothstep(a: number, b: number, x: number): number {
  * board's (poseWeights.ts): each layer takes its share of what the layers
  * above it left, and the neutral stance gets the rest.
  */
-export function targetSkiWeights(s: RiderState, timeToLand: number, out: SkiPoseWeights = zeroSkiWeights()): SkiPoseWeights {
+export function targetSkiWeights(s: RiderState, timeToLand: number, out: SkiPoseWeights = zeroSkiWeights(), stomp = 0): SkiPoseWeights {
   for (const n of SKI_POSE_NAMES) out[n] = 0;
   let rest = 1;
   const take = (name: SkiPoseName, w: number): void => {
@@ -431,8 +483,12 @@ export function targetSkiWeights(s: RiderState, timeToLand: number, out: SkiPose
     take('landing', 1 - smoothstep(0.08, 0.32, timeToLand));
     take('pop', 1 - smoothstep(0.05, 0.3, s.airTime));
     if (s.grab === 'safety' || s.grab === 'mute' || s.grab === 'tail') take(s.grab, smoothstep(0, 0.16, s.grabTime));
+    // Flips, as on the board (poseWeights.ts): tucked as tight as the physics says, else laid out.
+    take('flipTuck', s.tight);
+    take('layout', flipShare(s));
     take('air', 1);
   } else {
+    take('stomp', stomp);
     take('landing', Math.min(1, s.landImpact / 5) * Math.exp(-s.sinceLand / 0.3));
     take('charge', smoothstep(0, 0.6, s.charge));
     if (s.brake > 0) take(s.brakeSide >= 0 ? 'hockeyRight' : 'hockeyLeft', s.brake);

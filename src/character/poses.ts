@@ -58,7 +58,10 @@ export const POSE_NAMES = [
   'indy',
   'melon',
   'method',
+  'flipTuck',
+  'layout',
   'landing',
+  'stomp',
   'wipeout',
   'getup',
 ] as const;
@@ -260,6 +263,43 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     board: [1.3, 0.22, 0.12],
     knees: 0.6,
   },
+  // Flip tuck: as tight as a body folds. Knees pulled to the chest with the board right under the
+  // hips, chest down over the knees, head up; the rear hand reaches the toe edge between the feet
+  // (the board comes up to meet it), the lead arm wraps round in front of the knees.
+  flipTuck: {
+    hip: [0.0, 0.34, -0.08],
+    hipRot: [0.55, 0.18, 0],
+    chest: [0.55, 0.06, 0],
+    head: [-0.55, 0.05],
+    lead: [0.16, -0.36, 0.34],
+    rear: [-0.08, -0.5, 0.26],
+    leadGrab: 0,
+    rearGrab: 1,
+    leadGrabAt: [0, 0],
+    rearGrabAt: [-0.06, 1],
+    elbow: [0.35, -0.7, -0.5],
+    fist: 1,
+    board: [-0.08, 0, 0],
+    knees: 0.5,
+  },
+  // Layout: opened right out through a flip. Legs long under the hips, chest proud and arched a
+  // little, arms spread wide at shoulder height, hands open.
+  layout: {
+    hip: [0.0, 0.9, 0.02],
+    hipRot: [0.04, 0.2, 0],
+    chest: [-0.22, 0.1, 0],
+    head: [0.05, 0],
+    lead: [0.44, 0.1, 0.08],
+    rear: [-0.44, 0.08, 0.04],
+    leadGrab: 0,
+    rearGrab: 0,
+    leadGrabAt: [0, 0],
+    rearGrabAt: [0, 0],
+    elbow: [0.2, -0.5, -0.8],
+    fist: 0.25,
+    board: [0, 0, 0],
+    knees: 0.22,
+  },
   // Landing: absorb deep, chest over the knees, arms forward and out.
   landing: {
     hip: [0.0, 0.6, 0.02],
@@ -276,6 +316,24 @@ export const POSES: Readonly<Record<PoseName, Pose>> = {
     fist: 0.5,
     board: [0, 0, 0],
     knees: 0.35,
+  },
+  // Stomp: the landing after a flip. Folded deep to soak it up, chest over the knees, head up and
+  // looking down the hill, both arms forward and low to hold the board on the snow.
+  stomp: {
+    hip: [0.0, 0.5, 0.02],
+    hipRot: [0.62, 0.22, 0],
+    chest: [0.36, 0.14, 0],
+    head: [-0.5, 0],
+    lead: [0.34, -0.3, 0.3],
+    rear: [-0.28, -0.32, 0.26],
+    leadGrab: 0,
+    rearGrab: 0,
+    leadGrabAt: [0, 0],
+    rearGrabAt: [0, 0],
+    elbow: [0.3, -0.6, -0.7],
+    fist: 0.6,
+    board: [0, 0, 0],
+    knees: 0.4,
   },
   // Wipeout: slammed onto the heel side, board on its heel edge, sitting back, hands in the snow.
   wipeout: {

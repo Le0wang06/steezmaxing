@@ -47,11 +47,13 @@ import {
   type GroundSampler,
   type LegChain,
 } from './animatorCore.ts';
+import { DrawnTilt, keepAbove } from './airTilt.ts';
 import { BOARD, edgeHalfWidth } from './board.ts';
 import { alignFrames } from './ik.ts';
 import { blendPoses, emptyPose, POSE_NAMES, zeroWeights, type BlendedPose, type PoseWeights } from './poses.ts';
 import { easeWeights, targetWeights } from './poseWeights.ts';
 import type { Rig } from './rig.ts';
+import { TRICK, TrickMotion } from './trickMotion.ts';
 
 export type { GroundSampler } from './animatorCore.ts';
 
@@ -105,6 +107,18 @@ export const ANIM = {
   grabLegMin: 0.34,
   /** Share of a grab's extra spine bend the head takes back (it keeps looking ahead). */
   grabHeadLift: 0.7,
+  /**
+   * Tricks (trickMotion.ts): chest pitch per unit of somersault lead and roll per
+   * unit of cartwheel lead (rad); how far the hands reach into a flip (m) and
+   * sweep round into a spin (rad at a full spin); a cork's chest roll (the
+   * leading shoulder drops) and fold (rad).
+   */
+  flipChest: 0.3,
+  flipRoll: 0.32,
+  flipReach: 0.12,
+  spinSweep: 0.55,
+  corkRoll: 0.42,
+  corkFold: 0.18,
 } as const;
 
 const SPINE_SHARES = [0.35, 0.7, 1] as const;
@@ -155,6 +169,8 @@ export class RiderAnimator implements GearAnimator {
   readonly soleTargets = [new Vector3(), new Vector3()];
   readonly anklesReached = [new Vector3(), new Vector3()];
   kneeBend = 1.2;
+  readonly tilt = new DrawnTilt();
+  readonly trick = new TrickMotion('snowboard');
 
   private readonly rig: Rig;
   private readonly legs: [BoardLeg, BoardLeg];
@@ -196,6 +212,13 @@ export class RiderAnimator implements GearAnimator {
   private readonly spineQ = [new Quaternion(), new Quaternion(), new Quaternion()] as const;
   private readonly boardTarget = new Quaternion();
   private readonly bodyTarget = new Quaternion();
+  private readonly look = { yaw: 0, pitch: 0, weight: 0 };
+  private step = 1 / 60;
+  private timeToLand = 3;
+  private bodyRoll = 0;
+  private lastHeading = 0;
+  private readonly rollAxis = new Vector3();
+  private readonly carry = new Quaternion();
 
   constructor(rig: Rig, soles: { lead: BindingSpec; rear: BindingSpec }) {
     this.rig = rig;
@@ -217,12 +240,16 @@ export class RiderAnimator implements GearAnimator {
   /** Snaps smoothing state to the current physics state (after a restart). */
   reset(): void {
     this.primed = false;
+    this.trick.reset();
   }
 
   update(s: RiderState, smoothedNormal: Vector3, dt: number, ground: GroundSampler, timeToLand: number): void {
     const step = Math.min(0.1, Math.max(1e-4, dt));
+    this.step = step;
+    this.timeToLand = timeToLand;
+    this.trick.update(s, timeToLand, step, this.primed);
     // 1. Weights and the blended pose.
-    targetWeights({ state: s, timeToLand }, this.target);
+    targetWeights({ state: s, timeToLand, stomp: this.trick.stomp(s) }, this.target);
     if (!this.primed) {
       for (const n of POSE_NAMES) this.weights[n] = this.target[n];
     } else {
@@ -236,13 +263,21 @@ export class RiderAnimator implements GearAnimator {
 
     // 3. Layers.
     this.armSpring.update(s, this.bodyQ, step, this.primed);
-    const knee = this.knee.update(s, smoothedNormal, step, this.primed);
+    const knee = this.knee.update(s, smoothedNormal, step, this.primed, TRICK.stompKick * this.trick.flipLand);
     const lean = s.mode === 'ground' ? Math.max(-1, Math.min(1, turnG)) : 0;
     pose.hip[2] += ANIM.angulation * lean;
     pose.hip[1] += knee;
     pose.chest[0] -= ANIM.absorbChest * Math.min(0, knee);
     pose.chest[1] += ANIM.windupChest * s.windup - Math.max(-0.6, Math.min(0.6, ANIM.spinLead * s.spinRate));
     pose.hipRot[1] += ANIM.windupHips * s.windup;
+    // Flips and corks: the chest leads the rotation (a forward somersault folds it towards the toes,
+    // a cartwheel tips the head towards the nose or tail), and in a cork the leading shoulder, the
+    // one the chest turns towards, drops: the rear one for a positive spin.
+    const t = this.trick;
+    pose.chest[0] += ANIM.flipChest * t.somLead + ANIM.corkFold * t.cork;
+    // The roll is about the body's facing (not the folded chest's), so it drops a shoulder even in a tuck;
+    // a turn of -r about the facing tips the head by r towards the nose.
+    this.bodyRoll = -(ANIM.flipRoll * t.cartLead - ANIM.corkRoll * t.cork * Math.sign(t.spin));
 
     // 4. Skeleton.
     this.rig.clear();
@@ -294,6 +329,15 @@ export class RiderAnimator implements GearAnimator {
     // bindings up on their side.
     if (s.mode !== 'crashed') capGearRoll(this.boardTarget, this.bodyTarget, this.fwd, gearTiltMax(this.kneeBend));
 
+    // In the air the smoothing runs in the heading's frame: the board and body turn with the spin
+    // exactly, and only ease into the pose. (Eased in world space they trailed a full spin by about a
+    // radian, and by more at lower frame rates.)
+    if (this.primed && s.mode === 'air') {
+      this.carry.setFromAxisAngle(Y, -(s.heading - this.lastHeading));
+      this.boardQ.premultiply(this.carry);
+      this.bodyQ.premultiply(this.carry);
+    }
+    this.lastHeading = s.heading;
     if (!this.primed) {
       this.boardQ.copy(this.boardTarget);
       this.bodyQ.copy(this.bodyTarget);
@@ -314,8 +358,7 @@ export class RiderAnimator implements GearAnimator {
     const rig = this.rig;
     // Pelvis position in the body frame, kept above the snow.
     const hip = this.v1.set(pose.hip[0], pose.hip[1], pose.hip[2]).applyQuaternion(this.bodyQ);
-    const floor = ground.heightAt(s.pos.x + hip.x, s.pos.z + hip.z) - s.pos.y + ANIM.pelvisClearance;
-    if (hip.y < floor) hip.y = floor;
+    keepAbove(this.tilt, hip, s.pos, (x, z) => ground.heightAt(x, z), ANIM.pelvisClearance, this.r1);
     this.hipP.copy(hip);
     this.e.set(pose.hipRot[0], pose.hipRot[1], -pose.hipRot[2], 'YXZ');
     this.qPelvis.copy(this.bodyQ).multiply(this.q1.setFromEuler(this.e));
@@ -333,10 +376,12 @@ export class RiderAnimator implements GearAnimator {
     }
     rig.setModelPosition(this.pelvis, this.hipP);
     rig.setDelta(this.pelvis, this.qPelvis);
+    this.rollAxis.copy(Z).applyQuaternion(this.bodyQ);
     for (let k = 0; k < 3; k++) {
       const f = SPINE_SHARES[k] ?? 1;
       this.e.set(pose.chest[0] * f, pose.chest[1] * f, -pose.chest[2] * f, 'YXZ');
       const q = (this.spineQ[k] as Quaternion).copy(this.qPelvis).multiply(this.q1.setFromEuler(this.e));
+      if (this.bodyRoll !== 0) q.premultiply(this.q1.setFromAxisAngle(this.rollAxis, this.bodyRoll * f));
       rig.setDelta(this.spine[k] as number, q);
     }
     this.qChest.copy(this.spineQ[2]);
@@ -344,8 +389,12 @@ export class RiderAnimator implements GearAnimator {
     const reachW = Math.min(1, Math.max(pose.leadGrab, pose.rearGrab));
     // The head lifts against most of a grab's extra bend, to keep spotting the landing.
     const bent = reachW > 0 ? this.reachForGrab(reachK, reachK === 0 ? pose.leadGrabAt : pose.rearGrabAt, reachW) : 0;
-    const pitch = pose.head[0] + (s.mode === 'air' ? 0.15 : 0) - pose.chest[0] * 0.5 - pose.hipRot[0] * 0.6;
-    aimHead(rig, this.neck, this.head, s, this.qChest, pitch - ANIM.grabHeadLift * bent, pose.head[1]);
+    const pitch = pose.head[0] + (s.mode === 'air' ? 0.15 : 0) - pose.chest[0] * 0.5 - pose.hipRot[0] * 0.6 - ANIM.grabHeadLift * bent;
+    if (s.mode === 'air') {
+      rig.fk();
+      this.trick.aimSpot(s, this.tilt, rig.modelP[this.head] as Vector3, this.qChest, this.timeToLand, this.step, this.primed);
+    }
+    aimHead(rig, this.neck, this.head, s, this.qChest, pitch, pose.head[1], this.trick.look(pitch, this.look));
   }
 
   /**
@@ -441,13 +490,12 @@ export class RiderAnimator implements GearAnimator {
       const lead = k === 0;
       const shoulder = rig.modelP[arm.upper] as Vector3;
       const offset = lead ? pose.lead : pose.rear;
-      const target = this.v1.set(offset[0], offset[1], offset[2]).add(this.armSpring.x[k] as Vector3).applyQuaternion(this.qChest).add(shoulder);
+      const target = this.v1.set(offset[0], offset[1], offset[2]).add(this.armSpring.x[k] as Vector3);
+      this.trickReach(target);
+      target.applyQuaternion(this.qChest).add(shoulder);
       const grab = Math.min(1, lead ? pose.leadGrab : pose.rearGrab);
       if (grab > 0) target.lerp(this.grabWrist(k, lead ? pose.leadGrabAt : pose.rearGrabAt, this.q4), grab);
-      else {
-        const floor = ground.heightAt(s.pos.x + target.x, s.pos.z + target.z) - s.pos.y + ANIM.handClearance;
-        if (target.y < floor) target.y = floor;
-      }
+      else keepAbove(this.tilt, target, s.pos, (x, z) => ground.heightAt(x, z), ANIM.handClearance, this.r1);
       this.pole.set(pose.elbow[0] * arm.side, pose.elbow[1], pose.elbow[2]).applyQuaternion(this.qChest);
       solveArm(rig, arm, target, this.pole, this.wrist);
       if (grab > 0) {
@@ -457,6 +505,22 @@ export class RiderAnimator implements GearAnimator {
         rig.setDelta(arm.hand, this.q1);
       }
     }
+  }
+
+  /**
+   * The hands in a trick (an offset from the shoulder in the chest frame:
+   * x towards the nose, y up, z towards the toes): they reach into a flip,
+   * ahead of the head, and sweep round into a spin with the chest.
+   */
+  private trickReach(o: Vector3): void {
+    const t = this.trick;
+    const som = t.somLead;
+    const cart = t.cartLead;
+    if (som === 0 && cart === 0 && t.spin === 0) return;
+    o.x += ANIM.flipReach * cart;
+    o.y += ANIM.flipReach * 0.8 * Math.max(Math.abs(som), Math.abs(cart));
+    o.z += ANIM.flipReach * som;
+    o.applyAxisAngle(Y, -ANIM.spinSweep * t.spinLead);
   }
 
   /**

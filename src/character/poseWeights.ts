@@ -25,6 +25,13 @@ export interface PoseSignals {
   readonly state: RiderState;
   /** Seconds until touchdown while airborne (3 when far off). */
   readonly timeToLand: number;
+  /** 0..1 how far the stomp after a flip landing goes in now (TrickMotion.stomp); 0 when absent. */
+  readonly stomp?: number;
+}
+
+/** 0..1 how much the rider is flipping or rolling: none below 1.2 rad/s, full from 3.5 rad/s. */
+export function flipShare(s: RiderState): number {
+  return smoothstep(1.2, 3.5, Math.max(Math.abs(s.flipRate), Math.abs(s.rollRate)));
 }
 
 /** Target weights for this instant (sum 1). */
@@ -48,8 +55,12 @@ export function targetWeights(sig: PoseSignals, out: PoseWeights = zeroWeights()
     take('pop', 1 - smoothstep(0.05, 0.3, s.airTime));
     const grab = boardGrab(s.grab);
     if (grab) take(grab, smoothstep(0, 0.14, s.grabTime));
+    // Flips: as tight as the physics says the body is; opened up into a layout while flipping loose.
+    take('flipTuck', s.tight);
+    take('layout', flipShare(s));
     take('air', 1);
   } else {
+    take('stomp', sig.stomp ?? 0);
     take('landing', Math.min(1, s.landImpact / 5) * Math.exp(-s.sinceLand / 0.3));
     take('charge', smoothstep(0, 0.6, s.charge));
     take('brake', s.brake);
