@@ -28,7 +28,7 @@ export interface GarmentSpec {
   readonly smooth: number;
   /** Skin-weight diffusion passes (wider, softer creases). */
   readonly weightSmooth: number;
-  /** Bind every vertex to this joint only (rigid gear such as the helmet). */
+  /** Bind every vertex to this joint only (rigid gear such as the goggles). */
   readonly rigidJoint?: string;
   /** Depth of the rolled hem along open edges, metres (0 for none). */
   readonly hem: number;

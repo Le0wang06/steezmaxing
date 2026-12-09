@@ -32,12 +32,13 @@ from mathutils import Vector
 import folds
 import foot_gear
 import gearlib as g
+import head_gear
 from garments_math import TAU, band, smooth_rows, smooth_theta, sstep
 
 NT = 96  # angular resolution of the radial profiles
 
 # Part ids (TEXCOORD_1.v x 100 in the export); build-gear-model.ts reads them as the garment kind.
-PART = {'jacket': 1, 'pants': 2, 'gaiter': 3}
+PART = {'jacket': 1, 'pants': 2, 'gaiter': 3, 'beanie': 4}
 
 # Height map: stored as 0.5 + h / (2 * H_SCALE), so H_SCALE metres is full scale
 # (src/character/riderLook.ts decodes it with the same scale).
@@ -49,7 +50,7 @@ QUADS = {'jacket': 6000, 'pants': 3600}
 
 # Sleeve radius floor by |x| along the arm: full from the dropped shoulder, ending over the
 # glove's gauntlet (its open cuff is about 0.068 m round at |x| 0.566). SLEEVE_END is the cuff's cut.
-SLEEVE_STYLE = ([0.15, 0.22, 0.30, 0.40, 0.46, 0.52, 0.56, 0.60, 0.645], [0.090, 0.097, 0.094, 0.089, 0.087, 0.087, 0.086, 0.084, 0.082])
+SLEEVE_STYLE = ([0.15, 0.22, 0.30, 0.40, 0.46, 0.52, 0.56, 0.60, 0.645], [0.084, 0.088, 0.085, 0.080, 0.077, 0.076, 0.076, 0.078, 0.078])
 SLEEVE_END = 0.622
 # The collar's cut at the back (it rises 0.16 m per metre forward): low enough to show the chin.
 COLLAR_TOP = 1.565
@@ -442,7 +443,7 @@ class Garments:
         R = R * (1 + 0.05 * np.sin(2 * tube.th)[None, :] ** 2)
         # Square shoulders: the shoulder seam runs out level from the collar to the dropped shoulder
         # instead of sloping into the neck, so the rider stands tall in the jacket, not hunched in it.
-        R = R + 0.03 * np.cos(tube.th)[None, :] ** 2 * band(y, 1.33, 1.39, 1.45, 1.49)
+        R = R + 0.018 * np.cos(tube.th)[None, :] ** 2 * band(y, 1.33, 1.39, 1.45, 1.49)
         # Clear the pants wherever they overlap.
         for i, yy in enumerate(ys):
             k = int(round((yy - self.hip.c[0, 1]) / 0.01))
@@ -562,10 +563,11 @@ class Garments:
         th = tube.th
         bottom = ys[0]
         if self.ref.data.get('faceOpen', 'eyes') == 'lower':
-            # Pulled down: a rolled neck under the jaw line (low under the chin, up to the helmet
-            # behind), so the chin and mouth show. Shorter, so it starts higher inside the collar,
-            # clear of the base of the neck.
-            top = 1.605 - 0.04 * sstep(0.3, 0.95, np.sin(th))
+            # Pulled down: a rolled neck under the jaw line (low under the chin, up behind to tuck
+            # 5 mm under the beanie's rim at the nape, 1.63 m), so the chin and mouth show and the
+            # back of the neck does not read as a pale strip between the knit and the collar.
+            # Shorter, so it starts higher inside the collar, clear of the base of the neck.
+            top = 1.605 - 0.04 * sstep(0.3, 0.95, np.sin(th)) + 0.03 * sstep(0.3, 0.9, -np.sin(th))
             bottom = 1.505
         else:
             # Up: over the cheeks to the goggles and over the nose into the frame's nose cut-out (no
@@ -593,6 +595,15 @@ class Garments:
         self.gaiter = gaiter
         return gaiter
 
+    # ---- beanie ------------------------------------------------------------
+
+    def build_beanie(self, shape):
+        """The knit beanie (head_gear.build_beanie), finished with the clothes so it shares their atlas and draw."""
+        beanie = head_gear.build_beanie(shape)
+        outward_check(beanie, lambda p: np.tile([head_gear.HEAD_CENTRE.x, head_gear.HEAD_CENTRE.y, head_gear.HEAD_CENTRE.z], (len(p), 1)))
+        self.beanie = beanie
+        return beanie
+
     # ---- finishing ---------------------------------------------------------
 
     def fields(self):
@@ -601,12 +612,13 @@ class Garments:
             'jacket': lambda p, fine: folds.jacket(p, fine),
             'pants': lambda p, fine: folds.pants(p, fine, centres),
             'gaiter': lambda p, fine: folds.gaiter(p, fine),
+            'beanie': lambda p, fine: folds.beanie(p, fine),
         }
 
     def finish(self, height_path):
-        """Coarse folds, game meshes, lips, the shared atlas and the height map. Returns the three objects."""
+        """Coarse folds, game meshes, lips, the shared atlas and the height map. Returns the four objects."""
         F = self.fields()
-        objs = [self.jacket, self.pants, self.gaiter]
+        objs = [self.jacket, self.pants, self.gaiter, self.beanie]
         for o in objs:
             displace(o, lambda p, f=F[o.name]: f(p, False))
         for o in (self.jacket, self.pants):
@@ -625,6 +637,8 @@ class Garments:
         add_lips(self.jacket, jacket_in)
         add_lips(self.pants, lambda p: Vector((0, 1, 0)) if p.y < 0.6 else Vector((0, -1, 0)))
         add_lips(self.gaiter, lambda p: Vector((0, -1, 0)) if p.y > 1.55 else Vector((0, 1, 0)), depth=0.01, thick=0.002)
+        # The beanie's rim rolls up inside, as the fold of a knit cuff does.
+        add_lips(self.beanie, lambda p: Vector((0, 1, 0)), depth=0.012, thick=0.004)
         for o in objs:
             o.data.shade_smooth()
             uv_layers(o)

@@ -9,6 +9,9 @@
 // 60 frames a second so every spring and blend is where it would be in the
 // game. &seq=8 lays eight moments of the whole trick, landing included, out
 // on one sheet. &view=chase (the game's chase distance), side or close.
+//
+// &bench=300 renders a still 300 more times and puts the median ms per frame in
+// window.__studio.benchMs, to compare the rider's draw cost between builds.
 
 import { Mesh, MeshStandardMaterial, PlaneGeometry, Quaternion, Vector3, type Material } from 'three';
 import { parseDiscipline } from '../core/discipline.ts';
@@ -427,7 +430,27 @@ async function main(): Promise<void> {
   world.camera.lookAt(target);
   world.followWithShadow(target);
   world.render();
-  (window as unknown as { __studio: { ready: boolean } }).__studio = { ready: true };
+  (window as unknown as { __studio: { ready: boolean; benchMs: number | undefined } }).__studio = { ready: true, benchMs: bench(world, Number(params.get('bench') ?? 0)) };
+}
+
+/**
+ * ?bench=<frames>: renders the still that many more times, waiting for the GPU after each (a 1-pixel
+ * read), and returns the median milliseconds per frame, for comparing the rider's draw cost between
+ * builds. 0 frames skips it.
+ */
+function bench(world: World, frames: number): number | undefined {
+  if (!(frames > 0)) return undefined;
+  const gl = world.renderer.getContext();
+  const px = new Uint8Array(4);
+  const times: number[] = [];
+  for (let i = 0; i < frames; i++) {
+    const t0 = performance.now();
+    world.render();
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    times.push(performance.now() - t0);
+  }
+  times.sort((a, b) => a - b);
+  return times[Math.floor(times.length / 2)];
 }
 
 /** Camera for a trick shot, from the rider's pivot as drawn. */

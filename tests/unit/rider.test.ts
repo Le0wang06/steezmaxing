@@ -51,9 +51,15 @@ describe('rider fitting reference', () => {
       }
     }
     const build = buildRider(slim);
-    // Only the face between the gaiter and the goggles stays as bare skin.
+    // Only the face between the gaiter and the goggles, and the band of skin tucked under the
+    // beanie's rim (ears and nape), stay as bare skin: under a fifth of the body's triangles, most of
+    // them the head's dense face.
     expect(build.skinIndex.length / 3).toBeGreaterThan(50);
-    expect(build.skinIndex.length).toBeLessThan(body.index.length * 0.15);
+    expect(build.skinIndex.length).toBeLessThan(body.index.length * 0.2);
+    for (let t = 0; t < build.skinIndex.length; t++) {
+      const y = slim.positions[(build.skinIndex[t] ?? 0) * 3 + 1] ?? 0;
+      expect(y).toBeGreaterThan(1.5);
+    }
     // Soles: under each foot, the lead (left, +x) one on the +x side.
     expect(build.soles.lead.soleBind.x).toBeGreaterThan(0.05);
     expect(build.soles.rear.soleBind.x).toBeLessThan(-0.05);

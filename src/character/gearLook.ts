@@ -3,7 +3,7 @@
 // times a small canvas atlas (the ski topsheet across most of it, a white
 // strip the plain parts sample); roughness, metalness, clear coat and the
 // ambient occlusion baked in Blender come from the _pbr attribute, so the
-// helmet's lacquer, the gloves' leather and the poles' aluminium share one
+// goggle frame's coat, the gloves' leather and the poles' aluminium share one
 // draw call. tools/character/build-gear-model.ts writes the attributes and names the
 // finishes.
 
@@ -84,7 +84,7 @@ export function createGearAtlas(): CanvasTexture {
 /**
  * The gear material: vertex colour times the atlas, and the finish per
  * vertex from _pbr (x roughness, y metalness, z clear coat, w baked AO).
- * Double-sided, because the open cuffs, the boot collars and the helmet's
+ * Double-sided, because the open cuffs, the boot collars and the goggles'
  * rim show their insides.
  */
 export function createGearMaterial(envMap: Texture | null, atlas: Texture): MeshPhysicalMaterial {

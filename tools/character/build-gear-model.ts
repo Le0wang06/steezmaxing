@@ -7,7 +7,7 @@
 //   Blender -b --factory-startup --python tools/character/blender/build_gear.py -- /tmp/gear/reference.json /tmp/gear/raw.glb
 //   node tools/character/build-gear-model.ts /tmp/gear/raw.glb /tmp/gear/reference.json public/models/gear.glb
 //
-// Output: one node per piece (jacket, pants, gaiter, face, helmet, goggles,
+// Output: one node per piece (jacket, pants, gaiter, beanie, face, goggles,
 // glove_l, boot_l, highback_lead, skiboot_l, ski_l, pole_l, board,
 // binding_lead, ...). Each piece's mesh has a primitive per draw group, named
 // by its material: 'gear' (vertex colour, finish, AO), 'fabric' (the clothes),
@@ -67,15 +67,6 @@ interface Finish {
 const ACCENT = PALETTE.accent;
 const DARK = PALETTE.dark;
 const FINISHES: Readonly<Record<string, Finish>> = {
-  // A matte shell in the jacket colour: a glossy one read as a plastic toy with a hot spot from the
-  // sun, and a black one merged with the gaiter and the yoke into one dark mass round the head.
-  helmet_shell: { color: PALETTE.jacket, rough: 0.66 },
-  helmet_rim: { color: '#121316', rough: 0.7 },
-  helmet_liner: { color: '#26282c', rough: 0.95 },
-  // Vent floors a deep shade of the shell, so they read as recessed slots, not black holes.
-  helmet_vent: { color: '#14245c', rough: 0.8 },
-  helmet_pad: { color: '#18191c', rough: 0.95 },
-  helmet_clip: { color: ACCENT, rough: 0.45, coat: 0.3 },
   goggle_frame: { color: '#141518', rough: 0.5, coat: 0.15 },
   goggle_foam: { color: '#101113', rough: 1 },
   goggle_strap: { color: ACCENT, rough: 0.85 },
@@ -142,10 +133,11 @@ const GROUP_OF: Readonly<Record<string, string>> = {
   fabric_jacket: 'fabric',
   fabric_pants: 'fabric',
   fabric_gaiter: 'fabric',
+  fabric_beanie: 'fabric',
   skin: 'skin',
 };
 /** Garment kind per Blender part id (garments.py PART), as src/character/riderLook.ts KIND numbers them. */
-const KIND_OF_PART: Readonly<Record<number, number>> = { 1: 2, 2: 1, 3: 4 };
+const KIND_OF_PART: Readonly<Record<number, number>> = { 1: 2, 2: 1, 3: 4, 4: 3 };
 /** The plain white strip of the gear atlas, for parts with no texture of their own. */
 const PLAIN_UV = [0.5, 0.06] as const;
 
@@ -410,7 +402,8 @@ function transferWeights(rule: TransferRule, positions: readonly V3[], triangles
 
 /** Skinning per piece; pieces not listed here or in TRANSFER are in the board frame and not skinned. */
 const SKIN: Readonly<Record<string, Skinner>> = {
-  helmet: rigid('Head'),
+  // The knit beanie is drawn as a garment (the fabric material) but sits on the head like a hat.
+  beanie: rigid('Head'),
   goggles: rigid('Head'),
   lens: rigid('Head'),
   glove_l: gloveSkinner('l'),

@@ -457,3 +457,8 @@ GAITER_STROKES = _gaiter_strokes()
 def gaiter(p, fine):
     th = theta_round(p, 0.0, TORSO_Z)
     return sum_strokes(GAITER_STROKES, th * R_GAITER, p[:, 1], fine)
+
+
+def beanie(p, fine):
+    """The beanie's knit is drawn by the fabric shader (rib and the cuff's fold line): no folds here."""
+    return np.zeros(len(p))

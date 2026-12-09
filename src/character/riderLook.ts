@@ -25,7 +25,10 @@ import {
 import { PALETTE } from './palette.ts';
 
 /** Garment kinds in the merged clothes mesh (the _cloth attribute's w x 4). */
-export const KIND = { pants: 1, jacket: 2, gaiter: 4 } as const;
+export const KIND = { pants: 1, jacket: 2, beanie: 3, gaiter: 4 } as const;
+
+/** How much of the sky's fill light the cloth takes (1 = as much as the snow). */
+const CLOTH_FILL = 0.72;
 
 /** Full scale of the fold height map in metres: texel value v is a height of (v - 0.5) x 2 x this (garments.py H_SCALE). */
 export const FABRIC_HEIGHT_SCALE = 0.01;
@@ -121,7 +124,7 @@ void garment(float kind, vec3 p, out vec3 col, out float rough, out float h) {
     float cuff = smoothstep(0.583, 0.587, ax);
     float hemA = p.y - (0.795 + 0.09 * p.z);
     float hem = (1.0 - smoothstep(0.029, 0.032, hemA)) * (1.0 - step(0.25, ax));
-    col = mix(col, ${srgb(PALETTE.yoke)}, max(max(yoke, cuff), hem));
+    col = mix(col, ${srgb(PALETTE.yoke)}, max(yoke, hem));
     // Accent piping under the yoke seam, then the seams themselves.
     col = mix(col, ${srgb(PALETTE.accent)}, fine(p.y - yokeLine + 0.005, 0.0018) * (1.0 - sleeve) * step(p.y, 1.5));
     stitched(p.y - yokeLine, (1.0 - sleeve) * step(p.y, 1.5), col, h);
@@ -142,6 +145,28 @@ void garment(float kind, vec3 p, out vec3 col, out float rough, out float h) {
     col = mix(col, ${srgb(PALETTE.accent)}, toggle * step(0.03, p.z));
     // Side seams.
     stitched(p.z + 0.01, step(ax, 0.2) * step(p.y, 1.3), col, h);
+  } else if (kind < 3.5) {
+    // Beanie: a chunky rib knit running up to the crown, a folded cuff (its fold line a shade
+    // darker where the knit turns), and a small woven label on the cuff over the lead temple.
+    vec3 q = p - vec3(0.0, 1.7, -0.005);
+    float az = atan(q.x, q.z);
+    // The ribs gather towards the crown: fade them where they get thinner than a few pixels (and at
+    // the pole, where the azimuth has no meaning), so they never turn into a moire star.
+    float ribPhase = az * 44.0;
+    float ribFade = clamp(1.6 - 0.9 * fwidth(ribPhase), 0.0, 1.0) * smoothstep(0.02, 0.06, length(q.xz));
+    float rib = 0.5 + 0.5 * sin(ribPhase) * ribFade;
+    float knit = sNoise(p * vec3(160.0, 70.0, 160.0));
+    // The cuff's folded top (tools/character/blender/head_gear.py cuff_top) and the rim (beanie_edge).
+    float front = pow(0.5 + 0.5 * cos(az), 1.6);
+    float top = 1.63 + 0.117 * front + 0.042 + 0.018 * (0.5 - 0.5 * cos(az));
+    float rim = 1.63 + 0.117 * front - 0.014 * exp(-pow((abs(az) - 1.745) / 0.489, 2.0));
+    float toTop = top - p.y;
+    float cuff = smoothstep(-0.002, 0.002, toTop);
+    col = ${srgb(PALETTE.beanie)} * (0.84 + 0.12 * knit + 0.1 * rib) * (1.0 - 0.18 * (1.0 - smoothstep(0.0, 0.006, abs(toTop))));
+    rough = 0.97;
+    h += 0.35 * knit + 0.6 * rib * (0.6 + 0.4 * cuff);
+    float label = (1.0 - smoothstep(0.012, 0.014, abs(az - 1.05) * 0.11)) * (1.0 - smoothstep(0.009, 0.011, abs(p.y - 0.5 * (top + rim))));
+    col = mix(col, ${srgb(PALETTE.accent)}, label);
   } else {
     // Neck gaiter: a dark heather rib knit.
     float knit = sNoise(p * vec3(90.0, 40.0, 90.0));
@@ -235,9 +260,22 @@ export function createFabricMaterial(envMap: Texture | null, foldHeight: Texture
           if (abs(det) > 1e-14) normal = normalize(abs(det) * normal - sign(det) * (dH.x * r1 + dH.y * r2));
         }`,
       )
-      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= mix(0.45, 1.0, vAo);');
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        {
+          // A soft sky rim, as stylised characters are lit: the silhouette's edge glows a little in the
+          // cloth's own colour lifted towards the sky, so the figure reads as one soft form.
+          float facing = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
+          float rim = pow(1.0 - facing, 3.0) * mix(0.3, 1.0, vAo);
+          totalEmissiveRadiance += mix(gCol, vec3(0.7, 0.82, 1.0), 0.45) * rim * 0.25;
+        }`,
+      )
+      // Less flat sky fill on the cloth than on the snow, so the sunlit and shaded sides of the body
+      // part clearly and the figure reads as rounded forms rather than evenly lit blocks.
+      .replace('#include <aomap_fragment>', `#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= mix(0.45, 1.0, vAo) * ${CLOTH_FILL.toFixed(2)};`);
   };
-  mat.customProgramCacheKey = () => 'rider-fabric-v6';
+  mat.customProgramCacheKey = () => 'rider-fabric-v7';
   return { material: mat, swing };
 }
 
@@ -286,7 +324,7 @@ export function createSkinMaterial(map: Texture | null): MeshPhysicalMaterial {
 }
 
 /**
- * A small environment for reflections on the lens, helmet and board: deep sky
+ * A small environment for reflections on the lens, goggles and board: deep sky
  * overhead, pale horizon, bright snow below and a warm glow round the sun (the
  * sun's own highlight comes from the directional light). Prefiltered once.
  */

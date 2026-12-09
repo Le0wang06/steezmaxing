@@ -1,5 +1,5 @@
 // The modelled rider (public/models/gear.glb, built by tools/character/blender/ and
-// tools/character/build-gear-model.ts): the clothes, the face, helmet, goggles and
+// tools/character/build-gear-model.ts): the clothes (with the beanie), the face, goggles and
 // lens, gloves, snowboard boots and highbacks, ski boots, skis with bindings,
 // poles, the board and its bindings, and the skeleton they are all skinned to.
 //
