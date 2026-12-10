@@ -34,6 +34,9 @@ async function studio(page: Page, query: string, file: string): Promise<void> {
   await page.goto(`/studio.html?${query}`);
   await page.waitForFunction(() => (window as unknown as { __studio?: { ready: boolean } }).__studio?.ready === true, null, { timeout: 60_000 });
   await page.screenshot({ path: join(dir as string, `${tag}-${file}.png`) });
+  // A shot with &bench=N also reports the rider's median draw time (studio.ts bench).
+  const ms = await page.evaluate(() => (window as unknown as { __studio: { benchMs?: number } }).__studio.benchMs);
+  if (typeof ms === 'number') console.log(`bench ${file}: ${ms.toFixed(3)} ms`);
 }
 
 test('board poses', async ({ page }) => {

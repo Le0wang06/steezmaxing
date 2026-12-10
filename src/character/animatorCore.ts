@@ -488,8 +488,11 @@ export function aimHead(
 
 const FINGERS = ['index', 'middle', 'ring', 'pinky'] as const;
 const FINGER_CURL = [0.95, 1.2, 0.85] as const;
-/** A relaxed hand is never flat: each joint keeps a little bend (radians), so an open glove reads as a hand, not a mannequin's. */
-const FINGER_REST = [0.22, 0.3, 0.2] as const;
+/**
+ * A relaxed hand is never flat, and an insulated glove holds its fingers in a loose curl: each joint keeps
+ * this bend (radians), so an open glove reads as a gloved hand, not a mannequin's splayed one.
+ */
+const FINGER_REST = [0.38, 0.5, 0.32] as const;
 
 export interface FingerBone {
   readonly index: number;

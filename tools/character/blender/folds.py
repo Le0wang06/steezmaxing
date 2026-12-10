@@ -1,15 +1,16 @@
-# Cloth folds as closed-form fields over bind-space position (game axes,
-# metres). Folds are strokes: short bent curves on a garment's chart, each
-# with a width, a depth and tapered ends, placed (with a fixed seed) where
-# cloth gathers: above the jacket's drawcord hem, at the gauntlet and inside
-# the elbow, under the arms, stacked over the boots, round the knees and the
-# crotch, crumpled in the hood, rolled at the gaiter's neck. Between them the
-# cloth stays smooth, as real cloth does.
+# Designed cloth details as closed-form fields over bind-space position (game
+# axes, metres). The drape itself (the folds at the cuffs, elbows, knees and
+# hems) comes from the cloth simulation in the riding stance (cloth_sim.py);
+# this file adds what a pattern-maker puts there: the jacket's hem band, storm
+# flap, chest pockets, collar zip and the hood's seams; the pants' cargo pocket
+# and flap and the hem band; the gaiter's rolled neck; and the few crumples a
+# solver at this resolution does not make (in the hood and the collar), as
+# strokes: short bent curves on a garment's chart, each with a width, a depth
+# and tapered ends.
 #
 # Each garment has a coarse field, which displaces the mesh before it is
-# retopologised (only the broad strokes, which the game mesh can carry), and
-# a fine field, rasterised into the height map the game bumps with (every
-# stroke, plus pockets, the storm flap, hem bands and their welts).
+# retopologised (only the strokes wide enough for the game mesh to carry), and
+# a fine field, rasterised into the height map the game bumps with.
 #
 # Charts (u along the surface round the axis, v along it; both in metres):
 #   torso   v = y, u = theta * 0.17 (theta 0 = wearer's left, pi/2 = front)
@@ -26,15 +27,11 @@ import numpy as np
 from garments_math import band, sstep
 
 TORSO_Z = -0.02
-ARM_Y = 1.452
-ARM_Z = -0.069
 JACKET_HEM = (0.795, 0.09)  # hem height at z = 0 and its rise per metre forward (the cut plane)
 PANTS_HEM = (0.095, 0.32, -0.08)  # hem height at z = z0, rise per metre forward, z0
 HOOD_TOP = 1.53
 HOOD_W = [(1.30, 0.018), (1.33, 0.07), (1.37, 0.12), (1.42, 0.155), (1.48, 0.166), (1.53, 0.148)]
 
-R_TORSO = 0.17
-R_SLEEVE = 0.072
 R_LEG = 0.10
 R_COLLAR = 0.09
 R_GAITER = 0.075
@@ -206,142 +203,29 @@ def jacket_regions(p):
 
 
 def _jacket_strokes():
+    """Fine crumples where the cloth simulation does not reach: the hood lying on the back and the
+    collar (both pinned in the drape)."""
     rng = np.random.default_rng(7)
-    P = TAU * R_TORSO
-    front = math.pi / 2 * R_TORSO
-    back = 1.5 * math.pi * R_TORSO
-    hem = []
-    # Gathers above the drawcord: short, irregularly spaced, leaning a little.
-    for k in range(28):
-        u = (k + rng.uniform(-0.3, 0.3)) * P / 28
-        L = rng.uniform(0.035, 0.085)
-        lean = rng.uniform(-0.015, 0.015)
-        hem.append(Stroke((u, 0.033), (u + lean, 0.033 + L), rng.uniform(0.008, 0.014), rng.uniform(0.0025, 0.0045), 'fold', rng.uniform(-0.006, 0.006), P))
-    # Blousing over them: long, roughly level folds.
-    hem += scatter(rng, 10, (0, P), (0.075, 0.135), (-0.25, 0.25), (0.08, 0.2), (0.012, 0.018), (0.002, 0.0035), P, bend=0.02)
-    torso = []
-    # Drape: long folds falling from the chest and shoulder blades.
-    for centre in (front, back):
-        for _ in range(6):
-            u = centre + rng.uniform(-0.2, 0.2)
-            if abs(u - front) < 0.03:
-                u += 0.05
-            top = rng.uniform(1.18, 1.34)
-            bot = rng.uniform(0.93, 1.03)
-            torso.append(Stroke((u, top), (u + rng.uniform(-0.03, 0.03), bot), rng.uniform(0.018, 0.03), rng.uniform(0.0022, 0.0038), 'fold', rng.uniform(-0.02, 0.02), P))
-    # Under each arm, folds fanning down towards the front and back.
-    for side in (0.0, math.pi * R_TORSO):
-        for k in range(5):
-            to = side + rng.choice([-1, 1]) * rng.uniform(0.05, 0.17)
-            torso.append(Stroke((side + rng.uniform(-0.02, 0.02), 1.365), (to, rng.uniform(1.17, 1.27)), rng.uniform(0.009, 0.013), rng.uniform(0.002, 0.003), 'fold', rng.uniform(-0.015, 0.015), P))
-    # The back below the hood.
-    torso += scatter(rng, 4, (back - 0.12, back + 0.12), (1.12, 1.26), (-0.3, 0.3), (0.1, 0.2), (0.014, 0.02), (0.0016, 0.0026), P, bend=0.02)
-    sleeve = []
-    PS = TAU * R_SLEEVE
-    # Bunched towards the cuff, where the long sleeve piles up over the glove: broken rings.
-    sleeve += ring_strokes(rng, list(np.arange(0.528, 0.608, 0.012) + rng.uniform(-0.003, 0.003, 7)), PS, (1, 2), (0.007, 0.011), (0.0038, 0.006), 0.022, (0.35, 0.8))
-    sleeve += ring_strokes(rng, [0.54, 0.578], PS, (1, 1), (0.016, 0.02), (0.005, 0.0075), 0.022, (0.6, 0.9))
-    # Inside the elbow: chevrons opening towards the shoulder.
-    inner = math.pi / 2 * R_SLEEVE
-    for k in range(3):
-        vc = 0.448 + 0.02 * k + rng.uniform(-0.004, 0.004)
-        for sgn in (-1, 1):
-            sleeve.append(Stroke((inner, vc), (inner + sgn * rng.uniform(0.04, 0.06), vc - rng.uniform(0.012, 0.024)), rng.uniform(0.006, 0.009), rng.uniform(0.0022, 0.0032), 'fold', 0.0, PS))
-    # Twisting folds round the upper arm and forearm, mostly underneath.
-    under = math.pi * R_SLEEVE
-    for k in range(4):
-        u = under + rng.uniform(-0.06, 0.06)
-        v0 = rng.uniform(0.23, 0.3)
-        sleeve.append(Stroke((u, v0), (u + rng.uniform(0.04, 0.08), v0 + rng.uniform(0.1, 0.16)), rng.uniform(0.012, 0.016), rng.uniform(0.0022, 0.0034), 'fold', rng.uniform(-0.01, 0.01), PS))
-    sleeve += scatter(rng, 4, (0, PS), (0.37, 0.46), (0.5, 1.1), (0.05, 0.1), (0.008, 0.012), (0.0018, 0.0028), PS)
     hood = scatter(rng, 16, (-0.12, 0.12), (1.33, 1.52), (-math.pi, math.pi), (0.04, 0.09), (0.008, 0.014), (0.002, 0.0032), None, bend=0.015)
     collar = [Stroke((u, 1.49 + rng.uniform(0, 0.02)), (u + rng.uniform(-0.01, 0.01), 1.55 + rng.uniform(0, 0.03)), rng.uniform(0.007, 0.01), rng.uniform(0.0012, 0.002), 'fold', 0.0, TAU * R_COLLAR)
               for u in (np.arange(10) + rng.uniform(-0.3, 0.3, 10)) * TAU * R_COLLAR / 10]
-    return {'hem': hem, 'torso': torso, 'sleeve': sleeve, 'hood': hood, 'collar': collar}
+    return {'hood': hood, 'collar': collar}
 
 
 JACKET_STROKES = _jacket_strokes()
 
 
-def _mesh_jacket_strokes():
-    """Deep folds for the game mesh only (8 to 15 mm, 1.2 cm or more wide), so they change the
-    silhouette: the sleeve piling up over the gauntlet, rings and chevrons at the elbow, twisting
-    folds under the upper arm, folds fanning from the armpits across the chest and back, drape
-    falling from the chest and shoulder blades, and a hem that hangs in soft cones. On the body
-    they are ridges only (no valley either side), so nothing pulls the jacket in onto the pants
-    when the hips flex."""
-    rng = np.random.default_rng(11)
-    P = TAU * R_TORSO
-    PS = TAU * R_SLEEVE
-    front = math.pi / 2 * R_TORSO
-    back = 1.5 * math.pi * R_TORSO
-    sleeve = []
-    # Cuff: the long sleeve stacks in broken, tilted rings over the glove.
-    sleeve += ring_strokes(rng, [0.528, 0.552, 0.574, 0.596], PS, (1, 2), (0.012, 0.016), (0.009, 0.013), 0.03, (0.45, 0.8))
-    # Elbow: broken rings round it and chevrons in its crook.
-    sleeve += ring_strokes(rng, [0.425, 0.455], PS, (1, 2), (0.013, 0.017), (0.007, 0.01), 0.03, (0.3, 0.5))
-    crook = math.pi / 2 * R_SLEEVE
-    for k in range(2):
-        vc = 0.47 + 0.028 * k
-        for sgn in (-1, 1):
-            sleeve.append(Stroke((crook, vc), (crook + sgn * rng.uniform(0.06, 0.08), vc - rng.uniform(0.02, 0.03)), 0.013, rng.uniform(0.007, 0.009), 'fold', 0.0, PS))
-    # Under the upper arm: long twisting folds from the armpit out along the sleeve.
-    under = math.pi * R_SLEEVE
-    for k in range(3):
-        u = under + rng.uniform(-0.07, 0.07)
-        v0 = rng.uniform(0.2, 0.25)
-        sleeve.append(Stroke((u, v0), (u + rng.uniform(0.05, 0.1), v0 + rng.uniform(0.12, 0.17)), rng.uniform(0.014, 0.018), rng.uniform(0.008, 0.011), 'fold', rng.uniform(-0.015, 0.015), PS))
-    torso = []
-    # From each armpit, folds fanning down across the chest and the back.
-    for side in (0.0, math.pi * R_TORSO):
-        for sgn in (-1, 1):
-            for k in range(2):
-                torso.append(Stroke((side + sgn * 0.02, 1.35 - 0.025 * k), (side + sgn * rng.uniform(0.11, 0.2), rng.uniform(1.14, 1.24)), rng.uniform(0.014, 0.018), rng.uniform(0.008, 0.011), 'ridge', sgn * rng.uniform(0.01, 0.025), P))
-    # Drape: long folds from the chest and the shoulder blades to the hem (clear of the zip).
-    for centre, n in ((front, 4), (back, 5)):
-        for k in range(n):
-            u = centre + (k - (n - 1) / 2) * 0.085 + rng.uniform(-0.015, 0.015)
-            if abs(u - front) < 0.04:
-                u += 0.045
-            torso.append(Stroke((u, rng.uniform(1.12, 1.2)), (u + rng.uniform(-0.03, 0.03), 0.86), rng.uniform(0.016, 0.022), rng.uniform(0.008, 0.012), 'ridge', rng.uniform(-0.015, 0.015), P))
-    hem = []
-    # The hem hangs in soft cones between the drawcord gathers, so its edge waves.
-    for k in range(14):
-        u = (k + rng.uniform(-0.25, 0.25)) * P / 14
-        hem.append(Stroke((u, 0.025), (u + rng.uniform(-0.01, 0.01), rng.uniform(0.12, 0.18)), rng.uniform(0.014, 0.019), rng.uniform(0.009, 0.014), 'ridge', 0.0, P))
-    return {'sleeve': sleeve, 'torso': torso, 'hem': hem}
-
-
-MESH_JACKET = _mesh_jacket_strokes()
-
-
-def mesh_sum(strokes, u, v, only, gain=1.0):
-    h = np.zeros(len(u))
-    for s in strokes:
-        s.eval(u, v, h, gain, 1.15, only)
-    return h
-
-
 def jacket(p, fine):
+    """The jacket's designed details (hem band, storm flap, pockets, hood seam) and the hood and
+    collar crumples; its folds come from the cloth simulation (cloth_sim.py)."""
     torso, sleeve, collar, hood = jacket_regions(p)
     S = JACKET_STROKES
-    th = theta_round(p, 0.0, TORSO_Z)
-    u = th * R_TORSO
     y = p[:, 1]
     a = y - jacket_hem(p)
-    ths = np.mod(np.arctan2(p[:, 2] - ARM_Z, p[:, 1] - ARM_Y), TAU)
-    s = np.abs(p[:, 0])
-    tw = torso > 0.01
-    sw = sleeve > 0.01
-    h = torso * (sum_strokes(S['hem'], u, a, fine, tw) + sum_strokes(S['torso'], u, y, fine, tw))
-    h += sleeve * sum_strokes(S['sleeve'], ths * R_SLEEVE, s, fine, sw)
-    h += hood * sum_strokes(S['hood'], p[:, 0], y, fine, hood > 0.01)
+    h = hood * sum_strokes(S['hood'], p[:, 0], y, fine, hood > 0.01)
     thc = theta_round(p, 0.0, -0.03)
     h += collar * sum_strokes(S['collar'], thc * R_COLLAR, y, fine, collar > 0.01)
     if not fine:
-        M = MESH_JACKET
-        h += torso * (mesh_sum(M['torso'], u, y, tw, 1.6) + mesh_sum(M['hem'], u, a, tw, 1.6))
-        h += sleeve * mesh_sum(M['sleeve'], ths * R_SLEEVE, s, sw, 1.6)
         return h
     # Hem band with its welt, the zip's storm flap, pockets, the hood's seam and rim.
     hem_band = band(a, -0.02, 0.003, 0.028, 0.033) + 0.7 * crease(a - 0.0305, 0.0028)
@@ -363,75 +247,21 @@ def jacket(p, fine):
 
 # ---------------------------------------------------------------- pants
 
-def _leg_strokes(seed):
-    rng = np.random.default_rng(seed)
-    P = TAU * R_LEG
-    front = math.pi / 2 * R_LEG
-    inner = math.pi * R_LEG
-    back = 1.5 * math.pi * R_LEG
-    st = []
-    # Stacked over the boot: broken, tilted rings, bigger low down, joined by short diagonals.
-    vs = 0.135 + np.cumsum(rng.uniform(0.024, 0.036, 7)) - 0.024
-    st += ring_strokes(rng, list(vs[vs < 0.34]), P, (2, 3), (0.013, 0.02), (0.0045, 0.0075), 0.035, (0.25, 0.45))
-    st += scatter(rng, 6, (0, P), (0.15, 0.3), (0.6, 1.2), (0.03, 0.05), (0.008, 0.012), (0.0025, 0.0035), P)
-    # Above and behind the knee.
-    st += scatter(rng, 5, (front - 0.06, front + 0.06), (0.46, 0.6), (-0.35, 0.35), (0.05, 0.11), (0.01, 0.015), (0.0025, 0.004), P)
-    for k in range(3):
-        vc = 0.505 + 0.022 * k
-        for sgn in (-1, 1):
-            st.append(Stroke((back, vc), (back + sgn * rng.uniform(0.045, 0.07), vc + rng.uniform(0.01, 0.022)), rng.uniform(0.008, 0.011), rng.uniform(0.002, 0.003), 'fold', 0.0, P))
-    # Dragging from the crotch down the inside of the thigh.
-    for k in range(3):
-        u0 = inner + rng.uniform(-0.03, 0.03)
-        st.append(Stroke((u0, 0.755), (u0 - rng.uniform(0.04, 0.1), rng.uniform(0.6, 0.66)), rng.uniform(0.012, 0.016), rng.uniform(0.0022, 0.0032), 'fold', rng.uniform(-0.01, 0.01), P))
-    # Long folds down the thigh.
-    st += scatter(rng, 4, (0, P), (0.66, 0.76), (1.35, 1.8), (0.1, 0.16), (0.014, 0.022), (0.002, 0.003), P)
-    return st
-
-
-LEG_STROKES = {1: _leg_strokes(21), -1: _leg_strokes(22)}
-
-
-def _mesh_leg_strokes(seed):
-    """Deep folds for the game mesh: the stack over the boot, and folds across the front of the
-    knee and behind it."""
-    rng = np.random.default_rng(seed)
-    P = TAU * R_LEG
-    front = math.pi / 2 * R_LEG
-    back = 1.5 * math.pi * R_LEG
-    st = ring_strokes(rng, [0.15, 0.185, 0.22, 0.26, 0.30], P, (2, 3), (0.013, 0.018), (0.009, 0.014), 0.04, (0.25, 0.45))
-    for k in range(3):
-        vc = 0.47 + 0.035 * k + rng.uniform(-0.006, 0.006)
-        st.append(Stroke((front - rng.uniform(0.05, 0.08), vc - 0.01), (front + rng.uniform(0.05, 0.08), vc + 0.01), rng.uniform(0.012, 0.016), rng.uniform(0.007, 0.01), 'fold', rng.uniform(-0.01, 0.01), P))
-    for k in range(2):
-        vc = 0.5 + 0.03 * k
-        for sgn in (-1, 1):
-            st.append(Stroke((back, vc), (back + sgn * rng.uniform(0.06, 0.08), vc + rng.uniform(0.015, 0.025)), 0.013, rng.uniform(0.007, 0.009), 'fold', 0.0, P))
-    # No deep folds on the upper thigh: with the hip flexed it rises into the jacket's hem.
-    return st
-
-
-MESH_LEG = {1: _mesh_leg_strokes(41), -1: _mesh_leg_strokes(42)}
-
-
 def pants(p, fine, centres):
+    """The pants' designed details (cargo pocket and flap, hem band); their folds come from the cloth
+    simulation (cloth_sim.py)."""
     sx = np.where(p[:, 0] >= 0, 1.0, -1.0)
     cx, cz = centres(p[:, 1])
     th = np.mod(np.arctan2(p[:, 2] - cz, (p[:, 0] - sx * cx) * sx), TAU)
-    u = th * R_LEG
     y = p[:, 1]
     legs = 1 - sstep(0.72, 0.8, y)
     h = np.zeros(len(p))
-    for side in (1, -1):
-        h += legs * sum_strokes(LEG_STROKES[side], u, y, fine, (sx == side) & (legs > 0.01))
     # Cargo pocket on the outside of each thigh, its flap on top.
     pu = (th - 0.22) * R_LEG * 1.2
     pu = np.where(th > math.pi, pu - TAU * R_LEG * 1.2, pu)
     cargo = box_sd(pu, y, 0.0, 0.625, 0.055, 0.075, 0.0)
     flap = box_sd(pu, y, 0.0, 0.69, 0.058, 0.017, 0.0)
     if not fine:
-        for side in (1, -1):
-            h += legs * mesh_sum(MESH_LEG[side], u, y, (sx == side) & (legs > 0.01), 1.3)
         # The pocket and its flap stand off the leg in the mesh, so they read at a distance.
         return h + legs * (0.006 * plateau(cargo, 0.008) + 0.003 * plateau(flap, 0.004))
     a = y - pants_hem(p)

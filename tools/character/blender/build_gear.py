@@ -43,6 +43,23 @@ import hand_gear  # noqa: E402
 import head_gear  # noqa: E402
 
 
+# Triangle caps (the game build's own simplify takes little more off a decimated piece) for
+# the pieces modelled finer than the rider's 30k-triangle budget allows: the gloves' lofted fingers
+# and the snowboard boots, whose lower half the pants' hem covers.
+GEAR_TRIS = {'glove_l': 2400, 'glove_r': 2400, 'boot_l': 2900, 'boot_r': 2900}
+
+
+def decimate_tris(obj, tris):
+    have = g.triangles(obj)
+    if have <= tris:
+        return
+    m = obj.modifiers.new('decimate', 'DECIMATE')
+    m.ratio = tris / have
+    m.use_collapse_triangulate = True
+    g.apply_all(obj)
+    print('GEAR %-12s decimated %d -> %d triangles' % (obj.name, have, g.triangles(obj)))
+
+
 def main():
     argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
     if len(argv) < 2:
@@ -90,6 +107,8 @@ def main():
     for o in gear:
         g.activate(o)
         bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+        if o.name in GEAR_TRIS:
+            decimate_tris(o, GEAR_TRIS[o.name])
     if bake:
         # Gear for the two disciplines shares bind space, so each set is baked with only its own
         # neighbours and the dressed body visible; the board and bindings (board frame) by themselves.
@@ -98,7 +117,7 @@ def main():
         board_set = [by[n] for n in ('boot_l', 'boot_r', 'highback_lead', 'highback_rear')]
         ski_set = [by[n] for n in ('skiboot_l', 'skiboot_r', 'ski_l', 'ski_r', 'pole_l', 'pole_r')]
         dressed = [body] + clothes
-        g.bake_ao(clothes, [body] + common + [by['boot_l'], by['boot_r']], 0.08)
+        g.bake_ao(clothes, [body] + common + [by['boot_l'], by['boot_r']], 0.08, samples=384)
         g.bake_ao(common + board_set, dressed, 0.06)
         g.bake_ao(ski_set, dressed, 0.06)
         g.bake_ao([by[n] for n in ('board', 'binding_lead', 'binding_rear')], [], 0.05)

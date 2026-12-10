@@ -7,15 +7,16 @@
 
 export const PALETTE = {
   /** Jacket body and sleeves. */
-  jacket: '#22409a',
+  jacket: '#2a4a94',
   /** Jacket yoke, hood, cuffs and hem band. */
-  yoke: '#1f2a58',
+  yoke: '#1c2650',
   /** Zip tape, piping, drawcord ends, glove tabs, goggle strap, ratchets and the board's graphic. */
   accent: '#c8f03c',
   /** Pants: a mid charcoal, light enough that their folds and panels read in shade. */
-  pants: '#b09a72',
-  /** The pants' articulated knee panels and cargo pockets: a darker second tone. */
-  pantsPanel: '#a28c64',
+  pants: '#b19b73',
+  /** The pants' articulated knee panels and cargo-pocket flaps: the second tone, a clearly darker
+   * olive-brown, so the pants read as two-tone cut-and-sewn panels from the chase camera. */
+  pantsPanel: '#7f6d4d',
   /** The pants' scuff guard over the boots. */
   scuff: '#5e503c',
   /** Beanie knit: the warm hue against the cobalt, so the head is the figure's focal point. */
@@ -24,6 +25,8 @@ export const PALETTE = {
   gaiter: '#232b4a',
   /** Gloves, boots and binding plastics. */
   dark: '#1d1f23',
+  /** The gloves' leather palm and finger fronts: a lighter grey than the shell, so the hands read as two-tone gloves (a tan read as bare skin at the chase camera). */
+  leather: '#5a5d63',
   /** Mirror lens coating: deep at the top of the lens, running into lensLow at the bottom. */
   lens: '#c8240a',
   lensLow: '#ffb21a',

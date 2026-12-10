@@ -12,8 +12,8 @@
 import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { NodeIO } from '@gltf-transform/core';
-import { Vector3 } from 'three';
-import { STANCE } from '../../src/character/animator.ts';
+import { Quaternion, Vector3 } from 'three';
+import { RiderAnimator, STANCE } from '../../src/character/animator.ts';
 import { BOARD } from '../../src/character/board.ts';
 import { exposedBodyIndex } from '../../src/character/outfit.ts';
 import { jointPositions, slimBody } from '../../src/character/physique.ts';
@@ -21,7 +21,7 @@ import { Rig } from '../../src/character/rig.ts';
 import { buildRider } from '../../src/character/riderBuild.ts';
 import { gripFrame, POLE, SKI } from '../../src/character/skiAnimator.ts';
 import { FACE_OPEN, skinVisible } from '../../src/character/wardrobe.ts';
-import { PHYS, SKI_PHYS } from '../../src/physics/physics.ts';
+import { createRider, PHYS, SKI_PHYS } from '../../src/physics/physics.ts';
 import { loadRiderFixture } from '../../tests/unit/riderFixture.ts';
 
 const out = process.argv[2];
@@ -69,6 +69,41 @@ for (const s of ['l', 'r'] as const) {
   grips[s] = { grip: vec(g.grip), shaft: vec(g.shaft), finger: vec(g.finger) };
 }
 
+/**
+ * The riding stance the cloth is simulated in (tools/character/blender/cloth_sim.py): the snowboard
+ * animator played for 1.5 s on the studio's 0.3 rad slope, rolling straight at 8 m/s, so its springs and
+ * blends settle. Each bone's model-space pose (the rider root's frame: world axes, y up) as position
+ * and rotation; its bind pose is `joints` and the skeleton's own. The clothes are draped in this pose,
+ * where the rider spends most of a run, so the folds they keep are the ones a rider in this stance makes.
+ */
+function ridePose(): Record<string, { p: number[]; q: number[]; bindQ: number[] }> {
+  const poseBones = bones.map((b) => b.clone(false));
+  poseBones.forEach((b, i) => {
+    const p = rig.parent[i] ?? -1;
+    if (p >= 0) poseBones[p]?.add(b);
+  });
+  const poseRig = new Rig(poseBones);
+  const build = buildRider(body, 'snowboard');
+  const anim = new RiderAnimator(poseRig, build.soles);
+  const slope = 0.3;
+  const s = createRider(0, 0, 0, 0, 'snowboard');
+  const speed = 8;
+  s.vel.x = Math.cos(slope) * speed;
+  s.vel.y = -Math.sin(slope) * speed;
+  s.normal = { x: Math.sin(slope), y: Math.cos(slope), z: 0 };
+  const normal = new Vector3(s.normal.x, s.normal.y, s.normal.z);
+  const ground = { heightAt: (x: number) => -Math.tan(slope) * x };
+  for (let f = 0; f < 90; f++) {
+    anim.tilt.update(s, 1 / 60);
+    anim.update(s, normal, 1 / 60, ground, 3);
+  }
+  const out: Record<string, { p: number[]; q: number[]; bindQ: number[] }> = {};
+  poseRig.bones.forEach((b, i) => {
+    out[b.name] = { p: vec(poseRig.modelP[i] as Vector3), q: round((poseRig.modelQ[i] as Quaternion).toArray(), 1e7), bindQ: round((poseRig.bindQ[i] as Quaternion).toArray(), 1e7) };
+  });
+  return out;
+}
+
 const reference = {
   note: 'Bind space: metres, y up, facing +z, left hand +x. Built by tools/character/export-gear-reference.ts.',
   joints,
@@ -94,6 +129,7 @@ const reference = {
   board: { ...BOARD, sidecutRadius: PHYS.sidecutRadius },
   ski: { ...SKI, sidecut: SKI_PHYS.sidecutRadius },
   pole: POLE,
+  ridePose: ridePose(),
 };
 writeFileSync(out, JSON.stringify(reference));
 console.log(`wrote ${out}: ${Object.keys(joints).length} joints, ${body.positions.length / 3} body vertices, ${reference.face.length / 3} face triangles; ${skinPath}`);
