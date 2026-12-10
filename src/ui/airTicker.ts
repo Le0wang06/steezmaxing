@@ -26,10 +26,15 @@ export interface AirTick {
 
 const FLIP_WORDS = ['', 'FLIP', 'DOUBLE', 'TRIPLE', 'QUAD'] as const;
 
-/** Completed half turns: `spinDone` from the rider when the physics gives it, else the readout's degrees. */
+/**
+ * Completed half turns. While the spin is still turning, the half turns passed so far (floor). Once the physics says
+ * the spin has stopped (`RiderState.spinDone`, true on the half turn a plan committed to), the nearest half turn,
+ * which is how the landing names it, so a spin that settled a few degrees short of 360 has earned its 360 pill.
+ */
 export function halfTurns(spinDeg: number, spinDone?: unknown): number {
-  if (typeof spinDone === 'number' && Number.isFinite(spinDone) && spinDone >= 0) return Math.floor(spinDone);
-  return Number.isFinite(spinDeg) ? Math.floor(Math.abs(spinDeg) / 180) : 0;
+  if (!Number.isFinite(spinDeg)) return 0;
+  const half = Math.abs(spinDeg) / 180;
+  return spinDone === true ? Math.round(half) : Math.floor(half);
 }
 
 export class AirTicker {
@@ -42,7 +47,7 @@ export class AirTicker {
 
   /**
    * Reads one frame of the readout and returns the ticks it completed (a reused array, valid until the
-   * next call). `spinDone` is the rider's completed half-turn count when the physics provides it.
+   * next call). `spinDone` is the rider's `spinDone` flag (the spin has stopped), when the rider has it.
    */
   observe(r: AirReadout, spinDone?: unknown): readonly AirTick[] {
     this.out.length = 0;

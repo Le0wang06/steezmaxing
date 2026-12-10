@@ -348,6 +348,57 @@ describe('fun/tricks scoring: grabs, NEW, the perfect chain and the longer combo
     expect(s.handle(perfect(900))?.perfectChain).toBe(1);
   });
 
+  it('pays +500 x the chain on a perfect landing, in the points and on the callout', () => {
+    const s = new TrickScorer();
+    s.rider = () => NATURAL;
+    expect(SCORING.perfectBonus).toBe(500);
+    // Every spin is a different trick, so each is NEW (+300): what is left over the trick's own points is the bonus.
+    const paid = [180, 360, 540, 720, 900, 1080, 1260].map((d) => {
+      const e = land({ spinDeg: d, spinSignedDeg: d, offsetDeg: 2 });
+      const own = scoreTrick(e, nameTrick(e, NATURAL)).points + SCORING.newTrickBonus;
+      const call = s.handle(e);
+      return { chain: call?.perfectChain, bonus: call?.perfectBonus, extra: (call?.points ?? 0) - own };
+    });
+    expect(paid.map((p) => p.chain)).toEqual([1, 2, 3, 4, 5, 5, 5]);
+    expect(paid.map((p) => p.bonus)).toEqual([500, 1000, 1500, 2000, 2500, 2500, 2500]);
+    expect(paid.map((p) => p.extra)).toEqual([500, 1000, 1500, 2000, 2500, 2500, 2500]);
+  });
+
+  it("cuts the bonus by the repeat factor, so a spammed trick landed perfectly still earns less each time", () => {
+    const s = new TrickScorer();
+    s.rider = () => NATURAL;
+    const spin = () => land({ spinDeg: 360, spinSignedDeg: 360, offsetDeg: 2 });
+    const bonuses = [0, 1, 2].map(() => s.handle(spin())?.perfectBonus ?? 0);
+    // Chain 1, 2, 3 x variety 1, 0.7, 0.49.
+    expect(bonuses).toEqual([500, Math.round(1000 * 0.7), Math.round(1500 * 0.49)]);
+  });
+
+  it("adds the bonus to the run score and the breakdown, and keeps the popup's points the trick's own", () => {
+    const s = new TrickScorer();
+    s.rider = () => NATURAL;
+    const e = land({ spinDeg: 360, spinSignedDeg: 360, offsetDeg: 2 });
+    const own = scoreTrick(e, nameTrick(e, NATURAL)).points + SCORING.newTrickBonus;
+    const call = s.handle(e);
+    expect(call?.points).toBe(own + 500);
+    expect(s.score).toBe(own + 500);
+    expect(call?.detail).toContain('perfect +500');
+    expect(call?.text).toContain(`+${own.toLocaleString('en-US')} ·`);
+  });
+
+  it('pays no bonus, and sets no perfectBonus, on a clean or sketchy landing; the chain then starts again', () => {
+    const s = new TrickScorer();
+    s.rider = () => NATURAL;
+    s.handle(land({ spinDeg: 180, spinSignedDeg: 180, offsetDeg: 2 }));
+    const clean = s.handle(land({ spinDeg: 360, spinSignedDeg: 360, offsetDeg: 14 }));
+    const sketchy = s.handle(land({ spinDeg: 540, spinSignedDeg: 540, clean: false }));
+    expect(clean?.grade).toBe('clean');
+    expect(clean).not.toHaveProperty('perfectBonus');
+    expect(clean?.detail).not.toContain('perfect');
+    expect(sketchy?.grade).toBe('sketchy');
+    expect(sketchy).not.toHaveProperty('perfectBonus');
+    expect(s.handle(land({ spinDeg: 720, spinSignedDeg: 720, offsetDeg: 2 }))?.perfectBonus).toBe(500);
+  });
+
   it('writes the grade, the perfect chain and NEW onto the land event for the HUD', () => {
     const s = new TrickScorer();
     s.rider = () => NATURAL;

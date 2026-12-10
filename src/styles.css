@@ -1801,21 +1801,12 @@ body[data-globe='open']::after {
   transform: scaleX(0);
 }
 
-.air-foot {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 12px;
-  margin-top: 6px;
-}
-
-.air-points {
-  font-size: 20px;
-  font-weight: 780;
-  color: var(--accent);
+.air-cue:empty {
+  display: none;
 }
 
 .air-cue {
+  margin-top: 6px;
   font-size: 13px;
   font-weight: 750;
   letter-spacing: 0.05em;

@@ -14,12 +14,13 @@
 // Callouts and pills fade on game time (not CSS animations), so they behave the same in play and in
 // frame-by-frame recordings, and slow down with the slow-motion. Text only changes when its value does.
 //
-// Fields other systems may add, read defensively (absent, the HUD works the answer out itself):
-//   Callout.perfectChain: number  perfect landings in a row, this one included. Absent, the HUD counts them,
-//                                 and shows no "+500·n" bonus, since only a scorer that counts pays one.
-//   Callout.perfectBonus: number  the bonus actually paid, when it is not 500·n.
+// The scorer's word comes first; each field is optional, and absent the HUD works the answer out itself:
+//   Callout.perfectChain: number  perfect landings in a row, this one included. Absent, the HUD counts them.
+//   Callout.perfectBonus: number  the bonus the landing paid (SCORING.perfectBonus x the chain), already in
+//                                 Callout.points. Only a perfect landing has one, and only then the pill shows "+X".
 //   Callout.isNew: boolean        first landing of this trick this run (else: a name not landed yet this run).
-//   RiderState.spinDone: number   completed half turns (else floor(spin / 180)).
+//   RiderState.spinDone: boolean  the spin has stopped: the half turns then count to the nearest one, as the
+//                                 landing names it, else floor(spin / 180) (airTicker.halfTurns).
 
 import type { Callout } from '../gameplay/tricks.ts';
 import type { GateState, RunMode } from '../gameplay/run.ts';
@@ -34,8 +35,6 @@ const CALLOUT_SECONDS = 2.2;
 /** A landing or a bail stays up longer: the grade word or the banked line needs reading time. */
 const LANDING_SECONDS = 2.9;
 const MAX_CALLOUTS = 3;
-/** The perfect-chain bonus per perfect landing in a row, as the pill reads it ("+500·n"). */
-const PERFECT_BONUS_PER = 500;
 /** Pills in the air: how many at once, and how long each stays (game seconds). */
 const MAX_PILLS = 5;
 const PILL_SECONDS = 1.6;
@@ -75,16 +74,20 @@ export function parsePopup(text: string): PopupParts | null {
   return { grade: m[1] ?? '', name: m[2] ?? '', points: m[3] ?? '', style: m[4] ?? '' };
 }
 
-/** A number field another system may add, or null when absent or not a finite number. */
-export function optionalNumber(o: object, key: string): number | null {
-  const v = (o as Record<string, unknown>)[key];
-  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+/**
+ * The perfect-landing pill's numbers: the chain from the scorer when the callout carries it (else `counted`, the
+ * HUD's own count of perfect landings in a row, plus this one), and the bonus the scorer paid (null when it paid none,
+ * so no "+X" is made up).
+ */
+export function perfectPillOf(c: Pick<Callout, 'perfectChain' | 'perfectBonus'>, counted: number): { chain: number; bonus: number | null } {
+  const chain = c.perfectChain !== undefined && c.perfectChain > 0 ? Math.round(c.perfectChain) : counted + 1;
+  return { chain, bonus: c.perfectBonus !== undefined && c.perfectBonus > 0 ? c.perfectBonus : null };
 }
 
-/** A boolean field another system may add, or null when absent. */
-export function optionalBoolean(o: object, key: string): boolean | null {
-  const v = (o as Record<string, unknown>)[key];
-  return typeof v === 'boolean' ? v : null;
+/** NEW on a landing callout: the scorer's word when it gives one, else a trick name not landed yet this run. */
+export function isNewCallout(c: Pick<Callout, 'trick' | 'grade' | 'isNew'>, landed: ReadonlySet<string>): boolean {
+  if (c.trick === undefined || c.grade === undefined) return false;
+  return c.isNew ?? !landed.has(c.trick);
 }
 
 /** What a crash cost and kept, for the line under its callout. */
@@ -363,8 +366,7 @@ export class Hud {
       part('span', 'ct-style', text, `STYLE ${parts.style}`);
     } else text.textContent = c.text;
     // NEW: the scorer's word when it gives one, else a trick name not landed yet this run.
-    const fresh = c.trick !== undefined && c.grade !== undefined && (optionalBoolean(c, 'isNew') ?? !this.landed.has(c.trick));
-    if (fresh) part('span', 'ct-new', text, 'NEW');
+    if (isNewCallout(c, this.landed)) part('span', 'ct-new', text, 'NEW');
     if (c.trick !== undefined) this.landed.add(c.trick);
     part('div', 'callout-detail', node, c.detail);
     // The grade word, after a clean or perfect landing (a sketchy one has earned no fanfare).
@@ -386,17 +388,15 @@ export class Hud {
     while (this.live.length > MAX_CALLOUTS) this.live.shift()?.node.remove();
   }
 
-  /** "PERFECT LANDING ×n +500·n": n from the scorer when it counts the chain, else counted here (then no bonus shown). */
+  /** "PERFECT LANDING ×n +X": n and X from the scorer (n counted here when it gives none, X shown only when it paid one). */
   private perfectPill(c: Callout): HTMLElement {
-    const scored = optionalNumber(c, 'perfectChain');
-    this.perfectRun = scored !== null ? Math.max(1, Math.round(scored)) : this.perfectRun + 1;
-    const n = this.perfectRun;
-    const bonus = optionalNumber(c, 'perfectBonus') ?? (scored !== null ? PERFECT_BONUS_PER * n : null);
+    const { chain: n, bonus } = perfectPillOf(c, this.perfectRun);
+    this.perfectRun = n;
     const pill = document.createElement('div');
     pill.className = 'callout-pill';
     pill.dataset['chain'] = String(Math.min(n, 5));
     part('span', '', pill, `PERFECT LANDING ×${n}`);
-    if (bonus !== null && bonus > 0) part('b', '', pill, `+${fmt(bonus)}`);
+    if (bonus !== null) part('b', '', pill, `+${fmt(bonus)}`);
     return pill;
   }
 
@@ -436,7 +436,7 @@ export class Hud {
     const dt = Number.isFinite(this.lastLiveTime) && time >= this.lastLiveTime ? time - this.lastLiveTime : 0;
     this.lastLiveTime = time;
     const a = airReadout(r, r.discipline, this.readout);
-    for (const t of this.ticker.observe(a, optionalNumber(r, 'spinDone') ?? undefined)) {
+    for (const t of this.ticker.observe(a, r.spinDone)) {
       if (t.kind === 'grab') this.grabPill.dataset['pulse'] = String(t.count % 2);
       else this.addPill(t.label, t.points, t.kind, time);
       AudioEngine.current?.tick(t.kind, t.count);

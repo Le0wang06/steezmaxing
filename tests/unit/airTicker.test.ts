@@ -48,13 +48,21 @@ describe('AirTicker', () => {
     expect([...t.observe(air({ spinDeg: 190 }))].map((x) => x.label)).toEqual(['180']);
   });
 
-  it('uses spinDone from the physics when present, the degrees otherwise', () => {
+  it('uses spinDone from the physics when present: a settled spin counts to the nearest half turn', () => {
     expect(halfTurns(350)).toBe(1);
     expect(halfTurns(-370)).toBe(2);
-    expect(halfTurns(350, 2)).toBe(2);
+    // Still turning (false) or no flag: the half turns passed so far. Stopped (true): the half turn it settled on.
+    expect(halfTurns(350, false)).toBe(1);
+    expect(halfTurns(350, true)).toBe(2);
+    expect(halfTurns(-350, true)).toBe(2);
+    expect(halfTurns(80, true)).toBe(0);
+    expect(halfTurns(0, true)).toBe(0);
+    // Anything that is not the physics' boolean is ignored.
     expect(halfTurns(350, 'x')).toBe(1);
-    expect(halfTurns(Number.NaN)).toBe(0);
+    expect(halfTurns(350, 2)).toBe(1);
+    expect(halfTurns(Number.NaN, true)).toBe(0);
     const t = new AirTicker();
-    expect([...t.observe(air({ spinDeg: 100 }), 1)].map((x) => x.label)).toEqual(['180']);
+    expect([...t.observe(air({ spinDeg: 350 }), false)].map((x) => x.label)).toEqual(['180']);
+    expect([...t.observe(air({ spinDeg: 352 }), true)].map((x) => x.label)).toEqual(['360']);
   });
 });

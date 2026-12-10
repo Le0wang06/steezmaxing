@@ -25,6 +25,11 @@ export interface Callout {
   readonly perfectChain?: number;
   /** An air trick only: the first landing of this trick's name this run; it paid SCORING.newTrickBonus and the line says NEW. */
   readonly isNew?: boolean;
+  /**
+   * An air trick landed perfectly only: the chain bonus the landing paid, SCORING.perfectBonus x perfectChain (x the trick's variety factor, so 1 for a fresh trick). It is
+   * already in `points`; the HUD shows it as "PERFECT LANDING xn +bonus". Absent on any other landing.
+   */
+  readonly perfectBonus?: number;
 }
 
 /** Perfect: lined up and soft. Clean: a safe landing. Sketchy: the board was across the line or the body off. */
@@ -93,6 +98,8 @@ export const SCORING = {
   perfectMaxImpact: 10.2,
   /** The perfect-landing streak shown to the player counts up to this (x1 to x5). */
   perfectChainMax: 5,
+  /** Each perfect landing in a row pays this x its place in the streak (+500, +1,000 ... +2,500 for a fresh trick), after every factor but variety. */
+  perfectBonus: 500,
   /** Landing factors: clean and soft, clean but hard, sketchy, sketchy and hard. */
   cleanLanding: 1.5,
   hardCleanLanding: 1.2,
@@ -323,7 +330,7 @@ export function popupLine(grade: LandingGrade, name: string, score: TrickScore, 
 }
 
 /** The breakdown under it: "spin 700 · grab 250 · air 80 · landing ×1.8 · style ×1.1 · new +300 · 1.4 s". */
-export function breakdownLine(score: TrickScore, airTime: number, hard: boolean, isNew = false): string {
+export function breakdownLine(score: TrickScore, airTime: number, hard: boolean, isNew = false, perfectBonus = 0): string {
   const parts: string[] = [];
   if (score.rotation > 0) parts.push(`spin ${score.rotation.toLocaleString('en-US')}`);
   if (score.grab > 0) parts.push(`grab ${score.grab}`);
@@ -334,6 +341,7 @@ export function breakdownLine(score: TrickScore, airTime: number, hard: boolean,
   if (score.variety !== 1) parts.push(`repeat ${times(score.variety)}`);
   if (score.mode !== 1) parts.push(`manual ${times(score.mode)}`);
   if (isNew) parts.push(`new +${SCORING.newTrickBonus}`);
+  if (perfectBonus > 0) parts.push(`perfect +${perfectBonus.toLocaleString('en-US')}`);
   parts.push(`${airTime.toFixed(1)} s`);
   return parts.join(' · ');
 }
@@ -402,7 +410,10 @@ export class TrickScorer {
         const { grade } = score;
         this.perfects = grade === 'perfect' ? Math.min(SCORING.perfectChainMax, this.perfects + 1) : 0;
         const perfectChain = this.perfects;
-        const points = score.points + (isNew ? SCORING.newTrickBonus : 0);
+        // A perfect landing pays perfectBonus x its place in the streak on top of the trick, after every factor but
+        // variety: a repeated trick pays a smaller bonus too, so a perfect-landed spam still earns less than fresh tricks.
+        const perfectBonus = grade === 'perfect' ? Math.round(SCORING.perfectBonus * perfectChain * score.variety) : 0;
+        const points = score.points + (isNew ? SCORING.newTrickBonus : 0) + perfectBonus;
         this.score += points;
         this.best = Math.max(this.best, this.score);
         // The same facts on the event itself, for whatever reads the step's events after the scorer (docs/GAMEPLAY.md).
@@ -411,13 +422,14 @@ export class TrickScorer {
         event.isNew = isNew;
         return {
           text: popupLine(grade, trick.name, score, isNew),
-          detail: breakdownLine(score, event.airTime, event.hard === true, isNew),
+          detail: breakdownLine(score, event.airTime, event.hard === true, isNew, perfectBonus),
           trick: trick.name,
           points,
           tone: event.clean ? 'good' : 'info',
           grade,
           perfectChain,
           isNew,
+          ...(perfectBonus > 0 ? { perfectBonus } : {}),
         };
       }
       case 'crash': {

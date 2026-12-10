@@ -211,8 +211,14 @@ new +300 · 1.4 s`. The full name rides on `Callout.trick`; the run keeps it as 
 trick.
 
 **The perfect chain.** The scorer counts perfect landings in a row, 1 to 5 (held at 5); a clean or sketchy
-landing or a wipeout starts it again. For the HUD and the game feel, each air trick's `Callout` carries
-`grade`, `perfectChain` (1 to 5, or 0 when this landing was not perfect) and `isNew`, and the scorer writes
+landing or a wipeout starts it again. A perfect landing also pays a bonus of `SCORING.perfectBonus` (500) x its
+place in the chain (+500, +1,000 ... +2,500 for a fresh trick), after every factor but variety (a repeated trick's
+bonus is cut by the same repeat factor, so landing the same spin perfectly over and over still earns less than
+landing fresh tricks) and on top of the new-trick bonus; it is in
+`Callout.points` (so the combo multiplies it) and in `Callout.perfectBonus`, which the HUD shows as
+"PERFECT LANDING x2 +1,000". The popup line keeps the trick's own points; the breakdown adds `perfect +1,000`.
+For the HUD and the game feel, each air trick's `Callout` carries
+`grade`, `perfectChain` (1 to 5, or 0 when this landing was not perfect), `isNew` and, when perfect, `perfectBonus`, and the scorer writes
 the same three onto the land event itself (`grade`, `perfectChain`, `isNew` on the `land` `RiderEvent`) as
 `GameSim.step` hands it on, so anything reading the step's events sees them. A landing that is no trick (a
 hop with nothing in it) carries none.
@@ -263,10 +269,12 @@ only scrubs speed. The pop and pump fields (`pumped`, `popEnd`, `charge`) are no
 
 While the rider is in the air for at least 0.35 s, a card beside the rider shows the trick as it would be
 called if landed now (`nameTrick` on the rotation so far, rounded to half turns), the spin and flip in
-degrees, the grab and how long it has been held, what it would pay at a clean landing, and a cue: "Land
-it" (green) once the spin is within 32 degrees of a half turn and the flip within 40 of a whole turn and the
+degrees, the grab and how long it has been held, and a small coaching hint: "Land it" (green) once the spin is within 32 degrees of a half turn and the flip within 40 of a whole turn and the
 rotation has nearly stopped; under Auto and Assisted "for 720 + backflip" (the tier the rotation is going
-for) until then; "Finish the turn" while a flip or spin is off a landable angle with no plan.
+for) until then; "Finish the turn" while a flip or spin is off a landable angle with no plan. The card shows
+no points: the one running score readout in the air is the earning stack on the left (`src/ui/hud.ts` and
+`src/ui/airTicker.ts`: the running trick total, NEW, the combo timer and a pill per half turn, flip and grab
+step). The total there is the same `AirReadout.points`.
 
 While an ollie charges with a spin or flip wound up, the same card shows only the commitment: "Wind-up 720
 + backflip", growing a tier at a time as the key is held (docs/PHYSICS.md, "Trick control").

@@ -121,7 +121,11 @@ describe('style scoring: variety and spam', () => {
     for (let k = 1; k < points.length; k++) expect(points[k]).toBeLessThan(first);
     // 0.7 per repeat reaches the floor (0.15) at the sixth repeat.
     for (let k = 3; k <= 6; k++) expect(points[k]).toBeLessThan(points[k - 1] ?? 0);
-    expect(points[11]).toBeLessThanOrEqual(Math.ceil((first - SCORING.newTrickBonus) * SCORING.varietyFloor));
+    // These landings are perfect: the first paid the new-trick bonus and the x1 chain bonus on top of the trick, and the
+    // twelfth, at the floor, a chain-5 bonus scaled by the same variety factor as the trick.
+    const own = first - SCORING.newTrickBonus - SCORING.perfectBonus;
+    const floorBonus = Math.round(SCORING.perfectBonus * SCORING.perfectChainMax * SCORING.varietyFloor);
+    expect(points[11]).toBeLessThanOrEqual(Math.ceil(own * SCORING.varietyFloor) + floorBonus);
   });
 
   it('spamming one trick (or two in turn) scores far less than a varied line of the same tricks', () => {
