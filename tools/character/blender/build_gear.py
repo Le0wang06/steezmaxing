@@ -43,10 +43,13 @@ import hand_gear  # noqa: E402
 import head_gear  # noqa: E402
 
 
-# Triangle caps (the game build's own simplify takes little more off a decimated piece) for
-# the pieces modelled finer than the rider's 30k-triangle budget allows: the gloves' lofted fingers
-# and the snowboard boots, whose lower half the pants' hem covers.
-GEAR_TRIS = {'glove_l': 2400, 'glove_r': 2400, 'boot_l': 2900, 'boot_r': 2900}
+# Triangle caps (the game build's own simplify takes little more off a decimated piece) for the
+# snowboard boots, modelled finer than the rider's 30k-triangle budget allows; the pants' hem covers
+# their upper half. The gloves are not capped: decimating their 10-sided finger tubes left flat facets
+# (hand_gear.py spends fewer triangles on the gauntlet instead).
+GEAR_TRIS = {'boot_l': 2600, 'boot_r': 2600}
+# Each capped piece's hard-edge angle (degrees), as foot_gear.py shades it, re-applied after decimating.
+GEAR_SHARP = {'boot_l': 55, 'boot_r': 55}
 
 
 def decimate_tris(obj, tris):
@@ -57,6 +60,7 @@ def decimate_tris(obj, tris):
     m.ratio = tris / have
     m.use_collapse_triangulate = True
     g.apply_all(obj)
+    g.shade(obj, GEAR_SHARP[obj.name])
     print('GEAR %-12s decimated %d -> %d triangles' % (obj.name, have, g.triangles(obj)))
 
 

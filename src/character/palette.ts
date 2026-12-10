@@ -26,7 +26,7 @@ export const PALETTE = {
   /** Gloves, boots and binding plastics. */
   dark: '#1d1f23',
   /** The gloves' leather palm and finger fronts: a lighter grey than the shell, so the hands read as two-tone gloves (a tan read as bare skin at the chase camera). */
-  leather: '#5a5d63',
+  leather: '#474a50',
   /** Mirror lens coating: deep at the top of the lens, running into lensLow at the bottom. */
   lens: '#c8240a',
   lensLow: '#ffb21a',

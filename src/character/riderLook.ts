@@ -248,7 +248,7 @@ export function createFabricMaterial(envMap: Texture | null, foldHeight: Texture
       )
       .replace(
         '#include <begin_vertex>',
-        '#include <begin_vertex>\nvKind = floor(_cloth.w * 4.0 + 0.5);\nvAo = _cloth.x;\nvRest = position;\nvClothUv = uv;\n// The hem swings and flares out from the torso axis (x = 0, z = -0.02); the hood swings.\nvec3 flareDir = normalize(vec3(position.x, 0.0, position.z + 0.02) + vec3(0.0, 0.0, 1e-4));\ntransformed += _cloth.y * (uHem + uFlare * flareDir) + _cloth.z * uHood;\n// The front of the hem tents over each thigh (left at +x), blended across the zip.\ntransformed += _cloth.y * smoothstep(-0.07, 0.04, position.z) * mix(uTentR, uTentL, smoothstep(-0.05, 0.05, position.x));',
+        '#include <begin_vertex>\nvKind = floor(_cloth.w * 4.0 + 0.5);\nvAo = _cloth.x;\nvRest = position;\nvClothUv = uv;\n// The hem swings and flares out from the torso axis (x = 0, z = -0.02); the hood swings.\nvec3 flareDir = normalize(vec3(position.x, 0.0, position.z + 0.02) + vec3(0.0, 0.0, 1e-4));\ntransformed += _cloth.y * (uHem + uFlare * flareDir) + _cloth.z * uHood;\n// The front of the hem tents over each thigh (left at +x), blended across the zip. The tent reaches further\n// up the skirt than the swing (the square root of the hem weight): a thigh raised near level in a landing\n// presses the jacket 10 to 20 cm above the hem, where the swing weight is already small.\ntransformed += sqrt(_cloth.y) * smoothstep(-0.07, 0.04, position.z) * mix(uTentR, uTentL, smoothstep(-0.05, 0.05, position.x));',
       );
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${FABRIC_GLSL}`)
@@ -297,7 +297,7 @@ export function createFabricMaterial(envMap: Texture | null, foldHeight: Texture
       // part clearly and the figure reads as rounded forms rather than evenly lit blocks.
       .replace('#include <aomap_fragment>', `#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= mix(0.45, 1.0, vAo) * ${CLOTH_FILL.toFixed(2)};`);
   };
-  mat.customProgramCacheKey = () => 'rider-fabric-v8';
+  mat.customProgramCacheKey = () => 'rider-fabric-v9';
   return { material: mat, swing };
 }
 
