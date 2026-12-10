@@ -30,7 +30,7 @@ export interface NetworkGround extends TrailGround {
 
 /**
  * Lays the trails from (x, z), presses their shape into `ground` (whose first sample is global zoom-13 pixel
- * (gx0, gy0)), then lays the park on the shaped ground.
+ * (gx0, gy0)), then lays the park on the shaped ground, off the race course's centre line `race` (if any).
  */
 export function layTrailNetwork(
   ground: NetworkGround,
@@ -41,6 +41,7 @@ export function layTrailNetwork(
   z: number,
   plans: readonly TrailPlan[],
   bench = false,
+  race: ReadonlyArray<{ x: number; z: number }> = [],
 ): TrailNetwork {
   const t0 = performance.now();
   const trails: Trail[] = [];
@@ -51,7 +52,7 @@ export function layTrailNetwork(
   const shape = trailsShape(trails);
   applyShape(ground.heights, gx0, gy0, ground.size, ground.size, frame, shape);
   const course = trails[0];
-  const park = bench && course ? layBenchPark(ground, course) : layParkOn(ground, trails, TRAIL_POINT_M);
+  const park = bench && course ? layBenchPark(ground, course) : layParkOn(ground, trails, TRAIL_POINT_M, race);
   return { trails, shape, park, ms: performance.now() - t0 };
 }
 

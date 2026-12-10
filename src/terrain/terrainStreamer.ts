@@ -95,6 +95,7 @@ import { addTerrainStyle } from './terrainStyle.ts';
 import { createSkyGlow } from '../environment/skyGlow.ts';
 import { sceneUniforms } from '../rendering/sceneUniforms.ts';
 import { startAt } from '../geospatial/startSearch.ts';
+import { buildCourse } from '../gameplay/course.ts';
 import { MOUNTAINS } from '../geospatial/mountains.ts';
 import { loadMountainPackage } from '../geospatial/mountainPackageLoader.ts';
 import { packageLayout, type MountainPackage } from '../geospatial/mountainPackage.ts';
@@ -948,7 +949,10 @@ export class TerrainStreamer {
     const near = this.loadedNear;
     const bench = isBenchLayout(this.layout.lon, this.layout.lat);
     const { plans, source } = trailPlansFor(bench ? BENCH.id : (m?.id ?? null), near, x, z, runs);
-    const net = layTrailNetwork(near, this.layout.near.x0, this.layout.near.y0, this.shapeFrame(), x, z, plans, bench);
+    // The race course runs down the start's fall line, traced on the heights as they are before the shape is
+    // pressed in (as the game's start is): the park stays off its cleared corridor.
+    const race = buildCourse(startAt(near, x, z).fallLine.points)?.line ?? [];
+    const net = layTrailNetwork(near, this.layout.near.x0, this.layout.near.y0, this.shapeFrame(), x, z, plans, bench, race);
     this.network = net;
     this.stats.trailSource = source;
     // In order with every job after it: no bake or window is made without the shape.

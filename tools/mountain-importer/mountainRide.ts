@@ -2,7 +2,7 @@
 // autopilot on the real physics step, headless.
 
 import { Autopilot } from '../../src/physics/autopilot.ts';
-import { buildCourse, type Course } from '../../src/gameplay/course.ts';
+import { COURSE, buildCourse, type Course } from '../../src/gameplay/course.ts';
 import { NO_KICKERS, type KickerSet } from '../../src/environment/kickers.ts';
 import type { Discipline } from '../../src/core/discipline.ts';
 import { PHYS, speedOf } from '../../src/physics/physics.ts';
@@ -13,7 +13,7 @@ import type { Heightmap } from '../../src/terrain/heightmap.ts';
 import type { StartSpot } from '../../src/geospatial/startPoint.ts';
 
 /** Trees are cleared this far either side of a race course's centre line, metres (main.ts uses the same). */
-export const COURSE_CLEAR_HALF_WIDTH_M = 22;
+export const COURSE_CLEAR_HALF_WIDTH_M = COURSE.clearHalfWidthM;
 export const RIDE_LIMIT_S = 420;
 /** Standing still on the ground this long is a stuck rider, not a slow one. */
 export const STUCK_S = 25;

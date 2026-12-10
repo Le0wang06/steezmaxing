@@ -9,8 +9,15 @@
 // PARK.siteStepM where the run is straight enough for the whole jump and clear of every feature laid so far
 // (the runs all leave from the same start, so their first stretches are shared).
 //
+// The park keeps off the race course: the course's centre line (when given) is a line no feature may come
+// within COURSE.clearHalfWidthM + PARK.raceClearM of, footprint edge to line. The forest clearing there does
+// not clear the park (it stands inside its own run's corridor), so without this a table or box on a run
+// that shares ground with the fall line stood right in a racer's way. A site that is too close is skipped like
+// any other site that does not fit, and a size that finds no site anywhere is reported in Park.missing.
+//
 // Pure: works on any ground with heightAt (the shaped physics heightmap in the game, a synthetic slope in tests).
 
+import { COURSE } from '../gameplay/course.ts';
 import { BOX, type SnowFeature } from './snowFeatures.ts';
 import { JUMP_SIZES, designTable, tableLength, type JumpDesign, type JumpSize } from './jumpDesign.ts';
 
@@ -37,6 +44,8 @@ export const PARK = {
   screenDeg: [11, 25] as readonly [number, number],
   /** How far down a run a jump line goes (m): the rest of a long run is free riding. */
   lineM: 3000,
+  /** Snow kept clear between a park feature's footprint and the cleared corridor of the race course (m). */
+  raceClearM: 3,
   /** Box length (m), and where it may go: after the park run's first jump, before the second. */
   boxM: 9,
 } as const;
@@ -143,10 +152,62 @@ export function clearOf(a: SnowFeature, b: SnowFeature): boolean {
   return gap >= a.halfWidth + b.halfWidth + PARK.clearM;
 }
 
+/**
+ * Shortest distance (m) from a feature's footprint (a bar `len` long and 2 * halfWidth wide) to a polyline: 0
+ * where the line runs through it. Measured to the footprint's edge, not its centre. With `cap`, a gap longer
+ * than it comes back as `cap` (a caller that only asks "closer than cap?" skips the far stretches of the line).
+ */
+export function lineGap(f: SnowFeature, line: ReadonlyArray<{ x: number; z: number }>, cap = Infinity): number {
+  const hl = f.len / 2;
+  const hw = f.halfWidth;
+  // Corners of the footprint: along u (dirX, dirZ) and across it (-dirZ, dirX).
+  const corner = (u: number, v: number): [number, number] => [f.x + f.dirX * u - f.dirZ * v, f.z + f.dirZ * u + f.dirX * v];
+  const rect = [corner(-hl, -hw), corner(hl, -hw), corner(hl, hw), corner(-hl, hw)];
+  const inside = (px: number, pz: number): boolean => {
+    const u = (px - f.x) * f.dirX + (pz - f.z) * f.dirZ;
+    const v = -(px - f.x) * f.dirZ + (pz - f.z) * f.dirX;
+    return Math.abs(u) <= hl && Math.abs(v) <= hw;
+  };
+  const reach = Math.hypot(hl, hw);
+  let best = cap;
+  for (let k = 0; k < line.length; k++) {
+    const a = line[k];
+    const b = line[k + 1] ?? a;
+    if (!a || !b) continue;
+    if (inside(a.x, a.z)) return 0;
+    // The segment cannot be nearer than its distance to the centre less the footprint's reach.
+    if (segmentGap(f.x, f.z, f.x, f.z, a.x, a.z, b.x, b.z) - reach >= best) continue;
+    for (let e = 0; e < 4; e++) {
+      const p = rect[e];
+      const q = rect[(e + 1) % 4];
+      if (!p || !q) continue;
+      best = Math.min(best, segmentGap(a.x, a.z, b.x, b.z, p[0], p[1], q[0], q[1]));
+    }
+    if (best === 0) return 0;
+  }
+  return best;
+}
+
+type Line = ReadonlyArray<{ x: number; z: number }>;
+
+/** How far (m) from the race course's centre line a feature's footprint must stay. */
+export const RACE_KEEP_OFF_M = COURSE.clearHalfWidthM + PARK.raceClearM;
+
+/** Whether a feature's footprint stays RACE_KEEP_OFF_M clear of the race line (always true with no line). */
+export function clearOfRace(f: SnowFeature, race: Line): boolean {
+  return race.length === 0 || lineGap(f, race, RACE_KEEP_OFF_M) >= RACE_KEEP_OFF_M;
+}
+
 /** The table of `size` for the site `at` metres down a run, or null where none fits or it is not clear. */
-function tableAt(ground: ParkGround, points: ReadonlyArray<{ x: number; z: number }>, step: number, at: number, size: JumpSize, placed: readonly SnowFeature[]): { feature: SnowFeature; check: JumpDesign } | null {
+function tableAt(ground: ParkGround, points: Line, step: number, at: number, size: JumpSize, placed: readonly SnowFeature[], race: Line): { feature: SnowFeature; check: JumpDesign } | null {
   const f0 = frameAt(points, step, at);
   if (!f0) return null;
+  // Every table is at least PARK.minTableM long from the site: if that stretch of its axis is already too close
+  // to the race line, no design is worth trying (the check after the design is the exact one).
+  if (race.length > 0) {
+    const axis = { kind: 'table', x: f0.x + (f0.dirX * PARK.minTableM) / 2, z: f0.z + (f0.dirZ * PARK.minTableM) / 2, dirX: f0.dirX, dirZ: f0.dirZ, len: PARK.minTableM, halfWidth: 0, height: 0, seed: 0 } as const;
+    if (!clearOfRace(axis, race)) return null;
+  }
   // The jump runs straight from the site along the run's direction there.
   const along = (u: number): number => ground.heightAt(f0.x + f0.dirX * u, f0.z + f0.dirZ * u);
   if (!screenSlope(along) || !straightOver(points, step, at, PARK.minTableM)) return null;
@@ -166,7 +227,7 @@ function tableAt(ground: ParkGround, points: ReadonlyArray<{ x: number; z: numbe
     seed: 0,
     table: check.design,
   };
-  if (!placed.every((p) => clearOf(feature, p))) return null;
+  if (!clearOfRace(feature, race) || !placed.every((p) => clearOf(feature, p))) return null;
   return { feature, check };
 }
 
@@ -174,7 +235,7 @@ function tableAt(ground: ParkGround, points: ReadonlyArray<{ x: number; z: numbe
  * Lays one jump line down a run's centre line (points `step` metres apart, in travel order), clear of the
  * features in `placed` (which it extends). Returns the jumps in order down the run.
  */
-export function layJumpLine(ground: ParkGround, run: ParkRun, step: number, cycle: readonly JumpSize[], placed: SnowFeature[]): ParkJump[] {
+export function layJumpLine(ground: ParkGround, run: ParkRun, step: number, cycle: readonly JumpSize[], placed: SnowFeature[], race: Line = []): ParkJump[] {
   const jumps: ParkJump[] = [];
   const total = Math.min((run.points.length - 1) * step, PARK.lineM);
   const name = run.name ?? 'run';
@@ -202,7 +263,7 @@ export function layJumpLine(ground: ParkGround, run: ParkRun, step: number, cycl
     for (const [ats, sizes] of passes) {
       for (const at of ats) {
         for (const size of sizes) {
-          const t = tableAt(ground, run.points, step, at, size, placed);
+          const t = tableAt(ground, run.points, step, at, size, placed, race);
           if (!t || at + tableLength(t.check.design) > total) continue;
           // Spacing is lip to lip: a long run-in can put the lip short of where it is wanted.
           if (at + t.check.design.rampM < lo) continue;
@@ -232,23 +293,24 @@ export function layJumpLine(ground: ParkGround, run: ParkRun, step: number, cycl
 }
 
 /** A box on a straight, clear stretch of the run between `from` and `to` metres, or null. */
-function boxBetween(run: ParkRun, step: number, from: number, to: number, placed: readonly SnowFeature[]): SnowFeature | null {
+function boxBetween(run: ParkRun, step: number, from: number, to: number, placed: readonly SnowFeature[], race: Line): SnowFeature | null {
   const total = (run.points.length - 1) * step;
   for (let at = from; at + PARK.boxM < Math.min(to, total); at += PARK.siteStepM) {
     if (!straightOver(run.points, step, at, PARK.boxM)) continue;
     const f = frameAt(run.points, step, at + PARK.boxM / 2);
     if (!f) break;
     const box: SnowFeature = { kind: 'box', x: f.x, z: f.z, dirX: f.dirX, dirZ: f.dirZ, len: PARK.boxM, halfWidth: BOX.halfWidth, height: BOX.heightM, seed: 0 };
-    if (placed.every((p) => clearOf(box, p))) return box;
+    if (clearOfRace(box, race) && placed.every((p) => clearOf(box, p))) return box;
   }
   return null;
 }
 
 /**
  * The whole park for a set of runs: a jump line down each park run first (the first with the box after its first
- * jump), then one down each other groomed run that takes jumps, clear of everything laid before it.
+ * jump), then one down each other groomed run that takes jumps, clear of everything laid before it and of the
+ * race course's centre line `race` (none: no race course to keep clear of).
  */
-export function layParkOn(ground: ParkGround, runs: readonly ParkRun[], step: number): Park {
+export function layParkOn(ground: ParkGround, runs: readonly ParkRun[], step: number, race: Line = []): Park {
   const features: SnowFeature[] = [];
   const jumps: ParkJump[] = [];
   const boxes: SnowFeature[] = [];
@@ -257,13 +319,13 @@ export function layParkOn(ground: ParkGround, runs: readonly ParkRun[], step: nu
   const order = [...runs.filter((r) => r.park), ...runs.filter((r) => !r.park)];
   for (const run of order) {
     if (run.glade || run.groomed === false || run.jumps === false) continue;
-    const line = layJumpLine(ground, run, step, run.park ? PARK_CYCLE : RUN_CYCLE, features);
+    const line = layJumpLine(ground, run, step, run.park ? PARK_CYCLE : RUN_CYCLE, features, race);
     jumps.push(...line);
     const a = line[0];
     if (run === main && a) {
       const from = a.atM + tableLength(a.check.design) + 20;
       const b = line[1];
-      const box = boxBetween(run, step, from, b ? b.atM - 20 : from + PARK.spacingM[1], features);
+      const box = boxBetween(run, step, from, b ? b.atM - 20 : from + PARK.spacingM[1], features, race);
       if (box) {
         boxes.push(box);
         features.push(box);

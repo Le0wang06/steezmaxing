@@ -9,7 +9,7 @@ import './styles.css';
 import { AudioEngine } from './effects/audio.ts';
 import { MOUNTAINS, findMountain, startForMountain, type Mountain } from './geospatial/mountains.ts';
 import { BENCH_MOUNTAIN } from './terrain/benchCourse.ts';
-import { buildCourse, type Course, type LinePoint } from './gameplay/course.ts';
+import { COURSE, buildCourse, type Course, type LinePoint } from './gameplay/course.ts';
 import { Controls, type PadAction } from './camera/devices.ts';
 import { parseDiscipline, type Discipline } from './core/discipline.ts';
 import { Game } from './core/game.ts';
@@ -85,7 +85,7 @@ const qualityFromUrl = isQualityLevel(params.get('quality'));
 /** `?discipline=` picks snowboard or ski for this visit, until the player picks one in the menu. */
 let disciplineFromUrl: Discipline | null = parseDiscipline(params.get('discipline'));
 /** Trees are cleared this far either side of a race course's centre line, metres. */
-const COURSE_CLEAR_HALF_WIDTH_M = 22;
+const COURSE_CLEAR_HALF_WIDTH_M = COURSE.clearHalfWidthM;
 
 const storage = browserStorage();
 const settings = new SettingsStore(storage);
