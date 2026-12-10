@@ -20,7 +20,7 @@ function ride(t: SpeedFxTracker, v: V3, seconds: number, start: V3 = [0, 0, 0], 
 }
 
 describe('speed effect curves', () => {
-  it('show nothing below 50 km/h and everything by 130 km/h, rising steadily between', () => {
+  it('show nothing below 36 km/h and everything by 90 km/h, rising steadily between', () => {
     expect(speedAmount(0)).toBe(0);
     expect(speedAmount(SPEED_FX.startMps)).toBe(0);
     expect(speedAmount(SPEED_FX.fullMps)).toBe(1);

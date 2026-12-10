@@ -3,30 +3,32 @@
 //   - a radial blur from the point the camera is heading for (the focus of expansion), growing towards
 //     the frame's edges so the rider in the middle stays sharp (the grade pass, post.ts);
 //   - a vignette that closes in a little;
-//   - a field-of-view kick on top of the camera's own widening (src/camera/camera.ts widens 7 degrees
-//     by 130 km/h and stops there): this one starts where the camera's ends, plus a short push when the
-//     rider gains speed quickly (a steep roll-over, a landing down a slope).
+//   - a field-of-view kick on top of the camera's own widening (src/camera/camera.ts widens 6 degrees
+//     by 108 km/h and holds the rider's size through it): only a short push when the rider gains speed
+//     quickly (a steep roll-over, a landing down a slope).
 //
 // The speed comes from `setSpeed(mps)` when the game supplies the rider's speed, else from the camera's
 // own motion between frames (a jump of more than TELEPORT_M in one frame, a respawn or a view cut, is
 // not motion). Everything here is plain TypeScript, unit tested in Node; world.ts drives it and
 // post.ts draws it. Off per quality preset (quality.ts `speedFx`), and by the player (`setSpeedEffects`,
-// the `steez:speed-fx` window event or `?speedfx=0`), and halved under prefers-reduced-motion.
+// the `steez:speed-fx` window event or `?speedfx=0`); under reduced motion (the system's
+// prefers-reduced-motion or the game's own setting) there is no blur and no kick, and half the vignette.
 
 /** Tuning, in metres per second and degrees. */
 export const SPEED_FX = {
-  /** Below this speed nothing shows (about 50 km/h). */
-  startMps: 14,
-  /** Blur and vignette are full here (about 130 km/h, where the camera's own widening is full too). */
-  fullMps: 36,
+  /** Below this speed nothing shows (36 km/h). */
+  startMps: 10,
+  /** Blur and vignette are full here (90 km/h). */
+  fullMps: 25,
   /** Longest blur streak at the frame's edge, as a fraction of the way to the focus. */
-  maxBlur: 0.045,
+  maxBlur: 0.09,
   /** Extra vignette at full speed (fraction of light taken from the corners). */
   vignette: 0.22,
   /** Field-of-view kick for speed past the camera's own widening: starts, full, degrees. */
   fovFromMps: 30,
   fovFullMps: 50,
-  fovSpeedDeg: 0, // camera now widens 70->90 deg with speed itself
+  /** None: the camera widens 55 to 61 degrees with speed itself, and holds the rider's size through it. */
+  fovSpeedDeg: 0,
   /** Field-of-view push while gaining speed: the acceleration (m/s^2) for the full push, and its degrees. */
   fovAccelFull: 10,
   fovAccelDeg: 2,
@@ -57,6 +59,8 @@ export interface SpeedFxState {
   readonly source: 'game' | 'camera';
   /** Blur and vignette amount, 0..1. */
   readonly amount: number;
+  /** The blur streak drawn this frame (0 when the tier or reduced motion has none). */
+  readonly blur: number;
   /** Degrees added to the camera's field of view this frame. */
   readonly fovKickDeg: number;
   /** The focus of expansion in uv (0..1, y up). */
@@ -127,7 +131,7 @@ export class SpeedFxTracker {
     this.userOn = on;
   }
 
-  /** prefers-reduced-motion: no blur and no kick, half the vignette. */
+  /** Reduced motion (the system's or the game's setting): no blur and no kick, half the vignette. */
   setReducedMotion(reduced: boolean): void {
     this.reduced = reduced;
   }
@@ -223,6 +227,7 @@ export class SpeedFxTracker {
       speed: this.speed,
       source: this.gameSpeed === null ? 'camera' : 'game',
       amount: this.amountNow,
+      blur: this.blur,
       fovKickDeg: this.kickNow,
       focus: [this.focusUv[0], this.focusUv[1]],
       enabled: this.enabled,

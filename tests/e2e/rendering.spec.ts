@@ -35,7 +35,7 @@ interface Hook {
 }
 
 interface RenderHook {
-  speedFx(): { speed: number; source: string; amount: number; enabled: boolean; fovKickDeg: number };
+  speedFx(): { speed: number; source: string; amount: number; blur: number; enabled: boolean; fovKickDeg: number };
   setSpeed(mps: number | null): void;
 }
 
@@ -174,6 +174,24 @@ test.describe('speed effects', () => {
     expect(off.amount).toBe(0);
     expect(off.fovKickDeg).toBe(0);
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('steez:speed-fx', { detail: true })));
+    await page.waitForTimeout(200);
+    expect((await speedState(page)).blur).toBeGreaterThan(0);
+    // The game's own reduced-motion setting (the camera options) takes the blur and the kick away too.
+    const setReduced = (on: boolean): Promise<void> =>
+      page.evaluate(
+        async ([url, value]) => {
+          const cam = (await import(/* @vite-ignore */ url as string)) as { setCameraOptions(o: { reducedMotion: boolean }): unknown };
+          cam.setCameraOptions({ reducedMotion: value as boolean });
+        },
+        ['/src/camera/camera.ts', on] as const,
+      );
+    await setReduced(true);
+    await page.waitForTimeout(200);
+    const reduced = await speedState(page);
+    expect(reduced.amount).toBeGreaterThan(0);
+    expect(reduced.blur).toBe(0);
+    expect(reduced.fovKickDeg).toBe(0);
+    await setReduced(false);
     expect(errors).toEqual([]);
   });
 

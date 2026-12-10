@@ -178,8 +178,9 @@ function gradeMaterial(o: GradeOptions): RawShaderMaterial {
         float r = length(fromFocus * vec2(uAspect, 1.0)) / max(uAspect, 1.0);
         #ifdef BLUR_TAPS
         if (uBlur > 0.0005) {
-          // Radial blur towards the focus, nothing within ~0.14 of it (the rider) and growing outwards, so
-          // the edges of the frame stream past. Taps are jittered per pixel so the streaks do not band.
+          // Radial blur towards the focus, nothing within ~0.14 of it and growing outwards, so the edges of
+          // the frame stream past (r counts height over the aspect, so the rider below the focus, half the
+          // frame tall, stays within ~0.2 and nearly sharp). Taps are jittered per pixel so the streaks do not band.
           float streak = uBlur * smoothstep(0.14, 0.62, r);
           vec3 sum = c;
           for (int k = 1; k < BLUR_TAPS; k++) {

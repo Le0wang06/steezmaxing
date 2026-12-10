@@ -40,6 +40,9 @@ import { QUALITY_PRESETS, type QualitySettings } from './quality.ts';
 import { DIRECT_HAZE_SAT, sceneUniforms } from './sceneUniforms.ts';
 import { createSky } from './sky.ts';
 import { SpeedFxTracker, type SpeedFxState } from './speedFx.ts';
+import { RockSight } from './rockSight.ts';
+import { setSightOccluders } from '../camera/occluders.ts';
+import { cameraOptions, onCameraOptions } from '../camera/camera.ts';
 import { chooseSun, DEFAULT_SUN_AZIMUTH, SUN_ELEVATION_DEG, sunDirection, type SunPick } from './sunChoice.ts';
 import { createSnowTrails, type SnowTrailsRenderer } from '../effects/snowTrails.ts';
 import type { SnowTrails } from '../effects/snowTrailsApi.ts';
@@ -56,10 +59,11 @@ const SKY_SCALE = 0.25;
 /** Single scattering misses the light bounced between air and snow; this brings the shade up to what a snowfield shows. */
 const AMBIENT_BOOST = 2.6;
 /**
- * Exposure for sunlit snow to sit just under white, as a photographer meters a
- * snowfield (it used to be 1.0 on the post-processed paths, which left snow a mid grey).
+ * Exposure for sunlit snow to sit well below white (the brightest snow in a frame at sRGB luma 185 to 200,
+ * a frame's mean about 150), so the snowfield keeps its shading and the colours keep their saturation.
+ * It was 1.75, which put snow at 235 to 245, a white with nothing in it.
  */
-export const EXPOSURE = 1.75;
+export const EXPOSURE = 0.5;
 
 export interface LoadedSpot {
   readonly terrain: Terrain;
@@ -93,6 +97,8 @@ export class World {
   private height = 1;
   /** Speed blur, vignette and field-of-view kick (speedFx.ts). */
   readonly speedFx = new SpeedFxTracker();
+  /** The rocks drawn round the camera, which the chase camera keeps its sight line and eye clear of. */
+  private readonly rockSight = new RockSight();
   private readonly clip = new Vector4();
   private readonly ndc: [number, number, number] = [0, 0, 0];
   private readonly project = (p: readonly [number, number, number]): readonly [number, number, number] => {
@@ -134,6 +140,7 @@ export class World {
 
     this.trails = createSnowTrails(this.renderer);
     this.post = new PostPipeline(this.renderer);
+    setSightOccluders(this.rockSight);
     this.applyQuality(this.quality);
     if (typeof window !== 'undefined') {
       // ?perf=1: the frame-time probe (src/performance/) wraps render() and registers as window.__steez.perf.
@@ -157,8 +164,9 @@ export class World {
 
   /**
    * `?speedfx=0` and the `steez:speed-fx` window event (detail true or false) switch the speed effects;
-   * prefers-reduced-motion drops the blur and the kick. `window.__steezRender` is the rendering debug
-   * hook (tests and stills): `speedFx()` reports, `setSpeed(mps | null)` drives the effects.
+   * reduced motion (prefers-reduced-motion, or the game's camera setting) drops the blur and the kick.
+   * `window.__steezRender` is the rendering debug hook (tests and stills): `speedFx()` reports,
+   * `setSpeed(mps | null)` drives the effects.
    */
   private bindSpeedFx(): void {
     if (new URLSearchParams(window.location.search).get('speedfx') === '0') this.speedFx.setEnabled(false);
@@ -166,11 +174,12 @@ export class World {
       const detail = (e as CustomEvent<unknown>).detail;
       if (typeof detail === 'boolean') this.speedFx.setEnabled(detail);
     });
+    // Reduced motion is the system's preference or the game's own setting (the camera options), either one.
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)');
-    if (reduced) {
-      this.speedFx.setReducedMotion(reduced.matches);
-      reduced.addEventListener('change', (e) => this.speedFx.setReducedMotion(e.matches));
-    }
+    const apply = (): void => this.speedFx.setReducedMotion((reduced?.matches ?? false) || cameraOptions().reducedMotion);
+    apply();
+    reduced?.addEventListener('change', apply);
+    onCameraOptions(apply);
     const hook: { speedFx(): SpeedFxState; setSpeed(mps: number | null): void; setSpeedEffects(on: boolean): void } = {
       speedFx: () => this.speedFx.state(),
       setSpeed: (mps) => this.setSpeed(mps),
@@ -358,6 +367,7 @@ export class World {
       this.streamer.dispose();
       this.streamer = null;
     }
+    this.rockSight.clear();
     // Courses belong to the spot they were laid on.
     resetTreeCorridors();
     this.spot = null;
@@ -451,6 +461,7 @@ export class World {
     this.renderer.info.reset();
     const cam = this.camera.position;
     this.streamer?.update(cam.x, cam.z);
+    this.rockSight.refresh(this.scene, cam.x, cam.z, performance.now() / 1000);
     // In a mountain's shadow the rider (and anything else without the baked
     // shadow) loses the sun too; the terrain and trees undo this scale.
     if (this.streamer) {

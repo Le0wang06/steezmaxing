@@ -7,7 +7,7 @@ const decode = (y: number): number => (y <= 0.04045 ? y / 12.92 : Math.pow((y + 
 
 describe('highlightShape', () => {
   it('leaves shade and mid-tones alone (the per-spawn drops cannot go darker)', () => {
-    for (let y = 0; y <= 0.62; y += 0.01) {
+    for (let y = 0; y <= SHAPE_PIVOT - 0.21; y += 0.01) {
       const l = decode(y);
       expect(Math.abs(encode(highlightShape(l)) - y) * 255).toBeLessThan(0.6);
     }
@@ -32,10 +32,11 @@ describe('highlightShape', () => {
     expect(d).toBeLessThan(12);
   });
 
-  it('keeps the band about where it was: averaged over sRGB 170 to 250 it moves by under 4 levels', () => {
+  it('keeps the band about where it was: averaged over 40 levels either side of the pivot it moves by under 4', () => {
     let sum = 0;
     let n = 0;
-    for (let v = 170; v <= 250; v++) {
+    const p = Math.round(SHAPE_PIVOT * 255);
+    for (let v = p - 40; v <= Math.min(255, p + 40); v++) {
       sum += encode(highlightShape(decode(v / 255))) * 255 - v;
       n++;
     }

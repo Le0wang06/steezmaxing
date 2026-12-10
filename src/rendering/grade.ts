@@ -5,12 +5,12 @@
 // luminance about the snow's own level, in sRGB-encoded space so the stretch is even to the eye:
 // y' = y + (A (y - p) + B) exp(-((y - p) / s)^2), where the small lift B offsets the
 // darkening a stretch alone gives the half below the pivot, where most per-spawn starts sit (six
-// drops measured within about 2 levels of their old brightness). Below ~0.65 encoded (mid-tones,
+// drops measured within about 2 levels of their old brightness). More than 0.21 encoded below the pivot (mid-tones,
 // shade, skin) it is the identity to within half a level; at the
 // pivot its slope is 1 + A; it stays monotonic, so no tone ever overtakes another.
 
-/** Encoded (sRGB) level the stretch pivots about: sunlit snow seen at a slant. */
-export const SHAPE_PIVOT = 0.83;
+/** Encoded (sRGB) level the stretch pivots about: sunlit snow seen at a slant (at EXPOSURE, world.ts). */
+export const SHAPE_PIVOT = 0.68;
 /** Width of the stretch in encoded units. */
 export const SHAPE_WIDTH = 0.09;
 /** Extra slope at the pivot. With the lift, must stay below about 1.9 for the curve to stay monotonic. */

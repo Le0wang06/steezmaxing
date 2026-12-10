@@ -2,7 +2,7 @@
 // They are the same { value } objects in every material, so one write updates
 // them all.
 
-import { Vector3, Vector4, type Texture } from 'three';
+import { Vector2, Vector3, Vector4, type Texture } from 'three';
 import { SKY_GLOW, SUN_GLOW_GLSL } from '../environment/artStyle.ts';
 import { LUT_COORD_GLSL } from './atmosphere.ts';
 
@@ -28,6 +28,13 @@ export const sceneUniforms = {
   /** Height fog: x density (1/m) at y = z metres, y = 1 / scale height (1/m), z base altitude, w strength multiplier. */
   uFog: { value: new Vector4(4e-5, 1 / 1500, 2000, 1) },
   /**
+   * Mid-ground haze, on top of the height fog: x optical depth it reaches, y distance (m) it reaches most of
+   * that by. The height fog is thin near the eye (a tree 400 m off gained about 3 levels), so the middle
+   * distance read as hard as the foreground; this lifts it about a tenth of the way to the sky's colour,
+   * the near snow (tens of metres) barely at all. Scaled by uFog.w with the fog.
+   */
+  uMidHaze: { value: new Vector2(0.5, 350) },
+  /**
    * Extra saturation of the haze (the aerial in-scatter and the low sky), for the path with no grade
    * pass (low), which has no blue lift after AgX (post.ts BLUE_LIFT): without it the distance and the
    * horizon go grey there. 0 on the graded paths.
@@ -51,6 +58,7 @@ export const AERIAL_GLSL = /* glsl */ `
 uniform sampler2D uSky;
 uniform float uSkyScale;
 uniform vec4 uFog;
+uniform vec2 uMidHaze;
 uniform float uHazeSat;
 uniform vec3 uAerialSun;
 uniform float uSunGlow;
@@ -64,7 +72,8 @@ float stzFogDepth(vec3 camPos, vec3 dir, float dist) {
   float a = uFog.x * exp(-uFog.y * (camPos.y - uFog.z));
   float k = dir.y * uFog.y;
   float depth = abs(k) < 1e-5 ? a * dist : a * (1.0 - exp(-k * dist)) / k;
-  return max(depth, 0.0) * uFog.w;
+  depth = max(depth, 0.0) + uMidHaze.x * (1.0 - exp(-dist / max(uMidHaze.y, 1.0)));
+  return depth * uFog.w;
 }
 vec3 stzAerial(vec3 color, vec3 worldPos) {
   vec3 toFrag = worldPos - cameraPosition;

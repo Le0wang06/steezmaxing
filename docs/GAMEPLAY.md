@@ -476,15 +476,22 @@ tape, so a recorded run replays exactly.
 
 ### Camera (`src/camera/camera.ts`, `CAMERA`)
 
-- **Chase view** (default), tuned towards Rider Republic's: the eye sits on a
-  boom measured in the snow line from under the rider to under the eye (it
-  pivots about the chest, so a steep slope or a steep landing never pushes it
-  up and away). The boom's length follows the speed: 3.8 m behind the board at
-  a crawl, 4.5 m (1.6 m up) at 72 km/h and 5.2 m from 108 km/h, eased over the
-  same speeds as the field of view and driven by a slow spring (1.6 rad/s) on
-  the speed, so a carve's rise and fall of speed moves it by centimetres and it
-  never pumps. The angle stays, so the height scales with it. A tuck or a stand
-  changes the rider, not the camera.
+- **Chase view** (default), tuned towards Riders Republic's, close and narrow:
+  the eye sits on a boom measured in the snow line from under the rider to
+  under the eye, pivoting about the chest lowered with the crouch (so a steep
+  slope or a steep landing never pushes it up and away). The boom is 2.6 m
+  behind the board at a crawl and 2.7 m from 108 km/h, on a slow spring, at a
+  fixed angle of about 13 degrees; a tuck draws it in and down.
+- **Size held:** the camera measures the rider's box on screen through its own
+  pose each frame (the box `framing.ts` records) and keeps it 45% to 52% of the
+  frame's height on the snow and 30% in the air, the boom drawing in to half its
+  length or letting out to 1.3 times on springs, held through the air until the
+  landing nears. Under that, a hard floor (43% on the snow, 23% in the air) and a
+  ceiling (56%) move the eye along its line to the rider for any frame outside
+  them, and an edge guard tips the view so the box stays inside 93% of the half
+  frame. On the Whistler race (`tests/e2e/camera-framing.spec.ts`) the rider is
+  at least 40% of the frame on the snow at every speed and 35% in the air (it was
+  8 to 18% on the snow and 9% in the air).
 - **Anticipation:** the view looks along the predicted path, not at the rider:
   the followed point's velocity and turn rate carried 0.5 s ahead on a constant
   turn, aimed at chest height 30% of the way along (2 m at a crawl, 3 m at
@@ -498,11 +505,12 @@ tape, so a recorded run replays exactly.
   constant, so a carve swings the boom round the rider (about 0.2 to 0.25 rad
   behind the line in a steady 0.6 rad/s turn). The view banks with the lean,
   0.17 of it, up to 9 degrees.
-- **Speed:** the field of view opens from 70 degrees at rest to 90 at 30 m/s
-  (108 km/h), eased in (smoothstep) from 10 m/s; with the boom lengthening,
-  the rider shrinks from about a quarter of the frame's height at rest to
-  about an eighth at 108 km/h while the world stretches past. From 54 km/h a rattle turns the view about the rider
-  (the world shakes, the rider stays put), up to half a degree at 130 km/h.
+- **Speed:** the field of view opens from 55 degrees at rest to 61 at 30 m/s
+  (108 km/h), eased in (smoothstep) from 10 m/s, and the size hold keeps the
+  rider the same size through it; the speed reads in the radial blur (from
+  36 km/h, full at 90), the near-snow grain and corduroy, and from 54 km/h a
+  rattle that turns the view about the rider (the world shakes, the rider stays
+  put), up to half a degree at 130 km/h.
 - **Landing:** the eye dips 4 cm per m/s of impact past 1 m/s (at most 35 cm),
   deepest 70 ms after the touchdown, a sixth of it left at 0.3 s. The impact is the
   physics' `landImpact` when that landing set it, otherwise the speed into the
@@ -523,17 +531,21 @@ tape, so a recorded run replays exactly.
   centre; from 1.2 s before touchdown it pitches towards the spot, and eases
   back to the rider over the last moments so the landing is seen. A hop of a
   few tenths of a second barely moves it.
-- **In a crash** it holds the line it had, eases back 1.6 m and up 0.8 m on a
-  slower follow (2.2 rad/s), and pans the look towards the tumbling rider (at
+- **In a crash** it holds the line it had, pulls back 3 m and up 0.8 m to a
+  wide shot, quickly, and pans the look towards the tumbling rider (at
   most 0.6 rad off the held line), turning no faster than 0.9 rad/s, so the
   rider stays framed with no whip.
-- **Terrain:** the eye is a 1.1 m sphere (it holds the whole near plane) kept
-  clear of the snow under and around it, and it rises to keep the rider in
-  sight over a ridge and where the rider will be 0.25 s on. Both are one sprung
+- **Terrain and rocks:** the eye is a 0.85 m sphere kept clear of the snow and
+  the near rocks under and around it, and it rises to keep the rider in sight
+  over a ridge or a boulder and where the rider will be 0.25 s on (the rocks are
+  domes over each near rock's footprint, read from the environment's
+  `rocks-near` mesh by `src/rendering/rockSight.ts` and registered through
+  `src/camera/occluders.ts`). A lift tips the boom up about the rider rather
+  than raising it, so the rider keeps their size. Both are one sprung
   lift (fast up, slow down), so the snow's facets reach the eye only through a
-  spring. Under it a hard floor 0.5 m over the snow, joined by a smooth maximum
-  (12 cm wide), holds whatever the springs do, and the shaken camera is never
-  put below it either. First person keeps 0.9 m.
+  spring. Under it a hard floor 0.5 m over the snow and the rocks, joined by a
+  smooth maximum (12 cm wide), holds whatever the springs do, and the shaken
+  camera is never put below it either. First person keeps 0.9 m.
 - **Flips and corks:** the view never rolls or pitches with the rider. It
   frames the pivot (`PHYS.comHeight`, 0.85 m above the feet, the point the drawn
   rider turns about), keeps world up, levels the carve's bank quickly at the

@@ -534,6 +534,15 @@ normal = normalize((viewMatrix * vec4(stzN, 0.0)).xyz);
     vec2 q2 = vec2(wp.x * 1.7 + wp.y * 0.55, wp.y * 0.8 - wp.x * 0.35) * 2.3;
     g += stz_fbmGrad(q2, 3) * 0.05 * crust;
   }
+  // Grain: the snow's own texture at 0.1 to 0.5 m, sharp from the rider's feet out to about 15 m (where the
+  // chase camera looks), then gone by 25 m; each octave fades as a pixel grows towards its size, so it never
+  // shimmers. Skied-over snow, so it stays on the groomed corridor too, under the corduroy.
+  float grain = (1.0 - smoothstep(15.0, 25.0, d)) * stzSnow;
+  if (grain > 0.0 && fw < 0.08) {
+    vec2 q3 = wp * 3.1 + 41.7;
+    g += stz_fbmGrad(q3, 1) * 0.055 * grain * (1.0 - smoothstep(0.035, 0.08, fw));
+    if (fw < 0.04) g += stz_fbmGrad(q3 * 2.37 + 5.3, 1) * 0.04 * grain * (1.0 - smoothstep(0.018, 0.04, fw));
+  }
   // Rock up close: blocks and fractures as a triplanar bump, so steep faces have edges to catch the light.
   float rockAmt = 1.0 - stzSnow;
   if (rockAmt > 0.01 && d < 2600.0) {
@@ -558,6 +567,11 @@ normal = normalize((viewMatrix * vec4(stzN, 0.0)).xyz);
     float cord = stzGroom * (1.0 - smoothstep(0.012, 0.03, fa));
     float pass = stz_hash(vec2(floor(a / 4.2), 7.0));
     g += across * cos(a * 104.72) * (0.065 + 0.05 * pass) * cord;
+    // The ribs come in the comb's pairs and fours, a 0.24 m beat that still reads where a single 6 cm rib
+    // is under a pixel: out to about 15 m from the camera, a little ragged along the line of the pass.
+    float beat = stzGroom * (1.0 - smoothstep(0.05, 0.11, fa)) * (1.0 - smoothstep(15.0, 25.0, d));
+    float along = dot(wp, stzGroomDir);
+    g += across * cos(a * 26.18 + 0.9 * stz_noise(vec2(along * 0.7, a * 0.5))) * (0.05 + 0.03 * pass) * beat;
   }
 #endif
   normal = normalize(normal - mat3(viewMatrix) * vec3(g.x, 0.0, g.y));
@@ -652,6 +666,6 @@ export function setTerrainShaderLow(material: MeshStandardMaterial, kind: Terrai
   if (low) defines['STZ_LOW'] = '';
   if (kind === 'tile' && !low) defines['STZ_TRAILS'] = '';
   material.defines = defines;
-  material.customProgramCacheKey = () => `steez-terrain-v13-${kind}-${low ? 'low' : 'full'}`;
+  material.customProgramCacheKey = () => `steez-terrain-v14-${kind}-${low ? 'low' : 'full'}`;
   material.needsUpdate = true;
 }
