@@ -55,6 +55,12 @@ export const TRAIL_POINT_M = 4;
 /** Groomed profile: smoothing along the run, and the most it cuts or fills (metres). */
 export const TRAIL_SMOOTH_M = 22;
 export const TRAIL_CUT_M = 2.2;
+/** Smooth-and-hold passes for a run with its own cut (plan.cutM), and the last rounding over this (m). */
+export const TRAIL_GROOM_PASSES = 4;
+const TRAIL_ROUND_M = 10;
+/** Steepest side slope where a cut or fill meets the natural ground (degrees), and the widest blend that allows (m). */
+const TRAIL_SIDE_DEG = 22;
+const TRAIL_MAX_BLEND_M = 48;
 /** Most bank in a turn, and the share of the natural side hill the groomer leaves. */
 export const TRAIL_MAX_BANK_DEG = 12;
 const SIDE_HILL_KEEP = 0.35;
@@ -86,8 +92,21 @@ export interface TrailPlan {
   readonly targetDeg?: number;
   /** First heading (radians, atan2(dz, dx)); defaults to the fall line at the start. */
   readonly heading?: number;
-  /** A designed centre line (x, z) used as it is instead of a walked route (the bench course). */
+  /** A designed centre line (x, z) used as it is instead of a walked route (the bench course, a mapped run). */
   readonly fixed?: ReadonlyArray<readonly [number, number]>;
+  /** Most the groomer cuts or fills on this run (m); default TRAIL_CUT_M, with one smoothing pass. */
+  readonly cutM?: number;
+  /** Whether a jump line may go down this run (default: every groomed run; park.ts). */
+  readonly jumps?: boolean;
+  /** The OpenStreetMap ways a mapped run follows (src/terrain/realRuns.ts). */
+  readonly osm?: readonly number[];
+  /** Metres of the fixed line before the mapped run begins (the lead-in from the rider's start). */
+  readonly leadInM?: number;
+  /**
+   * A spot the trail must not reshape (the rider's start, for a run that does not leave from it): its shape fades
+   * out from `m` metres beyond its reach of the spot to nothing within its reach.
+   */
+  readonly keepClear?: { readonly x: number; readonly z: number; readonly m: number };
 }
 
 export interface Trail {
@@ -97,6 +116,12 @@ export interface Trail {
   readonly park: boolean;
   /** False for glades and freeride lines: their ground is left as it is. */
   readonly groomed: boolean;
+  /** A jump line may go down it (park.ts). */
+  readonly jumps: boolean;
+  /** The OpenStreetMap ways it follows; empty for a generated line. */
+  readonly osm: readonly number[];
+  /** Metres from its first point to where the mapped run begins (0 unless it has a lead-in). */
+  readonly leadInM: number;
   /** Centre line every TRAIL_POINT_M metres. */
   readonly points: ReadonlyArray<{ x: number; z: number }>;
   /** Natural and groomed height at each point (metres). */
@@ -314,12 +339,22 @@ export function groomTrail(g: TrailGround, points: ReadonlyArray<{ x: number; z:
     const ds = Math.hypot(b.x - a.x, b.z - a.z) / 2;
     kappa[i] = ds > 0 ? wrap(h2 - h1) / ds : 0;
   }
-  const smoothY = gaussian(natural, TRAIL_SMOOTH_M / TRAIL_POINT_M);
-  const groomed = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    const y0 = natural[i] ?? 0;
-    groomed[i] = Math.min(y0 + TRAIL_CUT_M, Math.max(y0 - TRAIL_CUT_M, smoothY[i] ?? y0));
+  // Smoothed along the run and held within the cut of the natural profile. A mapped run may cut and fill more
+  // (plan.cutM: it crosses gullies and steps the elevation tiles show and its real groomers fill); it is then
+  // smoothed and held again a few times, so the held stretches do not keep the natural ground's steps.
+  const cut = plan.cutM ?? TRAIL_CUT_M;
+  const passes = plan.cutM === undefined ? 1 : TRAIL_GROOM_PASSES;
+  let groomed: Float32Array = new Float32Array(natural);
+  for (let r = 0; r < passes; r++) {
+    const smoothY = gaussian(groomed, TRAIL_SMOOTH_M / TRAIL_POINT_M);
+    groomed = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const y0 = natural[i] ?? 0;
+      groomed[i] = Math.min(y0 + cut, Math.max(y0 - cut, smoothY[i] ?? y0));
+    }
   }
+  // Where the band held it, the profile has a corner: a last short smoothing rounds it (a few decimetres past the band).
+  if (plan.cutM !== undefined) groomed = gaussian(groomed, TRAIL_ROUND_M / TRAIL_POINT_M);
   const maxBank = Math.tan(TRAIL_MAX_BANK_DEG * DEG);
   const k2 = gaussian(kappa, 3);
   const rawCross = new Float32Array(n);
@@ -334,11 +369,19 @@ export function groomTrail(g: TrailGround, points: ReadonlyArray<{ x: number; z:
   const groomedRun = !(plan.glade ?? false) && !(plan.natural ?? false);
   const halfWidth = plan.halfWidth ?? (plan.glade ? 6 : spec.halfWidth);
   const pts = new Float32Array(n * SHAPE_STRIDE);
+  const clear = plan.keepClear;
+  // The blend back to the natural ground is wide enough that a deep cut or fill meets it at a gentle side slope
+  // (a smoothstep over the blend is 1.5 x deeper than wide at its steepest), not a wall one terrain sample wide.
+  let deepest = 0;
+  if (groomedRun) for (let i = 0; i < n; i++) deepest = Math.max(deepest, Math.abs((groomed[i] ?? 0) - (natural[i] ?? 0)));
+  const blendM = Math.min(TRAIL_MAX_BLEND_M, Math.max(spec.blendM, (1.5 * deepest) / Math.tan(TRAIL_SIDE_DEG * DEG)));
+  const reach = halfWidth + blendM;
   for (let i = 0; i < n; i++) {
     const p = points[i];
     if (!p) continue;
     const s = i * TRAIL_POINT_M;
-    const fade = smooth01((s - TRAIL_FADE_IN_M[0]) / (TRAIL_FADE_IN_M[1] - TRAIL_FADE_IN_M[0])) * smooth01((total - s) / FADE_OUT_M);
+    let fade = smooth01((s - TRAIL_FADE_IN_M[0]) / (TRAIL_FADE_IN_M[1] - TRAIL_FADE_IN_M[0])) * smooth01((total - s) / FADE_OUT_M);
+    if (clear) fade *= smooth01((Math.hypot(p.x - clear.x, p.z - clear.z) - reach - 2) / clear.m);
     const o = i * SHAPE_STRIDE;
     pts[o] = p.x;
     pts[o + 1] = p.z;
@@ -354,11 +397,14 @@ export function groomTrail(g: TrailGround, points: ReadonlyArray<{ x: number; z:
     glade: plan.glade ?? false,
     park: plan.park ?? false,
     groomed: groomedRun,
+    jumps: groomedRun && (plan.jumps ?? true),
+    osm: plan.osm ?? [],
+    leadInM: plan.leadInM ?? 0,
     points,
     natural,
     surface: groomed,
     cross,
-    shape: { pts, halfWidth, blendM: spec.blendM },
+    shape: { pts, halfWidth, blendM },
     lengthM: total,
     dropM: (natural[0] ?? 0) - (natural[n - 1] ?? 0),
     medianDeg,
@@ -387,4 +433,20 @@ export function defaultTrailPlans(): TrailPlan[] {
     { name: 'Black', cls: 'black' },
     { name: 'Park', cls: 'black', targetDeg: 19, park: true },
   ];
+}
+
+/**
+ * How bumpy a trail's groomed surface is along its centre line: the largest height of the surface above or below
+ * the chord across 16 m (metres), over the points at full strength. A smooth run stays well under half a metre.
+ */
+export function surfaceRoughness(t: Trail): number {
+  const k = Math.round(8 / TRAIL_POINT_M);
+  const strength = (i: number): number => t.shape.pts[i * SHAPE_STRIDE + 4] ?? 0;
+  let worst = 0;
+  for (let i = k; i + k < t.points.length; i++) {
+    if (strength(i - k) < 0.999 || strength(i + k) < 0.999) continue;
+    const mid = ((t.surface[i - k] ?? 0) + (t.surface[i + k] ?? 0)) / 2;
+    worst = Math.max(worst, Math.abs((t.surface[i] ?? 0) - mid));
+  }
+  return worst;
 }

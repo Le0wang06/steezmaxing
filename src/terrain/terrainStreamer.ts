@@ -105,7 +105,8 @@ import { corridorCells, keepTree } from '../environment/corridor.ts';
 import { applyShape, type ShapeFrame } from './shape.ts';
 import { BENCH, isBenchLayout } from './benchCourse.ts';
 import { clearWidth, layTrailNetwork, type TrailNetwork } from '../environment/trailNetwork.ts';
-import { trailPlansFor } from '../environment/trailPlans.ts';
+import { trailPlansFor, type TrailSource } from '../environment/trailPlans.ts';
+import { loadPisteFile, runsInLayout, type PisteRun } from './pisteData.ts';
 import { TrailProps } from '../environment/trailProps.ts';
 import { setGroomedTrails } from '../environment/groomed.ts';
 import { clearTreesAlong } from '../environment/trees.ts';
@@ -222,7 +223,16 @@ export interface StreamStats {
   /** The free-ride starter line (kind, centre, downhill direction, lip or crest height). */
   starter: Array<{ kind: string; x: number; z: number; dirX: number; dirZ: number; height: number; len: number; halfWidth: number }>;
   /** The groomed trails and park laid for this ride (trailNetwork.ts), and the time it took (ms). */
-  trails: Array<{ name: string; cls: string; groomed: boolean; glade: boolean; park: boolean; lengthM: number; dropM: number; medianDeg: number; p90Deg: number; points: Array<[number, number]> }>;
+  trails: Array<{ name: string; cls: string; groomed: boolean; glade: boolean; park: boolean; jumps: boolean; osm: number; halfWidth: number; leadInM: number; lengthM: number; dropM: number; medianDeg: number; p90Deg: number; points: Array<[number, number]> }>;
+  /** Where the trails came from: the mountain's mapped runs (public/trails/<id>.json), the generated lines, or the bench's line. */
+  trailSource: TrailSource | 'none';
+  /** Time the ride waited for the mapped runs file after the near ground was in (ms). */
+  runsWaitMs: number;
+  /**
+   * The trailhead signs: each named run's name, class and where its sign stands (world x, z; it faces up the run,
+   * yaw as the props' convention). For the UI: show a run's name as the rider passes its sign, or on a map.
+   */
+  runSigns: Array<{ name: string; cls: string; x: number; z: number; yaw: number }>;
   park: {
     jumps: Array<{ size: string; x: number; z: number; dirX: number; dirZ: number; len: number; heightM: number; lipU: number; flights: Array<{ speed: number; airtime: number; diffDeg: number; ok: boolean }> }>;
     boxes: Array<{ x: number; z: number; dirX: number; dirZ: number; len: number }>;
@@ -269,6 +279,9 @@ function makeStats(probe: TerrainProbe): StreamStats {
     rockTiles: 0,
     starter: [],
     trails: [],
+    trailSource: 'none',
+    runsWaitMs: 0,
+    runSigns: [],
     park: null,
     networkMs: 0,
     // Getters on the literal, so spreading the stats (the debug hook) reads fresh values.
@@ -363,6 +376,8 @@ export class TerrainStreamer {
   /** The curated mountain's OpenStreetMap package once loaded, its country, and its drawn props. */
   private resortPackage: MountainPackage | null = null;
   private resortCountry = '';
+  /** The mapped runs of this mountain (public/trails/<id>.json) in this layout's metres; null when it has none or they did not load. */
+  private readonly runFile: Promise<PisteRun[] | null>;
   private resort: ResortProps | null = null;
   /** The props need (re)building: the package arrived, or the corridors, starter line or quality changed. */
   private resortDirty = false;
@@ -421,6 +436,7 @@ export class TerrainStreamer {
     this.group.add(this.nearRocks.mesh);
     this.group.add(this.skyGlow);
     this.loadResort();
+    this.runFile = this.loadRuns();
     this.applySceneryRanges(opts.settings);
     void loadSnowDetail(opts.renderer);
     this.group.add(this.warm);
@@ -478,7 +494,13 @@ export class TerrainStreamer {
    * creates the tile slots a ride at this quality needs, each drawn once.
    */
   async prime(x: number, z: number, onProgress: (done: number, total: number) => void, signal: AbortSignal): Promise<void> {
-    this.layNetwork(x, z);
+    // The trails are laid before any bake. The mapped runs file was asked for when the streamer was made; the
+    // tiles are fetched meanwhile (a fetch does not need the shape, a bake does).
+    const waitFrom = performance.now();
+    const fetchFirst = this.runFile.then((runs) => {
+      this.stats.runsWaitMs = performance.now() - waitFrom;
+      return runs;
+    });
     const [fx, fy] = this.toPx(x, z);
     const ftx = Math.floor(fx / TILE_SIZE);
     const fty = Math.floor(fy / TILE_SIZE);
@@ -491,10 +513,12 @@ export class TerrainStreamer {
     let done = 0;
     const tick = (): void => onProgress(++done, total);
     onProgress(0, total);
-    await this.parallel(toFetch, MAX_FETCHES, async ([tx, ty]) => {
+    const fetching = this.parallel(toFetch, MAX_FETCHES, async ([tx, ty]) => {
       await this.fetchTile(tx, ty);
       tick();
     });
+    this.layNetwork(x, z, await fetchFirst);
+    await fetching;
     if (signal.aborted) return;
     const farJob = this.buildFar(this.layout.far.x0, this.layout.far.y0).then(tick);
     await this.parallel(core, MAX_BAKES, async ([tx, ty]) => {
@@ -916,15 +940,17 @@ export class TerrainStreamer {
    * the same shape to the terrain jobs for every bake and physics window after, clears the trails' trees,
    * grooms their snow and puts up their markers, banners and landmarks.
    */
-  private layNetwork(x: number, z: number): void {
+  private layNetwork(x: number, z: number, runs: readonly PisteRun[] | null): void {
     // `?playground=0` leaves the playable layer out (trails, shaping, park, their props): the A/B switch for
     // measuring what it costs (tests/e2e/playground-perf.spec.ts).
     if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('playground') === '0') return;
     const m = MOUNTAINS.find((c) => Math.abs(c.center.lon - this.layout.lon) < 1e-9 && Math.abs(c.center.lat - this.layout.lat) < 1e-9);
     const near = this.loadedNear;
     const bench = isBenchLayout(this.layout.lon, this.layout.lat);
-    const net = layTrailNetwork(near, this.layout.near.x0, this.layout.near.y0, this.shapeFrame(), x, z, trailPlansFor(bench ? BENCH.id : (m?.id ?? null)), bench);
+    const { plans, source } = trailPlansFor(bench ? BENCH.id : (m?.id ?? null), near, x, z, runs);
+    const net = layTrailNetwork(near, this.layout.near.x0, this.layout.near.y0, this.shapeFrame(), x, z, plans, bench);
     this.network = net;
+    this.stats.trailSource = source;
     // In order with every job after it: no bake or window is made without the shape.
     void this.service.setShape(net.shape.lines.length > 0 ? net.shape : null, this.shapeFrame()).catch((err: unknown) => console.warn(`steezmaxing: trails not shaped (${String(err)})`));
     for (const t of net.trails) clearTreesAlong(t.points.map((p) => ({ x: p.x, z: p.z })), clearWidth(t));
@@ -937,6 +963,7 @@ export class TerrainStreamer {
     };
     this.trailProps = new TrailProps(net.trails, net.park.jumps.map((j) => ({ feature: j.feature, size: j.size })), boxes, ground, m?.country ?? '');
     this.group.add(this.trailProps.group);
+    this.stats.runSigns = this.trailProps.signs.map((sg) => ({ name: sg.name, cls: sg.cls, x: sg.x, z: sg.z, yaw: sg.yaw }));
     this.resortSunDirty = true;
     this.stats.networkMs = net.ms;
     this.stats.trails = net.trails.map((t) => ({
@@ -945,6 +972,10 @@ export class TerrainStreamer {
       groomed: t.groomed,
       glade: t.glade,
       park: t.park,
+      jumps: t.jumps,
+      osm: t.osm.length,
+      halfWidth: t.shape.halfWidth,
+      leadInM: t.leadInM,
       lengthM: t.lengthM,
       dropM: t.dropM,
       medianDeg: t.medianDeg,
@@ -966,6 +997,25 @@ export class TerrainStreamer {
       boxes: boxes.map((f) => ({ x: f.x, z: f.z, dirX: f.dirX, dirZ: f.dirZ, len: f.len })),
       missing: [...net.park.missing],
     };
+  }
+
+  /**
+   * The mapped runs of the curated mountain this window is centred on, in this layout's metres. Null for the bench,
+   * a place that is not a curated mountain, a mountain with no runs file, and a file that fails to load or to
+   * validate (said once on the console): the ride then gets the generated lines.
+   */
+  private async loadRuns(): Promise<PisteRun[] | null> {
+    if (isBenchLayout(this.layout.lon, this.layout.lat)) return null;
+    if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('runs') === 'generated') return null;
+    const m = MOUNTAINS.find((c) => Math.abs(c.center.lon - this.layout.lon) < 1e-9 && Math.abs(c.center.lat - this.layout.lat) < 1e-9);
+    if (!m?.osm || m.osm.pistes === 0) return null;
+    try {
+      const file = await loadPisteFile(m.id, import.meta.env.BASE_URL);
+      return file ? runsInLayout(file, this.layout) : null;
+    } catch (err) {
+      console.warn(`steezmaxing: no mapped runs, laying generated lines (${String(err)})`);
+      return null;
+    }
   }
 
   /** Fetches the OpenStreetMap package of the curated mountain this window is centred on, if it has lifts or pistes. */
@@ -1487,6 +1537,7 @@ export class TerrainStreamer {
     if (this.trailProps) this.group.remove(this.trailProps.group);
     this.trailProps?.dispose();
     this.trailProps = null;
+    this.stats.runSigns = [];
     this.network = null;
     setGroomedTrails([]);
     this.resortPackage = null;

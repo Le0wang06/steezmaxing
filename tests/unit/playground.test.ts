@@ -400,7 +400,7 @@ describe('the bench course', () => {
     expect(isBenchLayout(BENCH.lon, BENCH.lat)).toBe(true);
     expect(isBenchLayout(-122.95, 50.06)).toBe(false);
     expect(BENCH_MOUNTAIN.id).toBe(BENCH.id);
-    expect(trailPlansFor(BENCH.id)).toEqual(benchTrailPlans());
+    expect(trailPlansFor(BENCH.id)).toEqual({ plans: benchTrailPlans(), source: 'bench' });
   });
 
   it('runs each section at its slope, and the line sits in a gentle valley', () => {

@@ -77,6 +77,8 @@ export interface ParkRun {
   /** Glades and natural lines get no built features (default: groomed). */
   readonly groomed?: boolean;
   readonly glade?: boolean;
+  /** False: no jump line on this run (a mapped mountain builds lines on its park and a few runs only). */
+  readonly jumps?: boolean;
 }
 
 interface Frame {
@@ -243,18 +245,19 @@ function boxBetween(run: ParkRun, step: number, from: number, to: number, placed
 }
 
 /**
- * The whole park for a set of runs: a jump line down the park run first (with the box after its first jump),
- * then one down each other groomed run, clear of everything laid before it.
+ * The whole park for a set of runs: a jump line down each park run first (the first with the box after its first
+ * jump), then one down each other groomed run that takes jumps, clear of everything laid before it.
  */
 export function layParkOn(ground: ParkGround, runs: readonly ParkRun[], step: number): Park {
   const features: SnowFeature[] = [];
   const jumps: ParkJump[] = [];
   const boxes: SnowFeature[] = [];
+  // Park runs first (each builds up to the large), the box on the first; then the other runs.
   const main = runs.find((r) => r.park);
-  const order = main ? [main, ...runs.filter((r) => r !== main)] : [...runs];
+  const order = [...runs.filter((r) => r.park), ...runs.filter((r) => !r.park)];
   for (const run of order) {
-    if (run.glade || run.groomed === false) continue;
-    const line = layJumpLine(ground, run, step, run === main ? PARK_CYCLE : RUN_CYCLE, features);
+    if (run.glade || run.groomed === false || run.jumps === false) continue;
+    const line = layJumpLine(ground, run, step, run.park ? PARK_CYCLE : RUN_CYCLE, features);
     jumps.push(...line);
     const a = line[0];
     if (run === main && a) {

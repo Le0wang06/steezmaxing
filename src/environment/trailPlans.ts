@@ -1,9 +1,12 @@
-// Which trails a mountain gets. Most mountains get the default set (trails.ts): one route per class
-// from the start, each finding its own way down. Whistler, the flagship, is laid by hand along its real
-// mapped runs (waypoints read off the OpenStreetMap pistes in public/mountains/whistler.json).
+// Which trails a mountain gets. A mountain with mapped runs (public/trails/<id>.json, baked from OpenStreetMap
+// by tools/terrain/fetch-pistes.ts) gets its real runs: the ones a rider can reach from the start, on their mapped
+// centre lines (src/terrain/realRuns.ts). Any other mountain (Everest, remote peaks, a run file that did not load)
+// gets the default set (trails.ts): one route per class from the start, each finding its own way down.
 
-import { defaultTrailPlans, type TrailPlan } from './trails.ts';
+import { defaultTrailPlans, type TrailGround, type TrailPlan } from './trails.ts';
 import { BENCH, benchLineX } from '../terrain/benchCourse.ts';
+import { realTrailPlans } from '../terrain/realRuns.ts';
+import type { PisteRun } from '../terrain/pisteData.ts';
 
 /** The bench course: its designed line from the start to the run-out, and a glade beside it through the forest. */
 export function benchTrailPlans(): TrailPlan[] {
@@ -17,57 +20,16 @@ export function benchTrailPlans(): TrailPlan[] {
   ];
 }
 
-/** Whistler: start on the Peak, down the real runs to the village. Waypoints are world x, z (metres). */
-export const WHISTLER_TRAILS: readonly TrailPlan[] = [
-  // The racing run: through the foot of Whistler Bowl, Franz's Meadows, then all of Franz's Run to Creekside.
-  {
-    name: 'Peak to Creek',
-    cls: 'black',
-    via: [
-      [1129, 1409],
-      [1323, 716],
-      [1335, 418],
-      [1261, 236],
-      [967, 46],
-      [758, -289],
-      [489, -599],
-      [279, -823],
-      [-6, -954],
-      [-251, -1162],
-      [-467, -1417],
-      [-725, -1703],
-      [-949, -1809],
-    ],
-  },
-  // The beginner run: Highway 86, a long gentle traverse (8.8 degrees on average over 3.4 km).
-  {
-    name: 'Highway 86',
-    cls: 'green',
-    via: [
-      [398, 2138],
-      [128, 2304],
-      [-38, 2120],
-      [24, 1812],
-      [280, 1532],
-      [416, 1240],
-      [478, 883],
-      [691, 632],
-      [753, 270],
-      [898, -29],
-      [877, -322],
-    ],
-  },
-  // Expert freeride: down Whistler Bowl itself, ungroomed.
-  { name: 'Whistler Bowl', cls: 'expert', natural: true, via: [[1205, 1733], [1129, 1409], [1066, 1338]] },
-  // The park run: finds its own way down at a slopestyle pitch (19 degrees: tables need a steep landing,
-  // jumpDesign.ts); the park sits on its first straight stretches.
-  { name: 'Habitat Park', cls: 'black', targetDeg: 17, park: true },
-  // Forest: off Highway 86's first switchback, a glade down through the trees.
-  { name: 'Creekside Glades', cls: 'blue', glade: true, via: [[398, 2138], [128, 2304], [-38, 2120]] },
-];
+/** Where a mountain's trails came from: its mapped runs, the generated lines, or the bench's designed line. */
+export type TrailSource = 'osm' | 'generated' | 'bench';
 
-export function trailPlansFor(mountainId: string | null): TrailPlan[] {
-  if (mountainId === BENCH.id) return benchTrailPlans();
-  if (mountainId === 'whistler' && WHISTLER_TRAILS.length > 0) return [...WHISTLER_TRAILS];
-  return defaultTrailPlans();
+/**
+ * The trails for a ride starting at (x, z): the bench's, the mapped runs reachable from the start when `runs` has
+ * any (in the ground's metres), otherwise the generated lines.
+ */
+export function trailPlansFor(mountainId: string | null, ground?: TrailGround, x = 0, z = 0, runs?: readonly PisteRun[] | null): { plans: TrailPlan[]; source: TrailSource } {
+  if (mountainId === BENCH.id) return { plans: benchTrailPlans(), source: 'bench' };
+  const real = ground && runs && runs.length > 0 ? realTrailPlans(ground, x, z, runs) : null;
+  if (real && real.length > 0) return { plans: real, source: 'osm' };
+  return { plans: defaultTrailPlans(), source: 'generated' };
 }

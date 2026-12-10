@@ -5,15 +5,17 @@
 //   - kicker banners: either side of every table's lip a tall pole with a feather flag and, at its foot, a
 //     long low banner, in the size's colour and facing up the run, so a jump is seen from 150 m and more;
 //   - the boxes' decks: a steel box on each box feature's flat top (the snow under it is the ride surface);
-//   - landmarks: a tall mast with a wide flag at the top and the foot of every run, seen from kilometres off.
+//   - landmarks: a tall mast with a wide flag at the top and the foot of every run, seen from kilometres off;
+//   - trailhead signs: where a named run begins, a board on two posts beside it with the run's difficulty symbol
+//     and its name (the mapped name, for a mountain riding its OpenStreetMap runs), facing riders coming down.
 // Every kind is one instanced mesh (resortProps.ts materials: lit like the other props, baked sun per instance).
 
-import { BoxGeometry, Color, CylinderGeometry, Group, InstancedBufferAttribute, InstancedMesh, type BufferGeometry, type Material } from 'three';
+import { BoxGeometry, CanvasTexture, Color, CylinderGeometry, Group, InstancedBufferAttribute, InstancedMesh, SRGBColorSpace, type BufferGeometry, type Material, type MeshStandardMaterial, type Texture } from 'three';
 import { POLE_PAINT, instanced, propMaterial } from './resortProps.ts';
 import { poleColour, type Placed } from './resortPlacement.ts';
 import { BOX, tableProfile, type SnowFeature } from './snowFeatures.ts';
 import type { JumpSize } from './jumpDesign.ts';
-import type { Trail, TrailClass } from './trails.ts';
+import { TRAIL_POINT_M, type Trail, type TrailClass } from './trails.ts';
 
 export const MARKER_STEP_M = 36;
 /** Markers stand this far outside a run's half width (m). */
@@ -49,6 +51,22 @@ const CLASS_DIFFICULTY: Readonly<Record<TrailClass, 'easy' | 'intermediate' | 'a
   expert: 'freeride',
 };
 
+/**
+ * Trailhead signs: the board (m; its height keeps the atlas row's aspect, so the symbol stays square), its bottom
+ * edge over the snow, the posts, how far past the run's edge, and the most signs. The atlas is one 512 px wide row
+ * per sign: 32 rows is 512 x 3072, about 8 MB with mipmaps.
+ */
+const SIGN_W_M = 3.6;
+const SIGN = { w: SIGN_W_M, h: (SIGN_W_M * 96) / 512, d: 0.08, bottomM: 1.5, postInsetM: 0.3, outM: 3.5, intoRunM: 14, max: 32, rowPx: 96, widthPx: 512 } as const;
+
+/** Where a named run's sign stands: beside its start, facing up the run. */
+export interface RunSign extends Placed {
+  readonly name: string;
+  readonly cls: TrailClass;
+  /** Its difficulty colour (the resort's convention, as the markers). */
+  readonly paint: number;
+}
+
 export interface TrailPropGround {
   heightAt(x: number, z: number): number;
   contains(x: number, z: number, margin: number): boolean;
@@ -60,6 +78,8 @@ interface Coloured extends Placed {
 
 export interface TrailPropStats {
   readonly markers: number;
+  /** Trailhead signs (named runs; one per name). */
+  readonly signs: number;
   readonly banners: number;
   readonly boxes: number;
   readonly landmarks: number;
@@ -85,12 +105,120 @@ export function markerSpots(t: Trail, ground: TrailPropGround, country: string):
   return out;
 }
 
+/**
+ * One sign per named run, where the run itself begins (past any lead-in from the rider's start), on its left
+ * just outside the groomed width, turned to face riders coming down. A run cut into several stretches is
+ * signed once, at its first.
+ */
+export function runSigns(trails: readonly Trail[], ground: TrailPropGround, country: string): RunSign[] {
+  const out: RunSign[] = [];
+  const seen = new Set<string>();
+  for (const t of trails) {
+    if (!t.name || seen.has(t.name) || out.length >= SIGN.max) continue;
+    const i = Math.min(t.points.length - 2, Math.round((t.leadInM + SIGN.intoRunM) / TRAIL_POINT_M));
+    const a = t.points[i];
+    const b = t.points[i + 1];
+    if (i < 0 || !a || !b) continue;
+    const l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+    const dx = (b.x - a.x) / l;
+    const dz = (b.z - a.z) / l;
+    // Left of travel is (dz, -dx).
+    const off = t.shape.halfWidth + SIGN.outM;
+    const x = a.x + dz * off;
+    const z = a.z - dx * off;
+    if (!ground.contains(x, z, 2)) continue;
+    seen.add(t.name);
+    const paint = POLE_PAINT[t.cls === 'expert' ? 'orange' : poleColour(CLASS_DIFFICULTY[t.cls], country)];
+    // Its face (local +z) turned up the run, toward riders coming down.
+    out.push({ name: t.name, cls: t.cls, paint, x, y: ground.heightAt(x, z), z, yaw: yawAlong(-dx, -dz) });
+  }
+  return out;
+}
+
+/** The difficulty symbol, drawn in a white tile: circle, square, diamond, two diamonds (the North American set; read anywhere). */
+function drawSymbol(g: CanvasRenderingContext2D, cls: TrailClass, paint: number, x: number, y: number, size: number): void {
+  g.fillStyle = '#f4f6f9';
+  g.fillRect(x, y, size, size);
+  g.fillStyle = `#${paint.toString(16).padStart(6, '0')}`;
+  const cx = x + size / 2;
+  const cy = y + size / 2;
+  const r = size * 0.34;
+  const diamond = (ox: number, rr: number): void => {
+    g.beginPath();
+    g.moveTo(ox, cy - rr);
+    g.lineTo(ox + rr, cy);
+    g.lineTo(ox, cy + rr);
+    g.lineTo(ox - rr, cy);
+    g.closePath();
+    g.fill();
+  };
+  if (cls === 'green') {
+    g.beginPath();
+    g.arc(cx, cy, r, 0, Math.PI * 2);
+    g.fill();
+  } else if (cls === 'blue') g.fillRect(cx - r * 0.85, cy - r * 0.85, r * 1.7, r * 1.7);
+  else if (cls === 'black') diamond(cx, r * 1.1);
+  else {
+    diamond(cx - r * 0.55, r * 0.75);
+    diamond(cx + r * 0.55, r * 0.75);
+  }
+}
+
+/** All signs' faces in one texture, a row each: the symbol, then the name in white on the dark board. */
+function signAtlas(signs: readonly RunSign[]): Texture | null {
+  if (typeof document === 'undefined' || signs.length === 0) return null;
+  const c = document.createElement('canvas');
+  c.width = SIGN.widthPx;
+  c.height = SIGN.rowPx * signs.length;
+  const g = c.getContext('2d');
+  if (!g) return null;
+  signs.forEach((sign, r) => {
+    const y = r * SIGN.rowPx;
+    g.fillStyle = '#142030';
+    g.fillRect(0, y, c.width, SIGN.rowPx);
+    g.fillStyle = `#${sign.paint.toString(16).padStart(6, '0')}`;
+    g.fillRect(0, y, c.width, 5);
+    g.fillRect(0, y + SIGN.rowPx - 5, c.width, 5);
+    const tile = SIGN.rowPx - 26;
+    drawSymbol(g, sign.cls, sign.paint, 13, y + 13, tile);
+    const left = 13 + tile + 16;
+    const room = c.width - left - 14;
+    let px = 46;
+    const font = (size: number): string => `800 ${size}px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif`;
+    g.font = font(px);
+    while (px > 22 && g.measureText(sign.name).width > room) {
+      px -= 2;
+      g.font = font(px);
+    }
+    g.fillStyle = '#f4f6f9';
+    g.textAlign = 'left';
+    g.textBaseline = 'middle';
+    g.fillText(sign.name, left, y + SIGN.rowPx / 2 + 2, room);
+  });
+  const tex = new CanvasTexture(c);
+  tex.colorSpace = SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+/** A sign board whose two big faces show row `row` of `rows` of the atlas (the thin edges show a sliver of it). */
+function signBoard(row: number, rows: number): BufferGeometry {
+  const geo = new BoxGeometry(SIGN.w, SIGN.h, SIGN.d).translate(0, SIGN.bottomM + SIGN.h / 2, 0);
+  const uv = geo.getAttribute('uv');
+  for (let k = 0; k < uv.count; k++) uv.setY(k, 1 - (row + 1) / rows + uv.getY(k) / rows);
+  uv.needsUpdate = true;
+  return geo;
+}
+
 export class TrailProps {
   readonly group = new Group();
   readonly stats: TrailPropStats;
+  /** The trailhead signs put up (none without a document to paint them on). */
+  readonly signs: readonly RunSign[];
   private readonly geometries: BufferGeometry[] = [];
   private readonly materials: Material[] = [];
   private readonly sunLists: Array<{ mesh: InstancedMesh; list: readonly Placed[] }> = [];
+  private readonly textures: Texture[] = [];
 
   constructor(
     trails: readonly Trail[],
@@ -189,7 +317,38 @@ export class TrailProps {
       add(instanced('landmark-masts', geo(new CylinderGeometry(0.18, 0.28, 18, 8, 1).translate(0, 9, 0)), mat('mast', 0), masts.map((m) => ({ ...m, paint: 0xe8e8e8 })), () => [1, 1, 1]), masts, true);
       add(instanced('landmark-flags', geo(new BoxGeometry(4.5, 2.6, 0.08).translate(2.4, 16.4, 0)), mat('mast', 0), masts, () => [1, 1, 1]), masts, true);
     }
-    this.stats = { markers: markers.length, banners: banners.length, boxes: decks.length, landmarks: masts.length };
+    // Trailhead signs: the posts like the banners' (instanced), each board its own mesh on the one name atlas.
+    const spots = runSigns(trails, ground, country);
+    const atlas = signAtlas(spots);
+    const signs = atlas ? spots : [];
+    this.signs = signs;
+    if (atlas) {
+      this.textures.push(atlas);
+      const posts: Coloured[] = signs.flatMap((sg) => {
+        const ax = Math.cos(sg.yaw);
+        const az = Math.sin(sg.yaw);
+        const half = SIGN.w / 2 - SIGN.postInsetM;
+        return [-1, 1].map((side) => {
+          // Local +x of a prop turned by `yaw` (instanced turns by -yaw about up) is (cos yaw, sin yaw) on the ground.
+          const x = sg.x + ax * half * side;
+          const z = sg.z + az * half * side;
+          return { x, y: ground.heightAt(x, z), z, yaw: 0, paint: 0x2a2a2e };
+        });
+      });
+      const postLen = SIGN.bottomM + SIGN.h + 0.6;
+      add(instanced('run-sign-posts', geo(new CylinderGeometry(0.06, 0.06, postLen, 6, 1).translate(0, postLen / 2 - 0.5, 0)), mat('sign', 900), posts, () => [1, 1, 1]), posts, true);
+      const boardMat = propMaterial(0xffffff, { snow: false, fadeEndM: 900, key: 'sign-board' }) as MeshStandardMaterial;
+      boardMat.map = atlas;
+      this.materials.push(boardMat);
+      signs.forEach((sg, r) => {
+        const mesh = instanced(`run-sign-${r}`, geo(signBoard(r, signs.length)), boardMat, [sg], () => [1, 1, 1]);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        this.group.add(mesh);
+        this.sunLists.push({ mesh, list: [sg] });
+      });
+    }
+    this.stats = { markers: markers.length, signs: signs.length, banners: banners.length, boxes: decks.length, landmarks: masts.length };
   }
 
   /** Reads every prop's baked sun visibility at its foot. */
@@ -209,6 +368,7 @@ export class TrailProps {
   dispose(): void {
     for (const g of this.geometries) g.dispose();
     for (const m of this.materials) m.dispose();
+    for (const t of this.textures) t.dispose();
     for (const { mesh } of this.sunLists) mesh.geometry.dispose();
     this.group.clear();
   }
