@@ -7,4 +7,6 @@
 | `face.webp` | The face's skin texture | A crop of the base body's CC0 skin texture, made by the same build | CC0 (derived from the base body) |
 | `fabric-height.webp` | The clothes' fine folds, seams and pocket edges as a height map | Baked by `tools/character/blender/garments.py` and `folds.py` in the same build, the folds from a cloth simulation of the clothes in Blender (`cloth_sim.py`) | The repo's own work |
 
+Outside textures in `public/terrain` (`snow-height.jpg`, Poly Haven "Snow 02"; `rock-detail.jpg`, Poly Haven "Rock Face 03" by Dario Barresi and Rico Cilliers) are CC0 1.0 too and are recorded in `docs/ART.md`.
+
 No mesh, texture or animation from any commercial game is in this folder. Mixamo was not used (its terms are not CC0). The full record of outside assets is in `docs/ART.md`.

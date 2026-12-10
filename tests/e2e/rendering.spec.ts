@@ -30,6 +30,7 @@ interface Hook {
   view(pos: V3 | null, target?: V3): void;
   benchRender(frames?: number): number;
   sun(): { azimuthDeg: number; elevationDeg: number } | null;
+  nearestTree(x: number, z: number): [number, number, number, number] | null;
   gl(): { renderer: string; calls: number; triangles: number };
   quality(): { level: string };
 }
@@ -76,6 +77,10 @@ interface Views {
   chase: [V3, V3];
   vista: [V3, V3];
   across: [V3, V3];
+  /** Up into the sky 40 degrees round from the sun, 16 degrees above the level: the dome, the clouds and the glow. */
+  sky: [V3, V3];
+  /** The nearest tree to a point 120 m down the fall line, from 30 m on its sunlit side, 4 m up: the near conifer. */
+  trees: [V3, V3] | null;
 }
 
 /** Camera placements from the start and its fall line (the same ground on every build). */
@@ -120,7 +125,26 @@ async function views(page: Page): Promise<Views> {
     [start.x, (await ground(start.x, start.z)) + 6, start.z],
     [tx, (await ground(tx, tz)) + 30, tz],
   ];
-  return { chase, vista, across };
+  const skyAz = az0 + (40 * Math.PI) / 180;
+  const sy0 = (await ground(start.x, start.z)) + 10;
+  const sky: [V3, V3] = [
+    [start.x, sy0, start.z],
+    [start.x + Math.cos(skyAz) * 2000, sy0 + Math.tan((16 * Math.PI) / 180) * 2000, start.z + Math.sin(skyAz) * 2000],
+  ];
+  const tx0 = start.x + ex * 120;
+  const tz0 = start.z + ez * 120;
+  const tree = await call(page, (h, a) => h.nearestTree((a as number[])[0] ?? 0, (a as number[])[1] ?? 0), [tx0, tz0]);
+  let trees: [V3, V3] | null = null;
+  if (tree) {
+    const [tx, ty, tz, th] = tree;
+    const cx2 = tx + sx * 30;
+    const cz2 = tz + sz * 30;
+    trees = [
+      [cx2, (await ground(cx2, cz2)) + 4, cz2],
+      [tx, ty + th * 0.45, tz],
+    ];
+  }
+  return { chase, vista, across, sky, trees };
 }
 
 async function look(page: Page, v: [V3, V3]): Promise<void> {
@@ -214,13 +238,18 @@ test.describe('stills', () => {
       const errors = collectErrors(page);
       await ride(page, peak, stillsQuality);
       const v = await views(page);
-      for (const name of ['chase', 'vista', 'across'] as const) {
-        await look(page, v[name]);
+      for (const name of ['chase', 'vista', 'across', 'sky', 'trees'] as const) {
+        const at = v[name];
+        if (!at) continue;
+        await look(page, at);
+        // The sky look is a still of the dome and its clouds: no speed blur from the camera's jump up to it.
+        if (name === 'sky') await setSpeed(page, 0);
         await page.waitForTimeout(3500);
         const path = join(stillsDir, `${stillsTag}-${stillsQuality}-${peak}-${name}.png`);
         await page.screenshot({ path });
         const fx = await page.evaluate(() => (window as unknown as { __steezRender?: RenderHook }).__steezRender?.speedFx() ?? null);
         console.log(`STILL ${path} ${JSON.stringify(fx)}`);
+        if (name === 'sky') await setSpeed(page, null);
       }
       if (stillsSpeed > 0) {
         await look(page, v.chase);

@@ -3,7 +3,7 @@
 // level reads a QualitySettings (see quality.ts).
 
 import {
-  AgXToneMapping,
+  ACESFilmicToneMapping,
   Color,
   DataTexture,
   DirectionalLight,
@@ -57,13 +57,17 @@ export const SUN_DIR: Readonly<Vector3> = new Vector3(...sunDirection(DEFAULT_SU
 /** Sky radiance units to scene units (see sceneUniforms.uSkyScale). */
 const SKY_SCALE = 0.25;
 /** Single scattering misses the light bounced between air and snow; this brings the shade up to what a snowfield shows. */
-const AMBIENT_BOOST = 2.6;
+const AMBIENT_BOOST = 2.4;
 /**
  * Exposure for sunlit snow to sit well below white (the brightest snow in a frame at sRGB luma 185 to 200,
  * a frame's mean about 150), so the snowfield keeps its shading and the colours keep their saturation.
  * It was 1.75, which put snow at 235 to 245, a white with nothing in it.
  */
 export const EXPOSURE = 0.85;
+/** Sunlight on the clouds' lit side, as a share of the sun's scene intensity (a white, matt surface: albedo over pi). */
+const CLOUD_SUN = 0.24;
+/** Sky light on the clouds' shaded side, as a multiple of the sky's mean radiance. */
+const CLOUD_SHADE = 1.9;
 
 export interface LoadedSpot {
   readonly terrain: Terrain;
@@ -115,7 +119,7 @@ export class World {
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false });
     this.renderer.outputColorSpace = SRGBColorSpace;
-    this.renderer.toneMapping = AgXToneMapping;
+    this.renderer.toneMapping = ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = EXPOSURE;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = PCFShadowMap;
@@ -250,6 +254,9 @@ export class World {
     this.hemi.intensity = Math.PI * al * SKY_SCALE * AMBIENT_BOOST;
     // Light bounced up from sunlit snow, for faces turned to the ground.
     this.hemi.groundColor.setRGB(0.55 * this.sun.color.r, 0.53 * this.sun.color.g, 0.52 * this.sun.color.b);
+    // The cloud deck (clouds.ts): lit like a white, matt surface by this sun, its bellies by the sky light.
+    sceneUniforms.uCloudSun.value.copy(this.sun.color).multiplyScalar(this.sunBase * CLOUD_SUN);
+    sceneUniforms.uCloudShade.value.setRGB(a[0], a[1], a[2]).multiplyScalar(SKY_SCALE * CLOUD_SHADE);
     const h = table.horizon;
     this.scene.fog = new FogExp2(new Color(h[0] * SKY_SCALE, h[1] * SKY_SCALE, h[2] * SKY_SCALE).getHex(), 1.2e-5);
   }
@@ -472,6 +479,7 @@ export class World {
     this.sun.intensity = this.sunBase * vis;
     sceneUniforms.uSunScale.value = 1 / vis;
     this.sky.position.copy(cam);
+    sceneUniforms.uCloudTime.value = performance.now() / 1000;
     this.trails.update();
     // Speed effects follow the view; the field-of-view kick is added for this draw only, so the camera's
     // own field of view (its framing, src/camera/) is what everything else reads.

@@ -10,6 +10,7 @@
 
 import { BackSide, CustomBlending, Mesh, OneFactor, OneMinusSrcAlphaFactor, ShaderMaterial, SphereGeometry } from 'three';
 import { AERIAL_GLSL, sceneUniforms } from '../rendering/sceneUniforms.ts';
+import { CLOUD_GLSL } from '../rendering/clouds.ts';
 import { SKY_GLOW, glslRgb } from './artStyle.ts';
 
 export function createSkyGlow(): Mesh<SphereGeometry, ShaderMaterial> {
@@ -27,6 +28,10 @@ export function createSkyGlow(): Mesh<SphereGeometry, ShaderMaterial> {
     `,
     fragmentShader: /* glsl */ `
       ${AERIAL_GLSL}
+      uniform vec3 uCloudSun;
+      uniform vec3 uCloudShade;
+      uniform float uCloudTime;
+      ${CLOUD_GLSL}
       varying vec3 vDir;
       void main() {
         vec3 dir = normalize(vDir);
@@ -35,10 +40,16 @@ export function createSkyGlow(): Mesh<SphereGeometry, ShaderMaterial> {
         float l = dot(sky, vec3(0.2126, 0.7152, 0.0722));
         // Overhead: towards a deeper, more saturated blue of the same brightness, away from the sun.
         float deepen = ${SKY_GLOW.zenithDeepen.toFixed(3)} * smoothstep(0.12, 0.75, dir.y) * (1.0 - smoothstep(0.6, 0.95, dot(dir, uAerialSun)));
-        vec3 deep = vec3(0.34, 0.62, 1.55) * l;
+        vec3 deep = vec3(0.24, 0.56, 1.75) * l;
         // The glow is mostly the sky's brightness in the sun's warm colour, a little of its own blue.
         vec3 glow = (sky * 0.35 + l * 0.65) * ${glslRgb(SKY_GLOW.warm)} * stzSunGlow(dot(dir, uAerialSun)) * above;
-        gl_FragColor = vec4(glow + deep * deepen, deepen);
+        // The cloud deck over all of it (premultiplied): out = cloud + (glow + deep blue + sky behind) * (1 - cover).
+        vec4 cloud = stzClouds(dir, uAerialSun);
+        // Distant cloud takes the haze of the sky behind it, as the far ridges do.
+        float far = 1.0 - smoothstep(0.03, 0.3, dir.y);
+        cloud.rgb = mix(cloud.rgb, sky * cloud.a * 1.15, far * 0.55);
+        float keep = (1.0 - deepen) * (1.0 - cloud.a);
+        gl_FragColor = vec4(cloud.rgb + (glow + deep * deepen) * (1.0 - cloud.a), 1.0 - keep);
       }
     `,
     side: BackSide,

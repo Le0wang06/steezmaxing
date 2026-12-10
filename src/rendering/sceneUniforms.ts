@@ -2,7 +2,7 @@
 // They are the same { value } objects in every material, so one write updates
 // them all.
 
-import { Vector2, Vector3, Vector4, type Texture } from 'three';
+import { Color, Vector2, Vector3, Vector4, type Texture } from 'three';
 import { SKY_GLOW, SUN_GLOW_GLSL } from '../environment/artStyle.ts';
 import { LUT_COORD_GLSL } from './atmosphere.ts';
 
@@ -26,20 +26,26 @@ export const sceneUniforms = {
    */
   uSunScale: { value: 1 },
   /** Height fog: x density (1/m) at y = z metres, y = 1 / scale height (1/m), z base altitude, w strength multiplier. */
-  uFog: { value: new Vector4(4e-5, 1 / 1500, 2000, 1) },
+  uFog: { value: new Vector4(2.2e-5, 1 / 1500, 2000, 1) },
   /**
    * Mid-ground haze, on top of the height fog: x optical depth it reaches, y distance (m) it reaches most of
    * that by. The height fog is thin near the eye (a tree 400 m off gained about 3 levels), so the middle
    * distance read as hard as the foreground; this lifts it about a tenth of the way to the sky's colour,
    * the near snow (tens of metres) barely at all. Scaled by uFog.w with the fog.
    */
-  uMidHaze: { value: new Vector2(0.5, 350) },
+  uMidHaze: { value: new Vector2(0.2, 450) },
   /**
    * Extra saturation of the haze (the aerial in-scatter and the low sky), for the path with no grade
-   * pass (low), which has no blue lift after AgX (post.ts BLUE_LIFT): without it the distance and the
+   * pass (low), which has no blue lift after tone mapping (post.ts BLUE_LIFT): without it the distance and the
    * horizon go grey there. 0 on the graded paths.
    */
   uHazeSat: { value: 0 },
+  /** Sunlight on the cloud deck's lit side (scene units; World.setSky, from the sky model's sun). */
+  uCloudSun: { value: new Color(1, 0.97, 0.9) },
+  /** Sky light on the cloud deck's shaded side (scene units). */
+  uCloudShade: { value: new Color(0.25, 0.3, 0.4) },
+  /** Seconds, for the cloud deck's drift (World.render). */
+  uCloudTime: { value: 0 },
 };
 
 /** uHazeSat on the direct path: about what the grade's blue lift does to the horizon. */

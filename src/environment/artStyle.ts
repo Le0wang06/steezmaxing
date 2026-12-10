@@ -112,7 +112,7 @@ vec2 stzRipple(float f) {
 export const TREE_SOFT = { volume: 0.55, outward: 0.8, up: 0.6, baseShade: 0.6, backlight: 0.9 } as const;
 
 /** Sky glow around the sun: wide halo, tight aureole, their strengths, and how much the zenith deepens. */
-export const SKY_GLOW = { wide: 6, tight: 90, wideGain: 0.55, tightGain: 1.6, zenithDeepen: 0.32, warm: [1.0, 0.82, 0.6] } as const;
+export const SKY_GLOW = { wide: 6, tight: 90, wideGain: 0.55, tightGain: 1.6, zenithDeepen: 0, warm: [1.0, 0.82, 0.6] } as const;
 
 /**
  * The glow added around the sun, as a multiple of the sky's own radiance there, at angle `cosAngle`

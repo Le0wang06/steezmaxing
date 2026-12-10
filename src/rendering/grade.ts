@@ -1,6 +1,6 @@
 // The highlight shape in the grade pass (post.ts), kept apart so it is unit tested in Node.
 //
-// After AgX, sunlit snow lands in the curve's shoulder: two slopes a whole stop apart in light come
+// After tone mapping (ACES filmic; AgX until the fun/graphics art pass), sunlit snow lands in the curve's shoulder: two slopes a whole stop apart in light come
 // out a few sRGB levels apart, and a snowfield in sun reads as flat white. This stretches
 // luminance about the snow's own level, in sRGB-encoded space so the stretch is even to the eye:
 // y' = y + (A (y - p) + B) exp(-((y - p) / s)^2), where the small lift B offsets the
@@ -10,13 +10,13 @@
 // pivot its slope is 1 + A; it stays monotonic, so no tone ever overtakes another.
 
 /** Encoded (sRGB) level the stretch pivots about: sunlit snow seen at a slant (at EXPOSURE, world.ts). */
-export const SHAPE_PIVOT = 0.68;
+export const SHAPE_PIVOT = 0.84;
 /** Width of the stretch in encoded units. */
 export const SHAPE_WIDTH = 0.09;
 /** Extra slope at the pivot. With the lift, must stay below about 1.9 for the curve to stay monotonic. */
 export const SHAPE_AMOUNT = 0.8;
 /** Lift at the pivot in encoded units (about 7 sRGB levels). */
-export const SHAPE_LIFT = 0.026;
+export const SHAPE_LIFT = 0;
 
 function srgbEncode(c: number): number {
   return c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;

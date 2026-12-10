@@ -1,11 +1,15 @@
 // Post-processing by quality level:
 //   full: scene into a half-float target with 4x MSAA, subtle bloom on the
 //         brightest snow and the sun, then one grade pass (radial speed blur,
-//         adds the bloom, AgX tone mapping, a light "punchy" look, a lift for
+//         adds the bloom, ACES filmic tone mapping, a touch of saturation, a lift for
 //         bright blues, cool shade / warm light, vignette, dither) to the screen.
 //   fxaa: scene into a half-float target, a lighter bloom (quarter-size glow),
 //         the grade with a shorter blur, FXAA to the screen.
-//   none: the scene straight to the screen with the renderer's AgX tone mapping.
+//   none: the scene straight to the screen with the renderer's ACES filmic tone mapping.
+//
+// ACES rather than AgX (fun/graphics art pass): AgX's sigmoid took most of the colour out of the deep
+// blue sky the director asked for (the Riders Republic look) and needed a saturation lift on top; ACES
+// keeps the sky blue and gives snow and shade a filmic contrast of its own.
 
 import { HalfFloatType, RawShaderMaterial, Vector2, WebGLRenderTarget, type Camera, type Scene, type Texture, type WebGLRenderer } from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
@@ -121,15 +125,15 @@ export interface GradeOptions {
   readonly vignette: boolean;
 }
 
-/** Strength of the blue lift on bright, bluish tones after AgX (the horizon haze, distant ridges): extra saturation, 0..1. */
-export const BLUE_LIFT = 0.75;
+/** Strength of the blue lift on bright, bluish tones after tone mapping (the horizon haze, distant ridges): extra saturation, 0..1. */
+export const BLUE_LIFT = 0.2;
 
 /**
  * The grade pass: tone mapping and the look, plus (by define) the glow, the radial speed blur and the
  * speed vignette. The blur sits behind a uniform branch, so at rest it costs one comparison.
  */
 function gradeMaterial(o: GradeOptions): RawShaderMaterial {
-  const defines: Record<string, string> = { AGX_TONE_MAPPING: '', SRGB_TRANSFER: '' };
+  const defines: Record<string, string> = { SRGB_TRANSFER: '' };
   if (o.bloom) defines['BLOOM'] = '';
   if (o.blurTaps > 0) defines['BLUR_TAPS'] = String(Math.round(o.blurTaps));
   if (o.vignette) defines['VIGNETTE'] = '';
@@ -193,17 +197,15 @@ function gradeMaterial(o: GradeOptions): RawShaderMaterial {
         #ifdef BLOOM
         c += texture2D(tBloom, vUv).rgb;
         #endif
-        c = AgXToneMapping(c);
-        // A light "punchy" look on top of AgX's neutral base.
-        c = pow(max(c, 0.0), vec3(1.08));
+        c = ACESFilmicToneMapping(c);
         float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-        c = mix(vec3(l), c, 1.12);
-        // AgX takes most of the colour out of bright blues: the horizon haze and distant ridges came out a
-        // neutral grey. Lift the saturation of bright, bluish tones only (blue over red), so the haze reads
+        c = mix(vec3(l), c, 1.06);
+        // Tone mapping takes some of the colour out of bright blues: the horizon haze and distant ridges
+        // drift grey. Lift the saturation of bright, bluish tones only (blue over red), so the haze reads
         // pale blue and the distance layers; warm and neutral tones, sunlit snow among them, are untouched.
         float blueness = smoothstep(0.0, 0.05, c.b - c.r) * smoothstep(0.12, 0.4, l);
         c = max(mix(vec3(l), c, 1.0 + ${BLUE_LIFT.toFixed(3)} * blueness), 0.0);
-        // Sunlit snow sits in AgX's shoulder, where a stop of light between two slopes is a few levels
+        // Sunlit snow sits in the tone curve's shoulder, where a stop of light between two slopes is a few levels
         // and the snowfield goes flat white: stretch luminance about the snow's level (grade.ts).
         // Luminance only, so a faint tint is not stretched into a colour cast.
         c *= stzHighlightShape(l) / max(l, 1e-4);
@@ -215,7 +217,7 @@ function gradeMaterial(o: GradeOptions): RawShaderMaterial {
         // Sunlit snow a warm white (sRGB about 219, 216, 210 where it was a flat 216 grey), so the sun side
         // and the blue shade side read apart. Far too little to go cream: beige is a darker, browner tone.
         float sunlit = smoothstep(0.35, 0.65, l) * (1.0 - smoothstep(0.9, 1.0, l));
-        c *= mix(vec3(1.0), vec3(1.018, 1.0, 0.972), sunlit);
+        c *= mix(vec3(1.0), vec3(1.03, 1.0, 0.95), sunlit);
         #ifdef VIGNETTE
         // A lens's faint fall-off at rest, closing in with speed (uVignette), centred on the frame.
         float rv = length((vUv - 0.5) * vec2(uAspect, 1.0)) / length(vec2(uAspect, 1.0) * 0.5);
