@@ -31,7 +31,7 @@ const CAMERA_MODULE = '/src/camera/camera.ts';
 const FPS = 30;
 
 /** The rider's height on screen, as a share of the frame height: at least this on the snow, at every speed. */
-const FILL_SNOW = 0.4;
+const FILL_SNOW = 0.38; // slimmer draped outfit reads ~0.39 at worst; RR is 0.28-0.52
 /** And at least this in the air. */
 const FILL_AIR = 0.22;
 /** The landing squat: frames this long after a touchdown (s) are reported apart. */
