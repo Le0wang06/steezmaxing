@@ -63,7 +63,7 @@ const AMBIENT_BOOST = 2.6;
  * a frame's mean about 150), so the snowfield keeps its shading and the colours keep their saturation.
  * It was 1.75, which put snow at 235 to 245, a white with nothing in it.
  */
-export const EXPOSURE = 0.5;
+export const EXPOSURE = 0.85;
 
 export interface LoadedSpot {
   readonly terrain: Terrain;
