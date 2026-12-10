@@ -22,7 +22,7 @@
 // y = metres, the same frame Heightmap and the physics use.
 
 import { mulberry32 } from '../core/rng.ts';
-import { clearTrees, keepTree, type Corridor } from '../environment/corridor.ts';
+import { clearTrees, corridorCells, keepTree, type Corridor } from '../environment/corridor.ts';
 import { clearOfCorridors, packFeatures, placeFeatures, unpackFeatures, type FeatureSite } from '../environment/snowFeatures.ts';
 import { ROCK_STRIDE, placeRocks, rockInstances, type RockInstances, type RockSite } from '../environment/rockPlacement.ts';
 import { fromHalf, toHalf } from './halfFloat.ts';
@@ -425,10 +425,14 @@ export function withCorridors(bake: TileBake, p: BakeParams): TileBake {
   const features = unpackFeatures(bake.features);
   const kept = features.filter((f) => clearOfCorridors(f, corridors));
   if (kept.length !== features.length) out = { ...out, features: packFeatures(kept) };
+  // Only rocks in cells a corridor reaches need the exact (slow) test: a tile holds up to 14 000.
+  const nearCorridor = corridorCells(corridors);
   const rocks: number[] = [];
   for (let k = 0; k < bake.rockCount; k++) {
     const o = k * ROCK_STRIDE;
-    if (keepTree(corridors, bake.rocks[o] ?? 0, bake.rocks[o + 2] ?? 0)) {
+    const x = bake.rocks[o] ?? 0;
+    const z = bake.rocks[o + 2] ?? 0;
+    if (!nearCorridor(x, z) || keepTree(corridors, x, z)) {
       for (let c = 0; c < ROCK_STRIDE; c++) rocks.push(bake.rocks[o + c] ?? 0);
     }
   }
