@@ -3,7 +3,7 @@ import { cameraOptions, setCameraOptions } from '../../src/camera/camera.ts';
 import { Controls, quantizeSteer, readPad, shapeAxis, shapeStickX, STEER, SteerRamp, SteerSmoother, type PadAction, type TouchState } from '../../src/camera/devices.ts';
 import type { InputSource } from '../../src/core/game.ts';
 import { InputTape } from '../../src/gameplay/ghost.ts';
-import type { RiderInput } from '../../src/physics/physics.ts';
+import { PHYS, type RiderInput } from '../../src/physics/physics.ts';
 import { GameSim, SIM_DT } from '../../src/physics/sim.ts';
 import type { StartSpot } from '../../src/geospatial/startPoint.ts';
 import { Heightmap } from '../../src/terrain/heightmap.ts';
@@ -132,7 +132,7 @@ describe('Controls', () => {
     kb.input = { steer: 1, tuck: true, brake: false, jump: true };
     const c = new Controls(kb);
     c.coast = true;
-    expect(c.read()).toEqual({ steer: 0, tuck: false, brake: true, jump: false });
+    expect(c.read()).toEqual({ steer: 0, tuck: false, brake: true, jump: false, assist: 'assisted' });
     expect(c.used.has('brake')).toBe(false);
   });
 
@@ -217,13 +217,15 @@ describe('steering feel', () => {
     expect(v).toBe(1);
     // A fraction is capped by the ramp, never raised.
     const fresh = new SteerRamp();
-    expect(fresh.next(0.3, SIM_DT)).toBe(0.3);
+    expect(fresh.next(STEER.rampFloor * 0.5, SIM_DT)).toBe(STEER.rampFloor * 0.5);
+    const capped = new SteerRamp();
+    expect(capped.next(0.3, SIM_DT)).toBe(Math.min(0.3, STEER.rampFloor));
   });
 
   it('releases over releaseTime on the snow, at once in the air, and reverses through zero to the floor', () => {
     const full = (): SteerRamp => {
       const r = new SteerRamp();
-      for (let k = 0; k < 30; k++) r.next(1, SIM_DT);
+      for (let k = 0; k <= Math.ceil(STEER.rampTime / SIM_DT); k++) r.next(1, SIM_DT);
       return r;
     };
     // On the snow: down a share dt / releaseTime a step, zero after releaseTime.
@@ -242,7 +244,7 @@ describe('steering feel', () => {
     // A reversal runs down through zero and starts the other side at the floor, never jumping across.
     const rev = full();
     const seen: number[] = [];
-    for (let k = 0; k < 40; k++) seen.push(rev.next(-1, SIM_DT));
+    for (let k = 0; k < Math.ceil((STEER.releaseTime + STEER.rampTime) / SIM_DT) + 4; k++) seen.push(rev.next(-1, SIM_DT));
     for (let k = 1; k < seen.length; k++) expect(Math.abs((seen[k] as number) - (seen[k - 1] as number))).toBeLessThanOrEqual(STEER.rampFloor + SIM_DT / STEER.releaseTime + 1e-9);
     expect(seen.find((x) => x < 0)).toBe(-STEER.rampFloor);
     expect(seen[seen.length - 1]).toBe(-1);
@@ -306,7 +308,7 @@ describe('input to edge latency', () => {
 
   for (const discipline of ['snowboard', 'ski'] as const) {
     for (const tuck of [false, true]) {
-      it(`starts the carve on the first step and builds the same edge as a snapped key (${discipline}${tuck ? ', tucked' : ''})`, () => {
+      it(`starts the carve on the first step, never ahead of a snapped key, and reaches the same full edge (${discipline}${tuck ? ', tucked' : ''})`, () => {
         const kb = new FakeKeyboard();
         kb.input = { ...NONE, steer: 1 };
         const c = new Controls(kb);
@@ -315,11 +317,36 @@ describe('input to edge latency', () => {
         // Latency: the edge moves on the step that reads the key, the first step of the press.
         expect(ramped[0]).toBeGreaterThan(0);
         expect(snapped[0]).toBeGreaterThan(0);
-        // The physics edge builds slower than the ramp rises, so the carve is identical, step for step.
-        for (let k = 0; k < ramped.length; k++) expect(ramped[k]).toBeCloseTo(snapped[k] as number, 9);
+        // The ramp shapes the edge (the realism pass): it can only hold it back, and a held key gets the full edge.
+        for (let k = 0; k < ramped.length; k++) expect(ramped[k] as number).toBeLessThanOrEqual((snapped[k] as number) + 1e-9);
+        expect(ramped.at(-1)).toBeCloseTo(snapped.at(-1) as number, 9);
       });
     }
   }
+});
+
+describe('keyboard carving: a tap carves gently, a hold rolls onto the full edge', () => {
+  beforeEach(() => {
+    vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal('navigator', { getGamepads: () => [] });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('a 0.08 s tap peaks under 40 percent of the full edge; held, the board is on its full edge within 0.4 s', () => {
+    const kb = new FakeKeyboard();
+    const c = new Controls(kb);
+    const tapSteps = Math.round(0.08 / SIM_DT);
+    const tap = edgeAfterPress('snowboard', false, (k) => {
+      kb.input = { ...NONE, steer: k < tapSteps ? 1 : 0 };
+      return c.read().steer;
+    });
+    const held = edgeAfterPress('snowboard', false, () => 1);
+    expect(Math.max(...tap)).toBeLessThan(0.4 * PHYS.maxEdge);
+    expect(Math.max(...tap)).toBeGreaterThan(0.1 * PHYS.maxEdge);
+    expect(held.at(-1)).toBeCloseTo(PHYS.maxEdge, 6);
+  });
 });
 
 describe('ghost tapes', () => {

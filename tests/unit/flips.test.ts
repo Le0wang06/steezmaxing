@@ -7,6 +7,7 @@ import {
   BOARD_PHYS,
   DEFAULT_TUNING,
   PHYS,
+  REALISM_ENDS,
   SKI_PHYS,
   bodyUp,
   createRider,
@@ -285,19 +286,28 @@ describe('flips: landings', () => {
   });
 
   it('the land event carries the stance at take-off, and off-axis only when the spin and flip ran together', () => {
-    // A spin first, let go until the rider has checked it below the off-axis rate, then a back flip (arcade, where the air can start a flip): both
-    // past a half turn, but one after the other, so not off-axis. A spin left turning slowly under the flip would count.
+    // A spin first (thrown at the take-off), checked with the opposite steer so it stops on the half turn, then a back flip (arcade, where the air can start a flip): both past a half turn, but one
+    // after the other, so not off-axis. A spin left turning slowly under the flip would count.
     const arcade = tuningFor(0);
     const sequential: RiderEvent[] = [];
-    for (let spinS = 0.3; spinS <= 0.6; spinS += 0.05) {
+    for (let thrown = 4; thrown <= 8; thrown += 0.5) {
       const events = sweep(
-        () => launched(30, 10, 0),
+        () => {
+          const l = launched(30, 10, 0);
+          l.s.spinRate = thrown;
+          return l;
+        },
         (rel) => {
           let flipping = false;
+          let checking = false;
           return (s) => {
-            if (s.airTime > spinS && Math.abs(s.spinRate) < 1) flipping = true;
+            // Check it so it stops on the half turn (a spin at w stops in w^2 / 2a of yaw), where nothing settles it again.
+            const accel = PHYS.spinAirAccel * arcade.airControl;
+            if (s.spin + (s.spinRate * s.spinRate) / (2 * accel) >= Math.PI) checking = true;
+            // Stopped below the settle's threshold, so nothing in the air turns it again.
+            if (checking && Math.abs(s.spinRate) < PHYS.settleMinRate * 0.8) flipping = true;
             const pull = flipping && Math.abs(s.flip) < rel * DEG;
-            return { ...NONE, steer: s.airTime < spinS ? 1 : 0, pitch: pull ? -1 : 0, grab: pull };
+            return { ...NONE, steer: checking && !flipping ? -1 : 0, pitch: pull ? -1 : 0, grab: pull };
           };
         },
         arcade,
@@ -326,14 +336,17 @@ describe('flips: landings', () => {
   });
 
   it('a cork 720 lands off-axis with one inversion: a back flip and two spins together', () => {
+    // Both rotations are set at the take-off: the flip wound up fully, the spin thrown at `thrown` rad/s; the grab pulls
+    // both in, and is let go to land.
     const found: RiderEvent[] = [];
-    for (let steerS = 0.3; steerS <= 1.1 && found.length === 0; steerS += 0.05) {
+    for (let thrown = 5; thrown <= PHYS.spinRate / PHYS.spinInertiaRatio + 1e-9 && found.length === 0; thrown += 0.25) {
       const events = sweep(
-        () => launched(25, 6.5, -CAP),
-        (rel) => (s) => {
-          const grab = Math.abs(s.flip) < rel * DEG && s.airTime > 0.25;
-          return { ...NONE, grab, steer: !grab && s.airTime < steerS ? 1 : 0 };
+        () => {
+          const l = launched(25, 6.5, -CAP);
+          l.s.spinRate = thrown;
+          return l;
         },
+        (rel) => (s) => ({ ...NONE, grab: Math.abs(s.flip) < rel * DEG && s.airTime > 0.25 }),
       );
       found.push(...events.filter((e) => e.type === 'land' && e.clean && e.flipDeg === -360 && e.spinDeg === 720));
     }
@@ -358,7 +371,7 @@ describe('flips: landings', () => {
     // The tolerances follow the realism, as the spin ones do.
     expect(tuningFor(0).uprightCleanDeg).toBeGreaterThan(tuningFor(0.5).uprightCleanDeg);
     expect(tuningFor(0.5).uprightCleanDeg).toBeGreaterThan(tuningFor(1).uprightCleanDeg);
-    expect(tuningFor(1).uprightCrashDeg).toBe(tuningFor(1).uprightCleanDeg + 20);
+    expect(tuningFor(1).uprightCrashDeg).toBe(tuningFor(1).uprightCleanDeg + REALISM_ENDS.realistic.uprightCrashMarginDeg);
   });
 
   it('the landing assist eases the last few degrees, more at arcade', () => {
@@ -464,9 +477,11 @@ describe('flips: the autopilot', () => {
     expect(flipTrickFor(kicker(0), 0.8, 'snowboard')).toBeNull();
     expect(flipTrickFor(kicker(0), 1.05, 'snowboard')?.spinDeg).toBe(0);
     expect(flipTrickFor(kicker(0), 2.1, 'ski')).toBe(DOUBLE_FLIP);
-    const names = new Set([0, 1, 2, 3, 4, 5].map((i) => flipTrickFor(kicker(i), 1.4, 'snowboard')?.name));
+    // A cork needs 1.45 s: the take-off's spin momentum cap carries 720 degrees in about that.
+    expect(flipTrickFor(kicker(2), 1.4, 'snowboard')?.spinDeg).toBe(0);
+    const names = new Set([0, 1, 2, 3, 4, 5].map((i) => flipTrickFor(kicker(i), 1.5, 'snowboard')?.name));
     expect(names).toEqual(new Set(FLIP_TRICKS.snowboard.map((t) => t.name)));
-    const skis = new Set([0, 1, 2, 3, 4, 5].map((i) => flipTrickFor(kicker(i), 1.4, 'ski')?.name));
+    const skis = new Set([0, 1, 2, 3, 4, 5].map((i) => flipTrickFor(kicker(i), 1.5, 'ski')?.name));
     expect(skis).toEqual(new Set(['backflip', 'misty 720', 'cork 720']));
   });
 

@@ -1,7 +1,9 @@
-// The trick part of the HUD, built into the existing #hud: the live air readout beside the rider, the combo
-// line and the free-ride session line inside the score chip, and the first-ride trick hints above the
-// control chips. All the numbers come from the gameplay modules; this only draws them, and only touches
-// the DOM when a value changes. Styles: the "Tricks" block at the end of src/styles.css.
+// The trick part of the HUD, built into the existing #hud: the trick card beside the rider (the name it would
+// land as, the spin, flip and grab so far, and a one-line coaching hint), the combo line and the free-ride
+// session line inside the score chip, and the first-ride trick hints above the control chips. The running
+// total in the air is not here: the left earning stack (src/ui/hud.ts, src/ui/airTicker.ts) is the one score
+// readout. All the numbers come from the gameplay modules; this only draws them, and only touches the DOM
+// when a value changes. Styles: the "Tricks" block at the end of src/styles.css.
 
 import type { Device } from '../camera/devices.ts';
 import type { AirReadout } from './airReadout.ts';
@@ -38,7 +40,6 @@ export class TrickHud {
   private readonly airFlip: HTMLElement;
   private readonly airGrab: HTMLElement;
   private readonly airGrabBar: HTMLElement;
-  private readonly airPoints: HTMLElement;
   private readonly airCue: HTMLElement;
   private readonly chain: HTMLElement;
   private readonly chainText: HTMLElement;
@@ -68,9 +69,7 @@ export class TrickHud {
     this.airGrab = div('air-meter', meters);
     this.airGrabBar = div('air-grab-bar', this.airGrab);
     this.airGrabBar.append(document.createElement('i'));
-    const foot = div('air-foot', this.air);
-    this.airPoints = div('air-points', foot);
-    this.airCue = div('air-cue', foot);
+    this.airCue = div('air-cue', this.air);
 
     const score = hud.querySelector<HTMLElement>('.hud-score');
     this.chain = div('hud-chain', score ?? hud);
@@ -84,21 +83,28 @@ export class TrickHud {
     this.hints.setAttribute('aria-hidden', 'true');
   }
 
-  /** Draws the live trick (hidden on the snow and on a bump). */
+  /**
+   * Draws the live trick (hidden on the snow and on a bump). While an ollie charges with a wind-up, the card shows
+   * just the tier it will throw ("Wind-up 720 + backflip"), so the commitment is readable before the lip.
+   */
   update(r: AirReadout): void {
-    if (!r.active) {
-      if (this.airShown) {
-        this.air.hidden = true;
-        this.airShown = false;
-        this.hints.dataset['air'] = 'false';
-      }
+    if (!r.active && r.wind !== '') {
+      this.show(true);
+      this.air.dataset['wind'] = 'true';
+      set(this.airTitle, `Wind-up ${r.wind}`);
+      this.airSpin.hidden = true;
+      this.airFlip.hidden = true;
+      this.airGrab.hidden = true;
+      set(this.airCue, '');
+      this.air.dataset['ready'] = 'false';
       return;
     }
-    if (!this.airShown) {
-      this.air.hidden = false;
-      this.airShown = true;
-      this.hints.dataset['air'] = 'true';
+    if (!r.active) {
+      this.show(false);
+      return;
     }
+    this.show(true);
+    this.air.dataset['wind'] = 'false';
     set(this.airTitle, r.title);
     const spin = Math.round(r.spinDeg / 5) * 5;
     set(this.airSpin, spin >= 5 ? `Spin ${spin}°` : '');
@@ -115,10 +121,16 @@ export class TrickHud {
       } else this.airGrab.prepend(document.createTextNode(label));
       (this.airGrabBar.firstElementChild as HTMLElement).style.transform = `scaleX(${r.grabShare.toFixed(2)})`;
     }
-    set(this.airPoints, `+${n(r.points)}`);
     const ready = r.landable && !r.turning;
     this.air.dataset['ready'] = ready ? 'true' : 'false';
-    set(this.airCue, ready ? 'Land it' : r.landable ? '' : 'Finish the turn');
+    set(this.airCue, ready ? 'Land it' : r.plan !== '' ? `for ${r.plan}` : r.landable ? '' : 'Finish the turn');
+  }
+
+  private show(on: boolean): void {
+    if (on === this.airShown) return;
+    this.air.hidden = !on;
+    this.airShown = on;
+    this.hints.dataset['air'] = on ? 'true' : 'false';
   }
 
   /** The combo line: tricks in the chain, its multiplier and what it has made. */

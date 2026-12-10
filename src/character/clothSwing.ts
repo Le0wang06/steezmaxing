@@ -38,7 +38,7 @@ export const HOOD_SPRING: SwingSpring = { freq: 1.8, damping: 0.3, max: 0.06, dr
 const FLARE_PER_SPIN2 = 0.0011;
 const FLARE_MAX = 0.05;
 /** How far the front of the hem tents forward and up over a thigh swung fully forward, metres. */
-export const HEM_TENT = { forward: 0.2, up: 0.06 } as const;
+export const HEM_TENT = { forward: 0.2, up: 0.1 } as const;
 const THIGH_BIND_DIR = new Vector3(0, -1, 0);
 const tentQ = new Quaternion();
 

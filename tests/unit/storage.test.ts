@@ -111,12 +111,12 @@ describe('settings', () => {
     expect(store.current).toEqual(DEFAULT_SETTINGS);
     const seen: string[] = [];
     const stop = store.subscribe((s, prev) => seen.push(`${prev.quality}->${s.quality}`));
-    store.update({ quality: 'low', volume: 0.3, invertSteer: true, showFps: true, mode: 'free', muted: true, discipline: 'ski' });
+    store.update({ quality: 'low', volume: 0.3, invertSteer: true, showFps: true, mode: 'free', muted: true, discipline: 'ski', landingMode: 'manual' });
     stop();
     store.update({ quality: 'high' });
     expect(seen).toEqual(['auto->low']);
     const reloaded = new SettingsStore(storage);
-    expect(reloaded.current).toEqual({ quality: 'high', volume: 0.3, muted: true, invertSteer: true, showFps: true, mode: 'free', discipline: 'ski' });
+    expect(reloaded.current).toEqual({ quality: 'high', volume: 0.3, muted: true, invertSteer: true, showFps: true, mode: 'free', discipline: 'ski', landingMode: 'manual' });
     expect(JSON.parse(storage.getItem(SETTINGS_KEY) ?? '{}')).toMatchObject({ quality: 'high' });
   });
 

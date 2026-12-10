@@ -83,11 +83,28 @@ export const SKI_BOOTS: GarmentSpec = {
  */
 export const FACE_OPEN: 'lower' | 'eyes' = 'lower';
 
-/** Body skin left visible: the face between gaiter and goggles (everything else is covered). */
+/**
+ * Height of the beanie's rim at azimuth a round the head's centre (0 = front, +-pi = back), as
+ * tools/character/blender/head_gear.py beanie_edge models it: high over the brow, down over the
+ * ears, low at the nape.
+ */
+export function beanieEdge(a: number): number {
+  const w = (0.5 + 0.5 * Math.cos(a)) ** 1.6;
+  const ear = 0.014 * Math.exp(-(((Math.abs(a) - (100 * Math.PI) / 180) / ((28 * Math.PI) / 180)) ** 2));
+  return 1.63 + (1.747 - 1.63) * w - ear;
+}
+
+/** Body skin left visible: the face between gaiter and goggles, and the skin just under the beanie's rim. */
 export function skinVisible(p: Vec3): boolean {
-  if (!isHead(p) || p.y >= 1.75 || p.z <= -0.02) return false;
+  if (!isHead(p) || p.y >= 1.75) return false;
+  if (p.z <= -0.02) {
+    // Behind the jaw, the ears and the nape: from inside the gaiter's top (1.605) to 3 cm up under
+    // the beanie's rim, so the knit's edge never shows a gap into the head. A helmet's ear pads
+    // used to hide this band.
+    return p.y > 1.57 && p.y < beanieEdge(Math.atan2(p.x, p.z + 0.005)) + 0.03;
+  }
   // Lower: from just under the gaiter's top (1.565 under the chin), the sides of the neck excepted,
-  // up to the middle of the goggles (above it the frame, lens and helmet hide the face).
+  // up to the middle of the goggles (above it the frame, lens and beanie hide the face).
   if (FACE_OPEN === 'lower') return p.y > 1.56 && p.y < 1.715 && (p.y > 1.6 || Math.abs(p.x) < 0.08);
   return p.y > 1.6;
 }

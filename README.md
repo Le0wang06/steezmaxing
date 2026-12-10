@@ -90,6 +90,8 @@ The world uses no textures or downloaded art: snow, rock, forest, sky and trees 
 
 Elevation data: [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) on AWS, made by Mapzen from SRTM, GMTED2010, ETOPO1, NED, CDEM, ArcticDEM and other sources listed in [tilezen/joerd attribution](https://github.com/tilezen/joerd/blob/master/docs/attribution.md).
 
+Pistes, terrain parks, lifts and run names (`public/mountains/`, `public/trails/`): © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, available under the [Open Database Licence](https://opendatacommons.org/licenses/odbl/). The files in those folders are ODbL databases.
+
 World map (see [docs/GLOBE.md](docs/GLOBE.md)):
 
 - Globe imagery: NASA Blue Marble and VIIRS Black Marble. We acknowledge the use of imagery provided by services from NASA's Global Imagery Browse Services ([GIBS](https://nasa-gibs.github.io/gibs-api-docs/)), part of NASA's Earth Science Data and Information System (ESDIS).

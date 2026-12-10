@@ -30,7 +30,7 @@ import { AERIAL_GLSL, sceneUniforms } from '../rendering/sceneUniforms.ts';
 import { POLE_COLOURS, type Carrier, type Placed, type ResortLayout } from './resortPlacement.ts';
 
 /** Paint per pole colour code (POLE_COLOURS order). */
-const POLE_PAINT: Readonly<Record<(typeof POLE_COLOURS)[number], number>> = {
+export const POLE_PAINT: Readonly<Record<(typeof POLE_COLOURS)[number], number>> = {
   green: 0x2f9e44,
   blue: 0x1c5fd1,
   red: 0xd12a2a,
@@ -38,7 +38,7 @@ const POLE_PAINT: Readonly<Record<(typeof POLE_COLOURS)[number], number>> = {
   orange: 0xf06a10,
 };
 
-interface PropLook {
+export interface PropLook {
   /** Snow on faces turned up. */
   readonly snow: boolean;
   /** Metres beyond which it is not drawn (0: always). */
@@ -48,7 +48,7 @@ interface PropLook {
   readonly key: string;
 }
 
-function propMaterial(colour: number, look: PropLook, opts: { vertexColors?: boolean; instanceColours?: boolean } = {}): MeshStandardMaterial {
+export function propMaterial(colour: number, look: PropLook, opts: { vertexColors?: boolean; instanceColours?: boolean } = {}): MeshStandardMaterial {
   const material = new MeshStandardMaterial({ color: colour, roughness: 0.75, metalness: 0, vertexColors: opts.vertexColors ?? false });
   material.fog = false;
   material.onBeforeCompile = (shader) => {
@@ -210,7 +210,7 @@ const tmpS = new Vector3();
 const tmpM = new Matrix4();
 
 /** One instanced mesh of `geometry` at each placed prop, its x axis along the prop's yaw. */
-function instanced(
+export function instanced(
   name: string,
   geometry: BufferGeometry,
   material: Material,

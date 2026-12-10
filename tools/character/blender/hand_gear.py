@@ -17,10 +17,10 @@ import gearlib as g
 
 FINGERS = ('index', 'middle', 'ring', 'pinky')
 GLOVE = 0.0035  # glove thickness over the skin
-# Insulated fingers are fat: at least this radius, touching at the base (2.5 cm apart). Fat fingers
+# Insulated fingers are fat: at least this radius, pressed together at the base (2.5 cm apart). Fat fingers
 # also read shorter, which keeps the gloved hand from looking like a mannequin's long thin one.
-MIN_RADIUS = {'index': 0.0128, 'middle': 0.0132, 'ring': 0.0126, 'pinky': 0.0114, 'thumb': 0.0140}
-MAX_RADIUS = 0.0148
+MIN_RADIUS = {'index': 0.0136, 'middle': 0.0140, 'ring': 0.0133, 'pinky': 0.0120, 'thumb': 0.0150}
+MAX_RADIUS = 0.0156
 # Glove finger length from the knuckle, against the hand's own.
 SHORTEN = {'finger': 0.9, 'thumb': 0.95}
 
@@ -84,9 +84,9 @@ def profile(lx, f):
         (-0.140, 0.068, 0.065, -0.007, 0.012, 2.0),
         (-0.085, 0.064, 0.061, -0.007, 0.010, 2.0),
         (-0.040, 0.049, 0.043, -0.006, 0.002, 2.1),
-        (-0.010, 0.040, 0.030, -0.006, -0.004, 2.3),
-        (0.030, 0.051, 0.034, -0.007, -0.002, 2.7),
-        (k - 0.004, 0.056, 0.031, -0.006, -0.002, 3.0),
+        (-0.010, 0.042, 0.033, -0.006, -0.004, 2.3),
+        (0.030, 0.054, 0.038, -0.007, -0.002, 2.7),
+        (k - 0.004, 0.059, 0.035, -0.006, -0.002, 3.0),
     ]
     if lx <= keys[0][0]:
         return keys[0][1:]
@@ -113,7 +113,9 @@ def build_glove(ref, s):
 
     # Gauntlet and palm: outer loft from the open cuff to the knuckles, rounded off.
     b = g.Builder()
-    xs = [-0.140 + i * 0.0075 for i in range(int((f.knuckle + 0.140) / 0.0075) + 1)]
+    # Rings 11 mm apart: the gauntlet and palm curve gently along their length (finer rings cost a
+    # third of the glove's triangles and showed nothing).
+    xs = [-0.140 + i * 0.011 for i in range(int((f.knuckle + 0.140) / 0.011) + 1)]
     outer = [section(f, x, sides) for x in xs]
     for k in range(1, 4):
         a = (math.pi / 2) * k / 4
@@ -194,7 +196,7 @@ def build_glove(ref, s):
     side = ax.cross(f.y).normalized()
     up = side.cross(ax).normalized()
     tb = g.Builder()
-    g.ellipsoid(tb, f.h.lerp(t1, 0.55) - f.y * 0.004, (0.030, 0.017, 0.021), (ax, up, side), 20, 10)
+    g.ellipsoid(tb, f.h.lerp(t1, 0.55) - f.y * 0.004, (0.030, 0.017, 0.021), (ax, up, side), 16, 8)
     thenar = tb.object('glove-thenar-' + s)
     g.assign_by_region(thenar, lambda c, n: 'glove_leather' if n.dot(f.y) < 0.3 else 'glove_shell')
     g.tag(thenar, 6)
@@ -205,7 +207,7 @@ def build_glove(ref, s):
     pb = g.Builder()
     lx = f.knuckle - 0.028
     w, h, cy, cz, p = profile(lx, f)
-    g.ellipsoid(pb, f.at(lx, cy + h - 0.0035, cz), (0.030, 0.007, w * 0.8), (f.x, f.y, f.z), 24, 10)
+    g.ellipsoid(pb, f.at(lx, cy + h - 0.0035, cz), (0.030, 0.007, w * 0.8), (f.x, f.y, f.z), 18, 8)
     pad = pb.object('glove-pad-' + s)
     g.set_slots(pad, ['glove_pad'])
     g.tag(pad, 7)

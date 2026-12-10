@@ -19,8 +19,8 @@ export const RULES = {
   /** Each trick landed in a chain adds this much to the multiplier. */
   comboStep: 0.5,
   maxMultiplier: 4,
-  /** A chain ends this long after its last trick or gate: a long pause breaks it. */
-  comboWindowS: 8,
+  /** A chain ends this long after its last trick, clean landing or gate: a long pause breaks it. */
+  comboWindowS: 14,
   /** Crossings further than this from a gate's centre are not that gate (somewhere else on the mountain). */
   gateCaptureM: 120,
   finishCaptureM: 150,
@@ -203,9 +203,13 @@ export class RaceRun {
     if (!this.finished && speed > this.topSpeed) this.topSpeed = speed;
   }
 
-  /** Notes a landing for the run's stats, trick or not: seconds in the air and the spin (degrees). */
-  landed(airTime: number, spinDeg: number): void {
+  /**
+   * Notes a landing for the run's stats, trick or not: seconds in the air and the spin (degrees). A clean landing
+   * while a chain is alive refreshes its window (RULES.comboWindowS), as a trick or a clean gate does.
+   */
+  landed(airTime: number, spinDeg: number, clean = false): void {
     if (this.finished) return;
+    if (clean && this.chain > 0) this.comboLeft = RULES.comboWindowS;
     if (Number.isFinite(airTime) && airTime > 0) this.airTime += airTime;
     if (Number.isFinite(spinDeg)) this.biggestSpin = Math.max(this.biggestSpin, Math.abs(spinDeg));
   }

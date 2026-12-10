@@ -15,19 +15,19 @@ export const TRICK_HINTS_KEY = 'steez:trickhints:v1';
 export const TRICK_HINT_LABELS: Readonly<Record<Device, Readonly<Record<TrickHint, readonly [string, string]>>>> = {
   keyboard: {
     pop: ['hold Space, let go', 'pop'],
-    spin: ['A D in the air', 'spin'],
+    spin: ['A D in the air', 'spin · hold Space + A/D, let go at the lip for bigger spins'],
     flip: ['W or S while holding Space', 'flip'],
     grab: ['hold J, K or L', 'grab'],
   },
   gamepad: {
     pop: ['hold A, let go', 'pop'],
-    spin: ['Stick sideways in the air', 'spin'],
+    spin: ['Stick sideways in the air', 'spin · hold A + stick sideways, let go at the lip for bigger spins'],
     flip: ['Stick up or down while holding A', 'flip'],
     grab: ['hold B, LB or RB', 'grab'],
   },
   touch: {
     pop: ['hold Ollie, let go', 'pop'],
-    spin: ['Slide the pad in the air', 'spin'],
+    spin: ['Slide the pad in the air', 'spin · hold Ollie + slide sideways, let go at the lip for bigger spins'],
     flip: ['Hold Ollie, slide up or down', 'flip'],
     grab: ['hold Grab', 'grab'],
   },

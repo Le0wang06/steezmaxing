@@ -131,6 +131,51 @@ OpenStreetMap data is ODbL 1.0. The [copyright page](https://www.openstreetmap.o
 - The package files are an ODbL derived database. They are published as plain files in `public/mountains/`, and each carries its licence in `licence`. Anyone who changes them and publishes the result owes the same terms.
 - The game's code and art are not part of the database; the code reads the packages as data. That is my reading of the [ODbL summary](https://opendatacommons.org/licenses/odbl/summary/) ("works produced from the database" must credit it, and an adapted database must be offered under the ODbL too). The OSM Foundation's produced-work guidance page returned a 404, so I could not check the finer points. It is a question for the Director before launch, not legal advice.
 
+# Mapped runs (`public/trails/`)
+
+A mountain with mapped pistes near its start rides them: the trails follow the real runs' centre lines at their mapped widths, groomed or left natural as OpenStreetMap says, with the real names on a sign where each run begins. Everywhere else (Everest, remote peaks, a mountain whose mapped snow is out of reach) keeps the generated lines. Owner: terrain (02).
+
+## Baking (`tools/terrain/fetch-pistes.ts`, `tools/terrain/pisteBake.ts`)
+
+`node tools/terrain/fetch-pistes.ts [id ...] [--all] [--refresh] [--endpoint <url>]` asks Overpass, per mountain, for downhill pistes and terrain parks (`piste:type=downhill|snow_park`, ways and relations, and `leisure=snow_park`) and lifts (`aerialway=` the same list as the packages), with `out geom tags`, inside the near window. It is as polite as the package importer: one request at a time, at least five seconds apart, retries with growing waits, every answer cached under `.cache/osm-trails/`, regional servers first, and a User-Agent of `steezmaxing-trail-baker/1.0` with nothing else in it. By default it asks only for the mountains whose package has pistes or lifts. The game never calls Overpass.
+
+Baking goes through the game's own `lonLatToWorld`, clips to the window, thins at 2 m (a sixth of a terrain sample), drops pieces under 30 m, turns pistes drawn uphill and lifts drawn downhill (by more than 5 m on the game's ground), keeps area pistes and parks as rings, and rounds to whole metres. Each file carries `schema`, the `frame` it was baked in, the query, the dates, `licence: "ODbL 1.0"`, the licence URL and `attribution: "© OpenStreetMap contributors"` (`src/terrain/pisteData.ts` checks every field on load). A mountain with no piste lines gets no file.
+
+31 files, 608 kB (198 kB gzipped; Whistler's is the largest at 87 kB), baked on 9 December 2026.
+
+## Laying (`src/terrain/realRuns.ts`)
+
+The streamer starts the file's fetch as it is constructed and awaits it only after the near tiles are in (measured in the browser: 17 to 34 ms of waiting, `stats.runsWaitMs`). Then, on the start heightmap, before any bake:
+
+1. **Runs.** Pieces of one run are chained by name (" - Upper", " - Lower" and the like are the same run) when one ends within 25 m of the next's start. Mapped closure notes are dropped from names. Class from `piste:difficulty`: novice and easy green, intermediate blue, advanced black, expert and freeride expert. Groomed unless `piste:grooming` says mogul, backcountry or no, or the run is expert, or it is an untagged advanced run steeper than 24 degrees. Half width from the `width` tag, else from the piste area it lies in, else the class default.
+2. **Entry.** The best run below the start within 2.5 km, scored by distance, length left below and how the way down to it rides; the lead-in from the start to it is the cheapest way down on a 12 m grid (A*, its cost rising away from a 16 degree pitch, steeply past 32 degrees, over rock or uphill). If the lead-in cannot reach that run, the next best is tried.
+3. **Network.** From the entry, best first along joins within 35 m that never go uphill, up to 18 runs and 32 km; then up to three long runs (1.5 km or more) the network did not reach, and up to two mapped parks. Every run but the entry keeps clear of the start (`keepClear`), so the rider's first metres are never reshaped by a run that passes them.
+4. **Too little.** Under 3 km of groomed mapped run (lead-in not counted) and the mountain gets the generated lines instead.
+5. **Shape.** Each run's centre line is the mapped line every 4 m, rounded by three 1-2-1 passes (within 3 m of the mapped line in the tests; up to 1.4 m on Whistler's runs, 1.0 m on Peak to Creek). A groomed run is cut where the ground under it falls more than 40 degrees over 20 m: the tiles have a cliff there, and each side becomes its own trail. Groomed mapped runs may cut and fill up to 10 m (`REAL_RUNS.cutM`; the generated lines keep 2.2 m), smoothed and held four times, then rounded, because real runs cross gullies and steps that the 13 m tiles show and their groomers fill. The blend back to the natural ground widens with the deepest cut, so it meets the slope at 22 degrees or less.
+
+Measured with `node tools/terrain/runs-report.ts` (every mountain) and `node tools/terrain/trail-map.ts <id> <out.png>` (one mountain, with a PNG and an SVG map of the runs and their names). Both need `STEEZ_TILE_CACHE` or network tiles.
+
+**20 of the 55 mountains ride their mapped runs**: Breithorn, Matterhorn, Grands Montets, Grande Motte, Cime Caron, Mont Fort, Piz Corvatsch, Weissfluh, Allalinhorn, Marmolada, Valluga, Hahnenkamm, Zugspitze, Åreskutan, Whistler, Mount Hood, Mammoth, Granite Chief, Villarrica and Ruapehu. The largest bump on any groomed run (the surface off the 16 m chord) is 0.35 m (Weissfluh); every other is 0.21 m or less. Laying the network takes 39 to 190 ms in Node (Whistler 190 ms: 23 runs, 31 km groomed); in the browser, `stats.networkMs` was 147 to 242 ms on Whistler, Mammoth and the Matterhorn.
+
+Whistler lays Peak to Creek (5.2 km after a 398 m lead-in, stray from the mapped line at most 1.0 m), Dave Murray Downhill (3.8 km, 1.4 m), Franz's (3.2 km, 0.9 m), Highway 86, Dusty's Descent and 18 more, and 27 tables with every size. With no mapped park at a slopestyle pitch, Peak to Creek carries the park line.
+
+## Names
+
+`src/environment/trailProps.ts` puts up a sign where each named run begins: a dark board on two posts beside the run, facing riders coming down, with the North American difficulty symbol (circle, square, diamond, two diamonds) in the run's marker colour and the name. All names share one canvas atlas (512 px wide, a 96 px row each, at most 32). `stats.runSigns` lists each sign's name, class and position for the UI (agent 08): show a run's name as the rider passes its sign, or put the names on a map.
+
+## Attribution
+
+The same as the packages: OpenStreetMap data, ODbL 1.0, "© OpenStreetMap contributors". Every file carries the line and the licence; the in-game credits (`index.html`) already name OpenStreetMap for pistes and lifts under the ODbL; the trail-map SVG prints it in its footer; the README lists it.
+
+## What is missing or wrong
+
+- **35 mountains keep the generated lines**: 24 have no piste file (nothing mapped in their window, Mont Blanc and Grossglockner among them), and 11 have one but either no run within 2.5 km of the start (Jungfrau, Monte Rosa, Mount Fuji, Etna) or under 3 km of groomed run the start reaches (La Meije, Titlis, Pic du Midi, Mount Washington, Mount Shasta, Osorno, The Remarkables).
+- **Long lead-ins**: Allalinhorn 2.6 km, Breithorn 2.4 km and the Matterhorn 2.3 km of A* line before the first mapped run, because their starts are far above the pistes.
+- **Weissfluh, Allalinhorn and Åreskutan have no large table**: their parks and long runs have no ground for one.
+- **Side by side**: where two mapped runs run closer than their widths at different heights, the shared ground becomes a steep bank (Franz's over Highway 86 at Whistler, x 935 z 16). Across Whistler's groomed cores 22 of 5,791 samples are steeper than 35 degrees (the generated lines: 198 of 3,133).
+- **Lift pylons** are already drawn from the packages by `resortProps.ts`; the runs files carry the lift lines too (`lifts`) but nothing reads them yet.
+- **Mount Shasta** gets no trails at all on its generated lines (the same on `integrate`).
+
 # The mountain data package
 
 One JSON file per mountain, `public/mountains/<id>.json`, plus `public/mountains/index.json` (each package's id, counts and size). The types, the check and the read helpers are in `src/geospatial/mountainPackage.ts`; the lazy fetch is `src/geospatial/mountainPackageLoader.ts`.
@@ -323,4 +368,4 @@ The plots were made locally and are not in the repository: one per mountain that
 - **OpenStreetMap servers were unreliable the day I built these**: private.coffee answered with a server error page most of the time, VK Maps with 504, overpass-api.de with 502. Europe and North America went to dresel.systems' regional instances (checked against other servers on 3 mountains: identical elements). Answers are cached, so a rebuild is quick, but a first build can take an hour.
 - **Licence questions I could not close**: the OSMF produced-work page returned 404, IGN's dataset page loaded empty, GSI, Austrian, Norwegian and Spanish elevation pages were not readable. These are listed in the tables above as unverified.
 - **No tests cover the loader inside the browser yet** (the unit tests stub `fetch`); nothing in the game calls it, so nothing in Playwright can.
-- **The README still credits only the elevation data**; it needs the OpenStreetMap line, and the game needs a credits screen (agent 08) before any piste or lift is drawn.
+- **The README credits OpenStreetMap for pistes, lifts and the mapped runs** (added with the mapped runs); the in-game credits line names it too.

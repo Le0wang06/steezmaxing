@@ -6,20 +6,32 @@
 import { bakeFar, bakeTile, type BakeParams, type FarBake, type FarSpec, type TileBake } from './bake.ts';
 import { fetchTerrariumTile } from '../geospatial/tileFetch.ts';
 import { TileField } from './tileField.ts';
+import { refineTile, tileSpacing } from './refine.ts';
+import { benchTile, isBenchTile } from './benchCourse.ts';
+import { NEAR_ZOOM } from '../geospatial/terrainSpec.ts';
+import { applyShape, validateShape, type ShapeFrame, type TerrainShape } from './shape.ts';
+
+/** The decoded heights of a tile, from the elevation source (the bench course's own, where it lies), and whether they need refining. */
+async function sourceTile(zoom: number, x: number, y: number): Promise<{ heights: Float32Array; refine: boolean }> {
+  if (isBenchTile(zoom, x, y)) return { heights: benchTile(zoom, x, y), refine: false };
+  return { heights: await fetchTerrariumTile(zoom, x, y), refine: zoom === NEAR_ZOOM };
+}
 
 export type JobRequest =
   | { readonly kind: 'fetch'; readonly zoom: number; readonly x: number; readonly y: number }
   | { readonly kind: 'bake'; readonly tx: number; readonly ty: number; readonly params: BakeParams }
   | { readonly kind: 'far'; readonly spec: FarSpec; readonly params: BakeParams }
   | { readonly kind: 'evict'; readonly zoom: number; readonly x: number; readonly y: number }
-  | { readonly kind: 'window'; readonly gx0: number; readonly gy0: number; readonly size: number };
+  | { readonly kind: 'window'; readonly gx0: number; readonly gy0: number; readonly size: number }
+  | { readonly kind: 'shape'; readonly shape: TerrainShape | null; readonly frame: ShapeFrame };
 
 export type JobResult =
   | { readonly kind: 'fetch'; readonly heights: Float32Array }
   | { readonly kind: 'bake'; readonly bake: TileBake; readonly ms: number }
   | { readonly kind: 'far'; readonly far: FarBake; readonly ms: number }
   | { readonly kind: 'evict' }
-  | { readonly kind: 'window'; readonly heights: Float32Array };
+  | { readonly kind: 'window'; readonly heights: Float32Array }
+  | { readonly kind: 'shape' };
 
 export interface JobMessage {
   readonly id: number;
@@ -51,6 +63,9 @@ export function transferables(result: JobResult): ArrayBuffer[] {
 
 export class TerrainJobs {
   readonly field = new TileField();
+  /** The trails pressed into the ground (shape.ts): every bake and physics window after it is set carries them. */
+  private shape: TerrainShape | null = null;
+  private shapeFrame: ShapeFrame | null = null;
   private readonly inflight = new Map<string, Promise<Float32Array>>();
 
   async run(request: JobRequest): Promise<JobResult> {
@@ -62,7 +77,7 @@ export class TerrainJobs {
       }
       case 'bake': {
         const t0 = performance.now();
-        const bake = bakeTile(this.field, request.tx, request.ty, request.params);
+        const bake = bakeTile(this.field, request.tx, request.ty, request.params, this.shape);
         return { kind: 'bake', bake, ms: performance.now() - t0 };
       }
       case 'far': {
@@ -83,7 +98,14 @@ export class TerrainJobs {
         if (!this.field.stitch(gx0, gy0, size, size, heights, false)) {
           throw new Error(`Physics window ${gx0},${gy0} x ${size} needs a zoom-13 tile this thread does not hold`);
         }
+        if (this.shapeFrame) applyShape(heights, gx0, gy0, size, size, this.shapeFrame, this.shape);
         return { kind: 'window', heights };
+      }
+      case 'shape': {
+        if (request.shape) validateShape(request.shape);
+        this.shape = request.shape;
+        this.shapeFrame = request.frame;
+        return { kind: 'shape' };
       }
       default: {
         const never: never = request;
@@ -98,8 +120,10 @@ export class TerrainJobs {
     const key = `${zoom}/${x}/${y}`;
     const pending = this.inflight.get(key);
     if (pending) return pending;
-    const job = fetchTerrariumTile(zoom, x, y)
-      .then((heights) => {
+    const job = sourceTile(zoom, x, y)
+      .then((src) => {
+        // Every zoom-13 tile is refined once, here, before the physics, the bakes or the main thread see it.
+        const heights = src.refine ? refineTile(src.heights, tileSpacing(zoom, y)) : src.heights;
         this.field.setTile(zoom, x, y, heights);
         return heights;
       })

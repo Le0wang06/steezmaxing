@@ -151,26 +151,81 @@ A crash with half a flip or more in it (not a tree) is called "Under-rotated" in
 
 ## Trick points (`src/gameplay/tricks.ts`, `SCORING`)
 
-points = (spin + inversions + air + grab) x difficulty x landing
+points = (rotation + grab + air) x difficulty x landing x style x variety x mode
+
+Rotation is the spin and inversion points. Style, variety and mode are in "Style scoring" below; each is 1
+for an event that carries no style (the raw momentum model the autopilot rides, older tapes), so the
+examples here are unchanged.
 
 | Part | Points |
 |---|---|
 | Spin | 180 = 100, 360 = 250, 540 = 450, 720 = 700, 1080 = 1,350, 1440 = 2,200 (25 x n x (n + 3) for n half turns) |
 | Inversions | 800 x n(n + 1)/2: one 800, two 2,400, three 4,800 |
 | Air | 60 a second, from 0.35 s |
-| Grab | 100 for a 0.2 s hold, up to 280 at a second |
+| Grab | 100 for a 0.2 s hold, and 150 more for every 0.4 s held: 250 at 0.4 s, 400 at 0.8 s, 550 at 1.2 s |
 | Difficulty | x1.25 for a spin and a flip together (cork, rodeo, misty), x1.2 from switch |
 | Landing | perfect x1.75, clean x1.5, clean but hard x1.2, sketchy x1, sketchy and hard x0.8 |
 
-**Landing grade** (`landingGrade`): the physics says whether a landing is clean. A clean landing that is
-also soft (not `hard`) and within 8 degrees of the travel line is **perfect**; any other clean one is
-**clean**; the rest are **sketchy**. The callout says which ("Perfect landing" in gold, "Sketchy" in red).
+**Landing grade** (`landingGrade`): the physics says whether a landing is clean. A clean landing within 8
+degrees of the travel line and no harder than 10.2 m/s into the slope (`SCORING.perfectMaxImpact`; the
+physics' `hard` flag starts at 6.95 m/s, which an ordinary big-kicker landing passes) is **perfect**; any
+other clean one is **clean**; the rest are **sketchy**. An event with no impact reading falls back to `hard`. The callout says which ("Perfect landing" in gold, "Sketchy" in red).
 A wipeout after a spin says what was being tried ("board not lined up · going for a 360").
 
-The examples below are clean (not perfect) landings. So a backflip (1,308 with 1.2 s of air, clean) pays more than a flat 720 (1,158), a double
+The examples below are clean (not perfect) landings, the trick's own points (its first landing in a run
+pays +300 on top, "New trick" below). So a backflip (1,308 with 1.2 s of air, clean) pays more than a flat 720 (1,158), a double
 backflip (3,708) more than a flat 1440 (3,408), and a Backside Double Cork 1260 (7,916) more than
 three times a flat 1080 (2,133). The full table of example events, names and points is the test
 data in `tests/unit/trickCases.ts`, checked by `tests/unit/tricks.test.ts`.
+
+## Style scoring (`src/gameplay/tricks.ts`, `SCORING`, `TrickScorer`)
+
+Every air trick's score comes apart into parts the callout shows:
+
+| Part | What it pays | Numbers |
+|---|---|---|
+| Rotation | spin and inversions (the table above) | |
+| Grab quality | the hold's length: every 0.4 s held pays | 100 at 0.2 s, +150 each 0.4 s (`grabTick`, `grabTickS`) |
+| Air | time in the air | 60 a second |
+| Landing | the grade (above) | x0.8 to x1.75 |
+| Style | a rotation never corrected in the air (`smooth`), the pop's timing (`timing`: 1 on the lip, 0.75 caught by the late-pop buffer, 0.5 rolled off with no pop), a grab held through half the air | 0.85 + 0.2 x smooth + 0.1 x timing (+ 0.1 tweak): x0.85 to x1.25 |
+| Variety | the same trick (spin, flips, stance and direction; the grab aside) again in the last 8 tricks pays 0.7 per repeat, down to 0.15 | 1st x1, 2nd x0.7, 3rd x0.49, ... 6th repeat on x0.15 |
+| New trick | a name (grab included) not landed yet this run pays +300 after every factor, and the line says NEW; a Straight Air never does | +300 (`newTrickBonus`) |
+| Mode | Manual has no correction, so it pays more | Manual x1.2, Auto and Assisted x1 |
+| Switch | taking off switch (difficulty, above) | x1.2 |
+
+`smooth` and `timing` come on the land event under a trick assist (docs/PHYSICS.md, "Trick control"):
+`smooth = 1 / (1 + correction / max(2, rotation))`, where correction is the rad/s of rate changed in the
+air and rotation the radians turned.
+
+The callout headline is one compact line, so it never covers the landing:
+
+```
+PERFECT · BS 720 INDY +4,850 · STYLE ×2.4 · NEW
+```
+
+the grade, the short name (Frontside, Backside and Switch as FS, BS and SW), the points and every factor
+together (points = base x that, plus the new-trick bonus), and NEW for a trick's first landing this run.
+Under it, small, the breakdown: `spin 700 · grab 250 · air 80 · landing ×1.8 · style ×1.1 · repeat ×0.7 ·
+new +300 · 1.4 s`. The full name rides on `Callout.trick`; the run keeps it as the best
+trick.
+
+**The perfect chain.** The scorer counts perfect landings in a row, 1 to 5 (held at 5); a clean or sketchy
+landing or a wipeout starts it again. A perfect landing also pays a bonus of `SCORING.perfectBonus` (500) x its
+place in the chain (+500, +1,000 ... +2,500 for a fresh trick), after every factor but variety (a repeated trick's
+bonus is cut by the same repeat factor, so landing the same spin perfectly over and over still earns less than
+landing fresh tricks) and on top of the new-trick bonus; it is in
+`Callout.points` (so the combo multiplies it) and in `Callout.perfectBonus`, which the HUD shows as
+"PERFECT LANDING x2 +1,000". The popup line keeps the trick's own points; the breakdown adds `perfect +1,000`.
+For the HUD and the game feel, each air trick's `Callout` carries
+`grade`, `perfectChain` (1 to 5, or 0 when this landing was not perfect), `isNew` and, when perfect, `perfectBonus`, and the scorer writes
+the same three onto the land event itself (`grade`, `perfectChain`, `isNew` on the `land` `RiderEvent`) as
+`GameSim.step` hands it on, so anything reading the step's events sees them. A landing that is no trick (a
+hop with nothing in it) carries none.
+
+Spamming does not pay: sixteen Backside 720s in a row earn less than six landed fresh, and two tricks in turn
+decay too (`tests/unit/styleScoring.test.ts` checks both against a varied line of smaller spins). Ground
+tricks (presses, butters) score as before.
 
 ## The combo (`src/gameplay/run.ts`)
 
@@ -185,8 +240,9 @@ The race multiplies them by a combo:
 | 4th | x2.5 |
 | ... | +0.5 each, capped at x4 |
 
-- The chain stays alive for 8 s (`RULES.comboWindowS`) after the last trick or clean gate (a gate
-  passed inside the flags refreshes the window but does not add to the chain). A long pause breaks it.
+- The chain stays alive for 14 s (`RULES.comboWindowS`) after the last trick, clean landing or clean gate
+  (a clean landing that scored nothing, or a gate passed inside the flags, refreshes the window but does
+  not add to the chain; `RaceRun.landed(air, spin, clean)`). A long pause breaks it.
 - A wipeout ends the chain at once ("Wipeout. Combo ended at N tricks, P kept").
 - Running out of window ends it with "Combo over: N tricks, P points".
 - Score is never lost; only the multiplier resets. The chain keeps its own total (`chainPoints`, shown in
@@ -213,9 +269,15 @@ only scrubs speed. The pop and pump fields (`pumped`, `popEnd`, `charge`) are no
 
 While the rider is in the air for at least 0.35 s, a card beside the rider shows the trick as it would be
 called if landed now (`nameTrick` on the rotation so far, rounded to half turns), the spin and flip in
-degrees, the grab and how long it has been held, what it would pay at a clean landing, and a cue: "Land
-it" (green) once the spin is within 32 degrees of a half turn and the flip within 40 of a whole turn and the
-rotation has nearly stopped, "Finish the turn" while a flip or spin is off a landable angle.
+degrees, the grab and how long it has been held, and a small coaching hint: "Land it" (green) once the spin is within 32 degrees of a half turn and the flip within 40 of a whole turn and the
+rotation has nearly stopped; under Auto and Assisted "for 720 + backflip" (the tier the rotation is going
+for) until then; "Finish the turn" while a flip or spin is off a landable angle with no plan. The card shows
+no points: the one running score readout in the air is the earning stack on the left (`src/ui/hud.ts` and
+`src/ui/airTicker.ts`: the running trick total, NEW, the combo timer and a pill per half turn, flip and grab
+step). The total there is the same `AirReadout.points`.
+
+While an ollie charges with a spin or flip wound up, the same card shows only the commitment: "Wind-up 720
++ backflip", growing a tier at a time as the key is held (docs/PHYSICS.md, "Trick control").
 
 ## Free-ride session score (`src/gameplay/sessionScore.ts`)
 
@@ -255,7 +317,7 @@ never breaks a run.
 | `steez:onboarding:v1` | which control hints were learned and whether the race tip was seen |
 | `steez:trickhints:v1` | which of the pop, spin, flip and grab hints were learned |
 | `steez:session:v1` | per `mountain/discipline`: best free-ride session score, longest chain, best trick |
-| `steez:ghost:v1:<mountain/discipline>` | the inputs of the best run, one per physics step, run-length encoded (steer and pitch in hundredths, tuck, brake, jump and grab bits), tagged with physics version 4 (agent 04's spin and flip landing changes alter a replayed air); tapes from other versions are dropped on load (no ghost playback yet) |
+| `steez:ghost:v1:<mountain/discipline>` | the inputs of the best run, one per physics step, run-length encoded (steer and pitch in hundredths, tuck, brake, jump and grab bits, the landing mode in two bits), tagged with physics version 7 (the trick assist, the landing mode and the front-loaded air of fun/tricks alter a replayed air); tapes from other versions are dropped on load (no ghost playback yet) |
 
 Free rides and autopilot runs have no race record (a free ride keeps only its best session score, above); autopilot runs are never saved.
 
@@ -267,8 +329,9 @@ Free rides and autopilot runs have no race record (a free ride keeps only its be
 | Tuck (on the snow) | W or up | stick up, RT or d-pad up | Tuck |
 | Brake (on the snow; on skis: snowplough below 9 m/s, hockey stop above) | S or down | stick down, LT or d-pad down | Brake |
 | Ollie | hold Space, release to pop | hold A | hold Ollie |
+| Spin wind-up (while the ollie charges): a half turn per 0.125 s at full lock | A D with Space held (the key ramp makes a 360 0.22 s and a 1080 0.73 s) | stick left / right with A held | hold Ollie and slide the steering pad |
 | Front flip / back flip (in the air) | W / S | stick or d-pad up / down | Front flip / Back flip (the Tuck and Brake buttons, relabelled in the air) |
-| Flip wind-up (while the ollie charges) | W / S with Space held | stick up / down with A held | hold Ollie and slide up / down |
+| Flip wind-up (while the ollie charges): a flip, past 0.25 s a double | W / S with Space held | stick up / down with A held | hold Ollie and slide up / down |
 | Cork, rodeo, misty | a flip with A or D | the stick on a diagonal | Front or Back flip with the steering pad |
 | Grab: indy (skis: safety) | J, E or Shift | B or X | hold Grab |
 | Grab: melon (skis: mute) | K | LB | slide down on Grab |
@@ -283,6 +346,65 @@ Keys are read by `KeyboardEvent.code`, so they sit in the same place on AZERTY o
 Dvorak. In menus the gamepad moves focus with the d-pad or stick (with repeat),
 A clicks, B goes back. Every input device feeds one rider input
 (`src/camera/devices.ts`); the HUD hints follow whichever device was used last.
+
+### Gamepad mapping (standard mapping, `src/camera/devices.ts`)
+
+| Control | Button or axis | On the snow | Charging an ollie | In the air |
+|---|---|---|---|---|
+| Left stick x | axes[0] | carve | spin wind-up (a half turn per 0.125 s at full tilt; half tilt takes twice as long) | spin: hold to go on to the next tier, counter to check |
+| Left stick y | axes[1] | tuck (up), brake (down) | flip wind-up (up front, down back) | front flip (up), back flip (down) |
+| D-pad | 12 to 15 | as the stick, digital (through the key ramp) | as the stick | as the stick |
+| A | 0 | hold to charge an ollie, release to pop | | |
+| B or X | 1, 2 | | | grab: indy (skis safety) |
+| LB | 4 | | | grab: melon (skis mute) |
+| RB | 5 | | | grab: method (skis tail) |
+| RT, LT | 7, 6 | tuck, brake | | RT tucks the body |
+| Start | 9 | pause | | |
+| Back or Y | 8, 3 | restart | | |
+| Right stick press | 11 | camera view | | |
+
+The stick goes through the radial dead zone (0.15), the outer dead zone (0.95) and the x^1.6 curve below, so
+a diagonal is a cork and a slight push is a slow wind-up, never nothing.
+
+### Trick control and landing modes (`src/physics/physics.ts`, `TRICK`; `src/gameplay/settings.ts`)
+
+A trick is committed before the lip and flown in the air (the model is in docs/PHYSICS.md, "Trick control"):
+
+- **Wind-up.** Hold a direction while the ollie charges: each 0.125 s of full steer adds a half turn, 180
+  up to 1080; any wind-up at all is a 180. On keys the ramp to full lock adds about 0.1 s to the first
+  tiers (360 at 0.22 s, 720 at 0.48 s, 1080 at 0.73 s). The flip key wound 0.25 s asks for a double. The air card shows
+  the tier as it grows ("Wind-up 720 + backflip").
+- **Take-off.** The physics predicts the air and throws the spin and flip front-loaded: at least 420
+  degrees a second, finished about 0.45 s before touchdown, then the rider opens up and spots the landing
+  (`spinDone`, `spotting` on the rider). The tier is cut to the largest the air allows. A tap is a 180; a
+  full hold off a small kicker lands its biggest spin, not a crash.
+- **In the air.** No wind-up needed: hold A/D from the lip and the spin carries on while it can still
+  finish 0.35 s before touchdown, a 360 on 1.2 s of air and a 540 on 1.5 s. Let go: it lands the tier it is
+  on. A tap is a 180 whenever half a second of air is left (never 0). Counter: it checks down to the nearest
+  tier it can still stop on. A fresh press with nothing left in reach is a shifty, the board twisted 30
+  degrees and back. Under Auto a tap commits the largest spin the air allows, and adding a grab key (J) makes
+  it a 360 Indy on 1.2 s of air.
+- **Grabs.** Under Auto and Assisted a grab still held lets go 0.4 s before touchdown, so it never costs the
+  landing; Manual holds on, and a grab at touchdown halves the clean tolerance there.
+- **Input buffer.** An ollie let go up to 0.15 s before a lip pops off it (`lipPopWindowS`); one let go up to
+  0.12 s after riding off it still pops (`TRICK.popBufferS`), with less style. A tapped grab shows at once
+  and holds 0.2 s, so it counts.
+
+The **landing mode** is a setting (`Settings.landingMode`, saved; the store sends `steez:landing` to the
+controls on every change, and every `RiderInput` carries it as `assist`):
+
+| Mode | The game's part | Magnetism in the last 0.4 s | Score |
+|---|---|---|---|
+| Auto | plans every tier, steps a target the air can no longer reach down to one it can, turns a late counter into a counter-shifty, lands a flip up to 90 degrees short sketchy instead of crashing; 1.5 times the in-air authority | up to 90 degrees | x1 |
+| Assisted (default) | plans the tier and trims small errors; a check too late to take a tier off brakes for real, so it lands short | up to 45 degrees | x1 |
+| Manual | none: the wind-up throws a rate for 1.2 s of air, the stick torques it directly | none | x1.2 |
+
+No mode snaps the rider upright: the magnetism eases by a share of its limit each step, the landing eases
+the board onto the travel line over 0.1 s, and the drawn body settles over its own time (src/character).
+An error past the mode's limit lands as it is: sketchy, or a crash.
+
+The settings screen (`src/ui/screens.ts`) needs an Auto / Assisted / Manual choice calling
+`store.update({ landingMode })`; until it has one, the saved value (default Assisted) is used.
 
 Touch: phones and tablets in landscape get a steering pad under the left thumb
 (how far you slide sets how hard you carve, full at 70% of the half-width) and
@@ -328,7 +450,7 @@ in steps.
 
 | Device | What happens to steer | Numbers |
 |---|---|---|
-| Keys, d-pad | ramps: the first step of a press steers at the floor, full lock follows. On the snow a release runs down to zero and a reversal runs down through zero, then starts the other side at the floor; in the air a release is instant, so a spin coasts on its own momentum | floor 0.55, full after 0.12 s, release 0.06 s |
+| Keys, d-pad | ramps: the first step of a press steers at the floor, full lock follows, so a tap carves a little and a hold more. On the snow a release runs down to zero and a reversal runs down through zero, then starts the other side at the floor; in the air a release is instant | floor 0.2, full after 0.25 s, release 0.06 s |
 | Stick | radial dead zone on the stick's length (a push up to tuck doesn't move the carve), an outer dead zone so worn sticks reach full lock, then a response curve for fine carving near the centre | dead zone 0.15, full at 0.95, curve x^1.6 |
 | Touch pad | dead zone around the centre (steer starts from 0 beyond it, no jump), then smoothed; lifting the finger releases at once | dead zone 8%, time constant 35 ms |
 
@@ -354,34 +476,83 @@ tape, so a recorded run replays exactly.
 
 ### Camera (`src/camera/camera.ts`, `CAMERA`)
 
-- **Chase view** (default): behind the direction of travel, sized so the
-  rider is a quarter of the frame tall (270 px of a 1080p frame) at every
-  speed from standing to 130 km/h. The eye sits on a boom behind the chest,
-  15 degrees above the snow line from under the rider to under the eye, so a
-  steep slope or a steep landing never pushes it up and away. The boom's
-  length is worked out each frame from the field of view, for a rider in a
-  half crouch: a tuck draws the rider a little shorter (about 0.22 of the
-  frame) and a riding stance a little taller (about 0.29), and the camera does
-  not move for either. The view banks a little with a carve.
-- **Speed** shows without shrinking the rider: the field of view opens from 60
-  to 67 degrees by 130 km/h while the boom shortens to match, the boom drops
-  to 10 degrees over the snow by 130 km/h, and from 75 km/h a small rattle
-  turns the view about the rider (the world shakes, the rider stays put).
-- **In the air** it follows the arc and, from 1.2 s before touchdown, pitches
-  towards where the rider will land, keeping the rider in the frame, and
-  eases back to the rider over the last moments so the landing is seen.
-- **In a crash** it holds the line it had, eases back 1.6 m and up 0.8 m, and
-  turns no faster than 0.9 rad/s, however the rider tumbles.
-- **Terrain:** the camera keeps 1 m from the snow under and around it (0.9 m
-  in first person, 0.8 m at the peak of a shake), more than the 0.5 m near
-  plane needs, and rises to keep the rider in sight over a ridge.
+- **Chase view** (default), tuned towards Riders Republic's, close and narrow:
+  the eye sits on a boom measured in the snow line from under the rider to
+  under the eye, pivoting about the chest lowered with the crouch (so a steep
+  slope or a steep landing never pushes it up and away). The boom is 2.6 m
+  behind the board at a crawl and 2.7 m from 108 km/h, on a slow spring, at a
+  fixed angle of about 13 degrees; a tuck draws it in and down.
+- **Size held:** the camera measures the rider's box on screen through its own
+  pose each frame (the box `framing.ts` records) and keeps it 45% to 52% of the
+  frame's height on the snow and 30% in the air, the boom drawing in to half its
+  length or letting out to 1.3 times on springs, held through the air until the
+  landing nears. Under that, a hard floor (43% on the snow, 23% in the air) and a
+  ceiling (56%) move the eye along its line to the rider for any frame outside
+  them, and an edge guard tips the view so the box stays inside 93% of the half
+  frame. On the Whistler race (`tests/e2e/camera-framing.spec.ts`) the rider is
+  at least 40% of the frame on the snow at every speed and 35% in the air (it was
+  8 to 18% on the snow and 9% in the air).
+- **Anticipation:** the view looks along the predicted path, not at the rider:
+  the followed point's velocity and turn rate carried 0.5 s ahead on a constant
+  turn, aimed at chest height 30% of the way along (2 m at a crawl, 3 m at
+  72 km/h, 4.5 m at 108 km/h, at most 6 m). In a carve that turns the look a
+  little into the turn (0.7 of the bearing, at most 0.15 rad, never faster than
+  6 rad/s), so the rider sits slightly to the outside of the frame and more of
+  where they are going shows.
+- **Loose follow:** the point followed is a spring with a 0.15 s time constant,
+  fed the rider's velocity, so a steady speed has no lag and only changes of
+  speed or line show; the yaw follows the travel line with a 0.3 s time
+  constant, so a carve swings the boom round the rider (about 0.2 to 0.25 rad
+  behind the line in a steady 0.6 rad/s turn). The view banks with the lean,
+  0.17 of it, up to 9 degrees.
+- **Speed:** the field of view opens from 55 degrees at rest to 61 at 30 m/s
+  (108 km/h), eased in (smoothstep) from 10 m/s, and the size hold keeps the
+  rider the same size through it; the speed reads in the radial blur (from
+  36 km/h, full at 90), the near-snow grain and corduroy, and from 54 km/h a
+  rattle that turns the view about the rider (the world shakes, the rider stays
+  put), up to half a degree at 130 km/h.
+- **Landing:** the eye dips 4 cm per m/s of impact past 1 m/s (at most 35 cm),
+  deepest 70 ms after the touchdown, a sixth of it left at 0.3 s. The impact is the
+  physics' `landImpact` when that landing set it, otherwise the speed into the
+  slope the camera measured from the rider's last air velocity. The landing's
+  shake trauma is capped at 0.4 (a shake of 0.16), so the dip carries the
+  impact. Through the frame loop's hit-stop (the rider held still while its
+  velocity still says it moves) every camera spring runs at a tenth of real
+  time, so the eye neither surges into the frozen rider nor stops dead.
+- **In the air** it keeps tracking the rider's position but holds the heading
+  of the take-off line (nothing the rider does in the air turns it), and eases
+  back to the travel line over 0.4 s after the landing. It casts the rider's
+  ballistic arc against the ground for the landing spot (the frame loop's
+  0.02 s time to touchdown refined by bisection, or its own 1/30 s sweep out to
+  3 s), springs the spot so a jump from one slope to the next glides, and by
+  the jump's size (predicted air time, 0.3 s to 2 s) pulls the boom back up to
+  1.4 m and raises it up to 1.1 m. It pitches so the rider and the spot are
+  both in frame, the spot no lower than 0.72 of the half height under the
+  centre; from 1.2 s before touchdown it pitches towards the spot, and eases
+  back to the rider over the last moments so the landing is seen. A hop of a
+  few tenths of a second barely moves it.
+- **In a crash** it holds the line it had, pulls back 3 m and up 0.8 m to a
+  wide shot, quickly, and pans the look towards the tumbling rider (at
+  most 0.6 rad off the held line), turning no faster than 0.9 rad/s, so the
+  rider stays framed with no whip.
+- **Terrain and rocks:** the eye is a 0.85 m sphere kept clear of the snow and
+  the near rocks under and around it, and it rises to keep the rider in sight
+  over a ridge or a boulder and where the rider will be 0.25 s on (the rocks are
+  domes over each near rock's footprint, read from the environment's
+  `rocks-near` mesh by `src/rendering/rockSight.ts` and registered through
+  `src/camera/occluders.ts`). A lift tips the boom up about the rider rather
+  than raising it, so the rider keeps their size. Both are one sprung
+  lift (fast up, slow down), so the snow's facets reach the eye only through a
+  spring. Under it a hard floor 0.5 m over the snow and the rocks, joined by a
+  smooth maximum (12 cm wide), holds whatever the springs do, and the shaken
+  camera is never put below it either. First person keeps 0.9 m.
 - **Flips and corks:** the view never rolls or pitches with the rider. It
   frames the pivot (`PHYS.comHeight`, 0.85 m above the feet, the point the drawn
   rider turns about), keeps world up, levels the carve's bank quickly at the
   take-off and drops the speed rattle in the air, so the horizon stays level.
-  The boom keeps its take-off length through the air, and the field of view and
-  boom angle keep the take-off speed, so a fall, a tuck or an upside-down body
-  never pumps the camera; after the landing the boom eases to the snow's length.
+  The boom and the field of view read the take-off speed and the predicted
+  air time, never the body, so a fall, a tuck or an upside-down body never
+  pumps the camera.
   `tests/unit/cameraFlips.test.ts` rides a double backflip and a cork 720 with
   the trick fields set by hand: the camera is the same to 1e-9 m with and without
   the trick, rolls less than 0.5 degrees, and keeps the pivot in the band.
@@ -392,8 +563,8 @@ tape, so a recorded run replays exactly.
   back to the eyes after the landing. Turning the eyes with the body would spin
   the world twice a second; keeping them level would hide the trick. Under
   reduced motion it stays in the eyes, level.
-- **Shake** on hard landings and crashes, and the speed rattle. They share a
-  0 to 1 scale, and both are off when the system asks for reduced motion,
+- **Shake** on hard landings and crashes, the landing dip and the speed rattle.
+  They share a 0 to 1 scale, and all are off when the system asks for reduced motion,
   which also halves the roll and the speed widening. Settings set these through `setCameraOptions({ view, shake,
   reducedMotion })`; until reduced motion is set there, it follows the system
   preference.
@@ -406,7 +577,7 @@ physics steps blended, so the rider moves evenly on any display.
 ## First-run hints (`src/ui/onboarding.ts`)
 
 Trick hints (`src/gameplay/trickHints.ts`, drawn by `trickHud.ts`): a row above the chips that says how to
-pop (hold Space, let go), spin (A D in the air), flip (W or S while holding Space, since a flip started only in the air stops near a half turn) and grab (hold J, K or L), in the
+pop (hold Space, let go), spin (A D in the air; "hold Space + A/D, let go at the lip for bigger spins"), flip (W or S while holding Space, since a flip started only in the air stops near a half turn) and grab (hold J, K or L), in the
 words of the device in use. Each fades the first time it is done (a pop, 120 degrees of spin, a quarter flip,
 a grab held 0.25 s) and stays gone on later visits; in the air the chips light up.
 
@@ -436,16 +607,19 @@ there are no files to download or license.
 ## Settings (`src/gameplay/settings.ts`, `src/ui/screens.ts`)
 
 Graphics quality (Auto, Low, Medium, High), Ride on (Snowboard, Ski), volume,
-mute, invert steering, show frames per second. Everything persists. Two
-settings are announced to other parts of the game as window events:
+mute, invert steering, show frames per second, landing mode (Auto, Assisted,
+Manual; default Assisted). Everything persists. Three settings are announced to
+other parts of the game as window events:
 
 ```js
 window.dispatchEvent(new CustomEvent('steez:quality', { detail: 'low' }));          // renderer
 window.dispatchEvent(new CustomEvent('steez:discipline', { detail: 'ski' }));       // rider
+window.dispatchEvent(new CustomEvent('steez:landing', { detail: 'manual' }));       // controls
 ```
 
-Each fires once at startup, on every change, and the discipline fires again
-right before each ride starts.
+Quality and discipline fire once at startup, on every change, and the discipline
+fires again right before each ride starts. The landing mode fires from the
+settings store on every change; the controls read the saved value at startup.
 
 ## Globe hand-off (window events)
 

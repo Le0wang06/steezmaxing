@@ -245,8 +245,9 @@ describe('movement: pumping', () => {
     const ground = rollers(0);
     const input = (_s: RiderState, t: number): RiderInput => {
       const phase = t % 1.6;
-      // Fold as the old edge lets go (0.15 s after the switch), stand up as the new turn loads (0.4 s).
-      return { ...NONE, steer: phase < 0.8 ? 1 : -1, tuck: phase % 0.8 >= 0.15 && phase % 0.8 < 0.4 };
+      // Fold as the board rolls through its flat base (about 0.26 s after the switch: the edge changes at 250 degrees a
+      // second), stand up as the new turn loads (0.5 s).
+      return { ...NONE, steer: phase < 0.8 ? 1 : -1, tuck: phase % 0.8 >= 0.25 && phase % 0.8 < 0.5 };
     };
     const a = rider(ground, 14);
     run(a, ground, 6.4, input, [], DEFAULT_TUNING);
@@ -318,7 +319,7 @@ describe('movement: slash and the spin landing', () => {
 });
 
 /**
- * A full pop (Space held 0.5 s) on a plane at `deg` degrees and `speed` m/s, with `charging` held while it charges
+ * A full pop (Space held 0.5 s, past the 0.4 s full charge) on a plane at `deg` degrees and `speed` m/s, with `charging` held while it charges
  * and `inAir(t)` after (t = seconds in the air). Returns the landing or the crash.
  */
 function plainOllie(
@@ -341,36 +342,75 @@ function plainOllie(
 }
 
 describe('movement: spins and flips off a plain ollie', () => {
-  it('a spin held for any time and let go comes round to a landing, forwards or switch, on 18 and 25 degrees, arcade to the default', () => {
+  it('a spin wound up on the pop and let go comes round to a landing, forwards or switch, on 18 and 25 degrees, arcade to the default', () => {
+    // The spin is set at the take-off (any wind-up from a light tap of the steer to full); held on into the air it gets
+    // only the small air torque, and let go the settle and the landing assist bring it round.
     for (const r of [0, 0.25, 0.5]) {
       for (const [deg, speed] of [
         [18, 15],
         [25, 22],
       ] as const) {
-        for (const hold of [0.2, 0.3, 0.4, 0.5, 0.6, 0.8]) {
-          const e = plainOllie(deg, speed, tuningFor(r), {}, (t) => (t < hold ? { steer: 1 } : {}));
-          expect(e?.type, `realism ${r}, ${deg} deg, D held ${hold} s`).toBe('land');
-          if (e?.type === 'land') expect(e.spinDeg % 180, `realism ${r}, ${deg} deg, D held ${hold} s`).toBe(0);
+        for (const wind of [0.3, 0.6, 1]) {
+          for (const hold of [0, 0.15, 0.3]) {
+            const what = `realism ${r}, ${deg} deg, wound ${wind}, D held ${hold} s`;
+            const e = plainOllie(deg, speed, tuningFor(r), { steer: wind }, (t) => (t < hold ? { steer: 1 } : {}));
+            expect(e?.type, what).toBe('land');
+            if (e?.type === 'land') expect(e.spinDeg % 180, what).toBe(0);
+          }
         }
       }
     }
   });
 
-  it('a back flip wound up on a full pop comes round, let go or held, arcade to the default; not off a realistic ollie', () => {
-    const flip = (r: number, held: (t: number) => Partial<RiderInput>) => plainOllie(22, 20, tuningFor(r), { pitch: -1 }, held);
+  it('steering in the air alone cannot start a big spin: the take-off sets it', () => {
+    // D held through the whole air of a plain ollie, nothing wound up: the air torque alone turns it well under a 360.
+    const e = plainOllie(18, 15, DEFAULT_TUNING, {}, () => ({ steer: 1 }));
+    expect(e).toBeDefined();
+    expect(e && 'spinDeg' in e ? e.spinDeg : 999).toBeLessThan(360);
+  });
+
+  it('a back flip wound up on the approach comes round off a lip, let go or held, arcade to the default; a plain ollie is too short for one', () => {
+    // A run-in at 10 degrees breaking over to 30 (a kicker's lip, then its landing; about 1.15 s of air at 14 m/s): the
+    // rider holds the ollie with the pitch back, rides off the lip still charging, and the lip throws the wound-up flip.
+    const lip = (x: number): number => (x < 0 ? -x * Math.tan(10 * DEG) : -x * Math.tan(30 * DEG));
+    const ground: Ground = {
+      heightAt: (x) => 5000 + lip(x),
+      normalAt: (x, _z, out) => {
+        const dh = x < 0 ? -Math.tan(10 * DEG) : -Math.tan(30 * DEG);
+        const l = Math.hypot(dh, 1);
+        out.x = -dh / l;
+        out.y = 1 / l;
+        out.z = 0;
+        return out;
+      },
+      inBounds: () => true,
+    };
+    const offLip = (r: number, held: (t: number) => Partial<RiderInput>) => {
+      const tuning = tuningFor(r);
+      const s = rider(ground, 14, -12);
+      const ev: RiderEvent[] = [];
+      let air = 0;
+      for (let k = 0; k < 900 && ofType(ev, 'land').length + ofType(ev, 'crash').length === 0; k++) {
+        if (s.mode === 'air') air += DT;
+        const input = s.mode === 'air' ? { ...NONE, ...held(air) } : { ...NONE, jump: true, pitch: -1 };
+        stepRider(s, input, ground, DT, ev, tuning);
+      }
+      return ev.find((e): e is Extract<RiderEvent, { type: 'land' | 'crash' }> => e.type === 'land' || e.type === 'crash');
+    };
     const ways: ReadonlyArray<readonly [string, (t: number) => Partial<RiderInput>]> = [
       ['let go', () => ({})],
       ['held', () => ({ pitch: -1 })],
       ['held 0.6 s', (t) => (t < 0.6 ? { pitch: -1 } : {})],
     ];
     for (const r of [0, 0.25, 0.5]) {
-      for (const [name, held] of ways) expect(flip(r, held), `realism ${r}, ${name}`).toMatchObject({ type: 'land', flipDeg: -360 });
+      for (const [name, held] of ways) expect(offLip(r, held), `realism ${r}, ${name}`).toMatchObject({ type: 'land', flipDeg: -360, clean: true });
     }
-    // A realistic ollie is too short for any back flip: the settle only tucks a flip it can bring round.
-    expect(flip(1, () => ({}))?.type).toBe('crash');
+    // The realism pass's ollie (2.0 to 3.5 m/s at the default) is too short for a back flip on its own: the settle only
+    // tucks a flip it can bring round, so off a plain ollie it comes down short.
+    for (const r of [0.5, 1]) expect(plainOllie(22, 20, tuningFor(r), { pitch: -1 }, () => ({}))?.type, `realism ${r}`).toBe('crash');
   });
 
-  it('a flip about 270 degrees round and no longer turning lands sketchy at the default, and crashes at realistic', () => {
+  it('a flip about 60 degrees short and no longer turning lands sketchy at the default, and crashes at realistic', () => {
     const land = (tuning: Tuning) => {
       const ground = rollers(25);
       const s = rider(ground, 8);
@@ -378,7 +418,9 @@ describe('movement: spins and flips off a plain ollie', () => {
       run(s, ground, 0.5, { ...NONE, jump: true }, ev, tuning);
       run(s, ground, DT, NONE, ev, tuning);
       s.pos.y += 0.5;
-      s.flip = -275 * DEG;
+      // 300 degrees round: the default's landing assist eases it to about 33 degrees off upright, inside the 20 to 45
+      // degree sketchy band (the realism pass moved the crash from 70 to 45 degrees, so 275 no longer lands).
+      s.flip = -300 * DEG;
       run(s, ground, 2, NONE, ev, tuning);
       return ev.find((e) => e.type === 'land' || e.type === 'crash');
     };

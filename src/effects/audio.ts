@@ -4,11 +4,18 @@
 // Two continuous layers follow the rider each frame through one entry point,
 // `update(state, dt)`: wind that rises with speed, and an edge hiss scaled by
 // speed and how hard the board is turning. One-shot cues (`play`) cover
-// landings, wipeouts, gates, the finish and UI clicks.
+// landings, wipeouts, gates, the finish and UI clicks; the landing moment has its
+// own: `sting(points)` (a rising arpeggio scaled by the trick, src/effects/landingFeel.ts
+// stingFor), `scrape()` for a sketchy landing, and `tick()` for the live pills in the air.
+// `AudioEngine.current` is the page's engine (the last one made), so the game loop and
+// the HUD can play feel cues without the engine being threaded through every system.
 //
 // Browsers only allow sound after a user gesture, so nothing is created until
 // `unlock()` runs inside one; the engine listens for gestures itself and also
 // resumes after iOS interrupts the context.
+
+import { stingFor } from './landingFeel.ts';
+import type { AirTickKind } from '../ui/airTicker.ts';
 
 export interface AudioRiderState {
   /** Rider speed, m/s. */
@@ -43,6 +50,8 @@ interface Layers {
 }
 
 export class AudioEngine {
+  /** The page's engine (the last one constructed), or null before one exists. */
+  static current: AudioEngine | null = null;
   private layers: Layers | null = null;
   private volume = 0.8;
   private muted = false;
@@ -51,6 +60,7 @@ export class AudioEngine {
   private readonly onGesture = (): void => this.unlock();
 
   constructor() {
+    AudioEngine.current = this;
     for (const type of this.gestureEvents) window.addEventListener(type, this.onGesture, { capture: true, passive: true });
     document.addEventListener('visibilitychange', () => {
       const ctx = this.layers?.ctx;
@@ -202,6 +212,66 @@ export class AudioEngine {
     }
   }
 
+  /**
+   * The landing sting: a rising pentatonic arpeggio of bells whose root, note count and ring-out grow with the
+   * trick's points, over a soft swell of filtered noise (the crowd-less "whoosh" under it).
+   */
+  sting(points: number): void {
+    const l = this.layers;
+    if (!l || l.ctx.state !== 'running' || !(points > 0)) return;
+    const s = stingFor(points);
+    const t = l.ctx.currentTime + 0.01;
+    s.notes.forEach((f, i) => {
+      const last = i === s.notes.length - 1;
+      this.bell(t + i * s.step, f, last ? s.tail : Math.max(0.12, s.step * 2.5), s.peak * (last ? 1 : 0.8));
+    });
+    // A rising airy swell under the notes: noise through a bandpass sweeping up.
+    this.swell(t, s.length, 900, 5200, s.peak * 0.9);
+  }
+
+  /** A sketchy landing: a short gritty scrape of the edge across hard snow. `intensity` 0..1. */
+  scrape(intensity = 0.6): void {
+    const l = this.layers;
+    if (!l || l.ctx.state !== 'running') return;
+    const k = Math.min(1, Math.max(0, intensity));
+    const t = l.ctx.currentTime + 0.005;
+    const src = l.ctx.createBufferSource();
+    src.buffer = l.noise;
+    const band = l.ctx.createBiquadFilter();
+    band.type = 'bandpass';
+    band.Q.value = 2.2;
+    band.frequency.setValueAtTime(2400, t);
+    band.frequency.exponentialRampToValueAtTime(650, t + 0.3);
+    // Chatter: the edge skipping, a square tremolo on the level.
+    const chatter = l.ctx.createOscillator();
+    chatter.type = 'square';
+    chatter.frequency.value = 34;
+    const depth = l.ctx.createGain();
+    depth.gain.value = 0.35;
+    const level = l.ctx.createGain();
+    level.gain.value = 0.65;
+    chatter.connect(depth).connect(level.gain);
+    const gain = l.ctx.createGain();
+    this.envelope(gain, t, 0.3 + 0.35 * k, 0.012, 0.32);
+    src.connect(band).connect(level).connect(gain).connect(l.master);
+    src.start(t, Math.random() * (NOISE_SECONDS - 0.5));
+    src.stop(t + 0.4);
+    chatter.start(t);
+    chatter.stop(t + 0.4);
+  }
+
+  /** A live pill in the air: a short soft tick that climbs with the count (half turns, flips, grab steps). */
+  tick(kind: AirTickKind, count: number): void {
+    const l = this.layers;
+    if (!l || l.ctx.state !== 'running') return;
+    const t = l.ctx.currentTime + 0.003;
+    const n = Math.max(0, Math.min(12, Math.round(count)));
+    const base = kind === 'grab' ? 660 : kind === 'flip' ? 523.25 : 880;
+    const f = base * 2 ** (((kind === 'grab' ? 1 : 2) * n) / 12);
+    if (kind === 'flip') this.bell(t, f, 0.22, 0.09);
+    else this.blip(t, f, kind === 'grab' ? 0.035 : 0.05, kind === 'grab' ? 0.05 : 0.07, 'triangle');
+  }
+
   private masterLevel(): number {
     // Perceived loudness is roughly logarithmic; square the slider.
     return this.muted ? 0 : this.volume * this.volume;
@@ -277,6 +347,25 @@ export class AudioEngine {
     osc.connect(filter).connect(gain).connect(l.master);
     osc.start(t);
     osc.stop(t + length + 0.05);
+  }
+
+  private swell(t: number, length: number, from: number, to: number, peak: number): void {
+    const l = this.layers;
+    if (!l) return;
+    const src = l.ctx.createBufferSource();
+    src.buffer = l.noise;
+    const filter = l.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.value = 1.4;
+    filter.frequency.setValueAtTime(from, t);
+    filter.frequency.exponentialRampToValueAtTime(to, t + length);
+    const gain = l.ctx.createGain();
+    // Slow in, quick out: it swells up to the last note and lets it ring alone.
+    this.envelope(gain, t, peak, Math.max(0.02, length * 0.55), length * 0.45);
+    src.connect(filter).connect(gain).connect(l.master);
+    const dur = Math.min(length + 0.05, NOISE_SECONDS - 0.1);
+    src.start(t, Math.random() * Math.max(0, NOISE_SECONDS - dur - 0.05));
+    src.stop(t + dur);
   }
 
   private chirp(t: number, from: number, to: number, length: number, peak: number): void {

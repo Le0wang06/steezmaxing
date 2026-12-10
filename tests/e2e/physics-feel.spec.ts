@@ -36,7 +36,7 @@ const SCRIPT: ReadonlyArray<{ from: number; keys: readonly string[]; part: strin
   { from: 8.2, keys: [], part: 'ollie' },
   { from: 9.6, keys: ['KeyW'], part: 'tuck' },
   { from: 11.4, keys: ['KeyS'], part: 'brake' },
-  { from: 19, keys: [], part: 'end' },
+  { from: 22, keys: [], part: 'end' },
 ];
 
 interface Sample {
@@ -196,9 +196,11 @@ test('S-turns, an ollie, a tuck and a brake to a stop feel like riding', async (
   const ollie = samples.filter((s) => s.t >= 8.2 && s.t < 9.6);
   expect(ollie[ollie.length - 1]?.mode).toBe('ground');
 
-  // The brake: a heelside hockey stop brings the rider to a stop from about 90 km/h on Mount Hood's steep top
-  // within the 7.6 s it is held (on a 30 degree plane the physics stops from 97 km/h in 5.1 s and 59 m).
-  const brake = samples.filter((s) => s.t >= 11.4 && s.t < 19);
+  // The brake: a heelside hockey stop brings the rider to a stop from about 95 km/h on Mount Hood's steep top
+  // within the 10.6 s it is held. The pitch there is about 45 degrees, where 0.9 g of brake nets only about 0.2 g
+  // against gravity, so it takes about 8.5 s (since the realism pass's lower drag; on a 30 degree plane the physics
+  // stops from 97 km/h in about 5 s).
+  const brake = samples.filter((s) => s.t >= 11.4 && s.t < 22);
   const stopAt = brake.find((s) => s.speedKmh < 2);
   expect(stopAt, `slowest while braking: ${Math.min(...brake.map((s) => s.speedKmh)).toFixed(1)} km/h`).toBeDefined();
   console.log(`brake: ${brake[0]?.speedKmh.toFixed(1)} km/h to under 2 km/h in ${((stopAt?.t ?? Number.NaN) - 11.4).toFixed(2)} s`);

@@ -2,7 +2,7 @@
 // decodes it: every piece present, skinned onto the skeleton that ships with
 // it (the base body's own) with valid weights, small enough to download, and
 // fitted to the body it rides on: the clothes over the skin, the soles on the
-// bindings' sole points, the helmet on the head, the poles in the hands, the
+// bindings' sole points, the beanie and goggles on the head, the poles in the hands, the
 // bindings on the topsheet and the highbacks behind the boots.
 
 import { readFileSync } from 'node:fs';
@@ -29,8 +29,8 @@ import { loadRiderFixture } from './riderFixture.ts';
 
 const MODELS = join(import.meta.dirname, '..', '..', 'public', 'models');
 const FILE = join(MODELS, 'gear.glb');
-const SKINNED = ['helmet', 'goggles', 'lens', 'glove_l', 'glove_r', 'boot_l', 'boot_r', 'highback_lead', 'highback_rear', 'skiboot_l', 'skiboot_r', 'ski_l', 'ski_r', 'pole_l', 'pole_r'];
-const CLOTHES = ['pants', 'jacket', 'gaiter'] as const;
+const SKINNED = ['goggles', 'lens', 'glove_l', 'glove_r', 'boot_l', 'boot_r', 'highback_lead', 'highback_rear', 'skiboot_l', 'skiboot_r', 'ski_l', 'ski_r', 'pole_l', 'pole_r'];
+const CLOTHES = ['pants', 'jacket', 'gaiter', 'beanie'] as const;
 
 let gear: GearAsset;
 let rig: Rig;
@@ -122,7 +122,7 @@ describe('modelled rider', () => {
       expect(ao / pbr.count, `${piece} mean AO`).toBeGreaterThan(0.3);
       expect(ao / pbr.count, `${piece} mean AO`).toBeLessThan(0.99);
     }
-    expect([...bonesOf(gear.geometry('helmet', 'gear'))]).toEqual(['Head']);
+    expect([...bonesOf(gear.geometry('goggles', 'gear'))]).toEqual(['Head']);
     expect([...bonesOf(gear.geometry('lens', 'lens'))]).toEqual(['Head']);
     expect([...bonesOf(gear.geometry('pole_r', 'gear'))]).toEqual(['hand_r']);
     expect([...bonesOf(gear.geometry('ski_l', 'gear'))]).toEqual(['foot_l']);
@@ -141,6 +141,7 @@ describe('modelled rider', () => {
       pants: /^(pelvis|thigh_[lr]|calf_[lr]|foot_[lr])$/,
       jacket: /^(pelvis|spine_0[123]|neck_01|clavicle_[lr]|upperarm_[lr]|lowerarm_[lr]|hand_[lr])$/,
       gaiter: /^(spine_03|neck_01|Head)$/,
+      beanie: /^Head$/,
     };
     for (const piece of CLOTHES) {
       const g = gear.geometry(piece, 'fabric');
@@ -181,7 +182,7 @@ describe('modelled rider', () => {
   });
 
   it('dresses the body: cloth over the skin everywhere it covers, close enough to hang from it', () => {
-    const clothes = CLOTHES.map((p) => gear.geometry(p, 'fabric').getAttribute('position'));
+    const clothes = CLOTHES.filter((p) => p !== 'beanie').map((p) => gear.geometry(p, 'fabric').getAttribute('position'));
     const pts: Vector3[] = [];
     for (const a of clothes) for (let i = 0; i < a.count; i += 2) pts.push(new Vector3().fromBufferAttribute(a, i));
     const p = new Vector3();
@@ -264,16 +265,44 @@ describe('modelled rider', () => {
     }
   });
 
-  it('sits the helmet and goggles on the head and the gloves on the hands', () => {
+  it('sits the beanie and goggles on the head and the gloves on the hands', () => {
     const head = rig.bindP[rig.index('Head')] as Vector3;
-    const helmet = box(gear.geometry('helmet', 'gear'));
-    const centre = helmet.getCenter(new Vector3());
+    const beanie = box(gear.geometry('beanie', 'fabric'));
+    const centre = beanie.getCenter(new Vector3());
     expect(Math.abs(centre.x)).toBeLessThan(0.005);
-    expect(helmet.min.y).toBeGreaterThan(head.y - 0.02);
-    expect(helmet.max.y).toBeGreaterThan(1.8);
-    expect(helmet.max.y).toBeLessThan(1.9);
+    expect(beanie.min.y).toBeGreaterThan(head.y - 0.02);
+    expect(beanie.max.y).toBeGreaterThan(1.82);
+    expect(beanie.max.y).toBeLessThan(1.9);
+    // The knit covers the scalp: every body vertex above the rim at the back and sides lies inside it.
+    const knit = gear.geometry('beanie', 'fabric').getAttribute('position');
+    const kp: Vector3[] = [];
+    for (let i = 0; i < knit.count; i++) kp.push(new Vector3().fromBufferAttribute(knit, i));
+    const c = new Vector3(0, 1.7, -0.005);
+    const q = new Vector3();
+    let scalp = 0;
+    let poking = 0;
+    for (let v = 0; v < slim.positions.length / 3; v++) {
+      q.fromArray(slim.positions, v * 3);
+      if (q.y < 1.78 || Math.abs(q.x) > 0.14) continue;
+      scalp++;
+      // Nearest knit vertex in the same direction from the head's centre: is the skin inside it?
+      const dir = q.clone().sub(c).normalize();
+      let best = -1;
+      let reach = 0;
+      for (const k of kp) {
+        const d = k.clone().sub(c);
+        const cos = d.dot(dir) / d.length();
+        if (cos > best) {
+          best = cos;
+          reach = d.length();
+        }
+      }
+      if (q.distanceTo(c) > reach - 0.002) poking++;
+    }
+    expect(scalp).toBeGreaterThan(20);
+    expect(poking).toBe(0);
     const lens = box(gear.geometry('lens', 'lens'));
-    expect(lens.max.z).toBeGreaterThan(helmet.max.z - 0.03);
+    expect(lens.max.z).toBeGreaterThan(beanie.max.z - 0.03);
     for (const s of ['l', 'r'] as const) {
       const g = box(gear.geometry(`glove_${s}`, 'gear'));
       expect(g.containsPoint(rig.bindP[rig.index(`hand_${s}`)] as Vector3), s).toBe(true);

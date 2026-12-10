@@ -1,6 +1,7 @@
 // The trick feed on a real ride (game systems, agent 10): a free ride on Mount Hood with human keys. The first
 // ride shows the pop, spin, flip and grab hints; a jump shows the live readout in the air and a graded callout
-// on landing; the score chip carries the combo line and the free-ride session line.
+// on landing; the score chip carries the combo line and the free-ride session line. In the air the left earning
+// stack is the one running total: the trick card on the right names the trick and coaches, with no points of its own.
 // STILLS_DIR=/some/dir keeps screenshots of each state.
 
 import { mkdirSync } from 'node:fs';
@@ -45,6 +46,7 @@ test('first ride: trick hints, a live air readout, a graded landing, the combo a
 
   // Pop, spin, grab. The readout shows while airborne and names the trick.
   let sawReadout = false;
+  let sawTotal = false;
   for (let attempt = 0; attempt < 3 && !(await page.locator('#hud-callouts .callout[data-grade]').count()); attempt++) {
     await grounded(page);
     await page.keyboard.down('Space');
@@ -59,6 +61,13 @@ test('first ride: trick hints, a live air readout, a graded landing, the combo a
       if (await page.locator('.hud-air:not([hidden])').count()) {
         sawReadout = true;
         if ((await page.locator('.air-title').textContent())?.length) await still(page, '2-air');
+        // One score readout: the left stack has the running total, and the card draws none.
+        await expect(page.locator('.hud-air .air-points')).toHaveCount(0);
+        await expect(page.locator('.hud-air')).not.toContainText(/\+\d/);
+        if (await page.locator('.hud-earn:not([hidden]) .earn-value').count()) {
+          sawTotal = true;
+          await expect(page.locator('.hud-earn .earn-value')).toHaveText(/^\+[\d,]+$/);
+        }
       }
       await page.waitForTimeout(60);
     }
@@ -66,9 +75,16 @@ test('first ride: trick hints, a live air readout, a graded landing, the combo a
     await page.waitForTimeout(500);
   }
   expect(sawReadout).toBe(true);
+  expect(sawTotal).toBe(true);
   const grade = await page.locator('#hud-callouts .callout[data-grade]').first().getAttribute('data-grade');
   expect(['perfect', 'clean', 'sketchy']).toContain(grade);
   await still(page, '3-landing');
+  // A perfect landing names its chain and what it paid: "PERFECT LANDING ×n" and "+X".
+  if (grade === 'perfect') {
+    const pill = page.locator('#hud-callouts .callout[data-grade="perfect"] .callout-pill').first();
+    await expect(pill.locator('span')).toHaveText(/^PERFECT LANDING ×[1-5]$/);
+    await expect(pill.locator('b')).toHaveText(/^\+[\d,]+$/);
+  }
   // The score chip shows the chain after a landing; the pop and the spin are no longer hinted.
   await expect(page.locator('.hud-chain')).toBeVisible();
   await expect(page.locator('.trick-hint[data-hint="pop"]')).toHaveCount(0);

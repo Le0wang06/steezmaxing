@@ -7,9 +7,9 @@
 #     --python tools/character/blender/build_gear.py -- /tmp/gear/reference.json /tmp/gear/raw.glb [--no-ao]
 #
 # Objects (their names are the contract with build-gear-model.ts):
-#   jacket, pants, gaiter            the clothes (garments.py), bind space
+#   jacket, pants, gaiter, beanie    the clothes (garments.py; the beanie from head_gear.py), bind space
 #   face                             the uncovered skin, bind space
-#   helmet, goggles, lens            bind space, rigid on Head
+#   goggles, lens                    bind space, rigid on Head
 #   glove_l, glove_r                 bind space, skinned to the hand and fingers
 #   boot_l, boot_r                   snowboard boots, bind space
 #   highback_lead, highback_rear     the bindings' highbacks, bind space, skinned like the boots
@@ -43,6 +43,27 @@ import hand_gear  # noqa: E402
 import head_gear  # noqa: E402
 
 
+# Triangle caps (the game build's own simplify takes little more off a decimated piece) for the
+# snowboard boots, modelled finer than the rider's 30k-triangle budget allows; the pants' hem covers
+# their upper half. The gloves are not capped: decimating their 10-sided finger tubes left flat facets
+# (hand_gear.py spends fewer triangles on the gauntlet instead).
+GEAR_TRIS = {'boot_l': 2600, 'boot_r': 2600}
+# Each capped piece's hard-edge angle (degrees), as foot_gear.py shades it, re-applied after decimating.
+GEAR_SHARP = {'boot_l': 55, 'boot_r': 55}
+
+
+def decimate_tris(obj, tris):
+    have = g.triangles(obj)
+    if have <= tris:
+        return
+    m = obj.modifiers.new('decimate', 'DECIMATE')
+    m.ratio = tris / have
+    m.use_collapse_triangulate = True
+    g.apply_all(obj)
+    g.shade(obj, GEAR_SHARP[obj.name])
+    print('GEAR %-12s decimated %d -> %d triangles' % (obj.name, have, g.triangles(obj)))
+
+
 def main():
     argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
     if len(argv) < 2:
@@ -61,15 +82,16 @@ def main():
     G.build_pants()
     G.build_jacket()
     G.build_gaiter()
+    beanie_shape = head_gear.BeanieShape(ref.body)
+    G.build_beanie(beanie_shape)
     clothes = G.finish(os.path.join(out_dir, 'fabric-height.webp'))
     face = garments.build_face(ref, os.path.join(os.path.dirname(os.path.abspath(ref_path)), ref.data['skinTexture']), os.path.join(out_dir, 'face.webp'))
     pants_pts = [Vector(p) for p in garments.object_coords(G.pants)]
     print('GEAR clothes in %.1f s' % (time.time() - t0))
 
     gear = []
-    helmet = head_gear.build_helmet()
-    goggles, lens = head_gear.build_goggles()
-    gear += [helmet, goggles, lens]
+    goggles, lens = head_gear.build_goggles(beanie_shape)
+    gear += [goggles, lens]
     for s in ('l', 'r'):
         gear.append(hand_gear.build_glove(ref, s))
     board, board_shape = board_gear.build_board(ref)
@@ -89,15 +111,17 @@ def main():
     for o in gear:
         g.activate(o)
         bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+        if o.name in GEAR_TRIS:
+            decimate_tris(o, GEAR_TRIS[o.name])
     if bake:
         # Gear for the two disciplines shares bind space, so each set is baked with only its own
         # neighbours and the dressed body visible; the board and bindings (board frame) by themselves.
         by = {o.name: o for o in gear}
-        common = [by[n] for n in ('helmet', 'goggles', 'lens', 'glove_l', 'glove_r')]
+        common = [by[n] for n in ('goggles', 'lens', 'glove_l', 'glove_r')]
         board_set = [by[n] for n in ('boot_l', 'boot_r', 'highback_lead', 'highback_rear')]
         ski_set = [by[n] for n in ('skiboot_l', 'skiboot_r', 'ski_l', 'ski_r', 'pole_l', 'pole_r')]
         dressed = [body] + clothes
-        g.bake_ao(clothes, [body] + common + [by['boot_l'], by['boot_r']], 0.08)
+        g.bake_ao(clothes, [body] + common + [by['boot_l'], by['boot_r']], 0.08, samples=384)
         g.bake_ao(common + board_set, dressed, 0.06)
         g.bake_ao(ski_set, dressed, 0.06)
         g.bake_ao([by[n] for n in ('board', 'binding_lead', 'binding_rear')], [], 0.05)

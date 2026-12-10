@@ -11,7 +11,7 @@ import { NoColorSpace, SRGBColorSpace, TextureLoader, type Texture } from 'three
 import { gearFromGltf, loadGearGltf, type GearAsset } from './gearAsset.ts';
 
 export interface RiderAsset {
-  /** Clothes, face, helmet, goggles, gloves, boots, board, skis and poles, and the skeleton they are skinned to. */
+  /** Clothes and beanie, face, goggles, gloves, boots, board, skis and poles, and the skeleton they are skinned to. */
   readonly gear: GearAsset;
   /** The face's skin colour (sRGB). */
   readonly skinMap: Texture;

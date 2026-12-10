@@ -15,7 +15,7 @@ export const PLANET_RADIUS = 6_371e3;
 export const ATMOSPHERE_RADIUS = 6_471e3;
 const RAYLEIGH: RGB = [5.5e-6, 13.0e-6, 22.4e-6];
 /** Haze: clear alpine air on a fine winter day (sea-level haze runs 2 to 3 times this). */
-const MIE = 4.5e-6;
+const MIE = 2.6e-6;
 const RAYLEIGH_H = 8e3;
 const MIE_H = 1.2e3;
 const MIE_G = 0.758;
@@ -160,8 +160,9 @@ export interface SkyTable {
  * scattering, which Hillaire's model adds with its own table, whitens and
  * cools that band; this approximates its look by pulling the low sky towards
  * a pale blue of the same luminance. The blue is stronger than the eye sees,
- * because AgX takes most of the colour out of a bright sky: with (0.9, 0.98,
- * 1.12) the horizon came out a neutral grey (sRGB 192, 195, 197).
+ * because tone mapping takes much of the colour out of a bright sky: with (0.9, 0.98,
+ * 1.12) the horizon came out a neutral grey under AgX (sRGB 192, 195, 197). Tuned under AgX and kept under
+ * ACES (fun/graphics), where the dome's designed ramp (sky.ts SKY_LOOK) sets the hue above the horizon band.
  */
 export const LOW_SKY_TINT: RGB = [0.78, 0.95, 1.38];
 

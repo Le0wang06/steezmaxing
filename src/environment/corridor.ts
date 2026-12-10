@@ -112,9 +112,78 @@ function segmentsNear(c: Corridor, minX: number, minZ: number, maxX: number, max
   return out;
 }
 
-/** True when a tree at (x, z) survives every corridor. */
+/** Side of the cells a prepared corridor files its segments under (m). */
+const KEEP_CELL_M = 64;
+
+/** A corridor ready for many point tests: its running length and, per cell, the segments that reach into it. */
+interface PreparedCorridor {
+  readonly c: Corridor;
+  readonly cum: Float64Array;
+  readonly reach: number;
+  readonly cells: Map<number, number[]>;
+}
+
+const prepared = new WeakMap<readonly Corridor[], PreparedCorridor[]>();
+
+function cellKey(i: number, j: number): number {
+  return (i + 1_048_576) * 2_097_152 + (j + 1_048_576);
+}
+
+/**
+ * The corridors prepared once per corridor list (memoised on the list, which callers replace rather than
+ * change): every segment is filed under each cell its reach overlaps, so a point test reads one cell
+ * instead of scanning the whole course. Built lazily; the list is never mutated after it is handed out.
+ */
+function prepare(corridors: readonly Corridor[]): PreparedCorridor[] {
+  const have = prepared.get(corridors);
+  if (have) return have;
+  const out: PreparedCorridor[] = [];
+  for (const c of corridors) {
+    if (c.points.length === 0 || !(c.halfWidth > 0)) continue;
+    const reach = c.halfWidth + FEATHER_WANDER_M + FEATHER_BAND_M;
+    const cells = new Map<number, number[]>();
+    const file = (k: number, minX: number, minZ: number, maxX: number, maxZ: number): void => {
+      for (let j = Math.floor((minZ - reach) / KEEP_CELL_M); j <= Math.floor((maxZ + reach) / KEEP_CELL_M); j++) {
+        for (let i = Math.floor((minX - reach) / KEEP_CELL_M); i <= Math.floor((maxX + reach) / KEEP_CELL_M); i++) {
+          const key = cellKey(i, j);
+          const list = cells.get(key);
+          if (list) list.push(k);
+          else cells.set(key, [k]);
+        }
+      }
+    };
+    if (c.points.length === 1) {
+      const p = c.points[0];
+      if (p) file(0, p.x, p.z, p.x, p.z);
+    } else {
+      for (let k = 0; k + 1 < c.points.length; k++) {
+        const a = c.points[k];
+        const b = c.points[k + 1];
+        if (a && b) file(k, Math.min(a.x, b.x), Math.min(a.z, b.z), Math.max(a.x, b.x), Math.max(a.z, b.z));
+      }
+    }
+    out.push({ c, cum: cumulative(c.points), reach, cells });
+  }
+  prepared.set(corridors, out);
+  return out;
+}
+
+/**
+ * True when a tree at (x, z) survives every corridor: the same decision clearTrees makes for it. A cell's
+ * segments include every segment within reach of any point in it, so the nearest point found is the true
+ * nearest whenever it is within reach, and out of reach the tree is kept either way.
+ */
 export function keepTree(corridors: readonly Corridor[], x: number, z: number): boolean {
-  return clearTrees(new Float32Array([x, 0, z, 1, 1, 0]), 1, corridors).count === 1;
+  if (corridors.length === 0) return true;
+  const key = cellKey(Math.floor(x / KEEP_CELL_M), Math.floor(z / KEEP_CELL_M));
+  for (const p of prepare(corridors)) {
+    const segs = p.cells.get(key);
+    if (!segs) continue;
+    const near = nearestOnPolyline(p.c.points, p.cum, segs, x, z);
+    if (near.d >= p.reach) continue;
+    if (!keepAt(near, p.c.halfWidth, x, z)) return false;
+  }
+  return true;
 }
 
 /**

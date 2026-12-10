@@ -6,18 +6,21 @@ import type { Discipline } from '../core/discipline.ts';
 import type { RiderState } from '../physics/physics.ts';
 
 export const TRACKS = {
-  /** Snowboard: contact width flat on the base, and on a hard edge (m). */
+  /** Snowboard: contact width flat on the base, and on a hard edge: a carve's groove (m). */
   boardFlatWidth: 0.28,
-  boardEdgeWidth: 0.06,
-  /** Edge angle by which the contact has narrowed to the edge (rad). */
+  boardEdgeWidth: 0.05,
+  /** A full skid's smear, for the board and for each ski (m): the gear swept sideways over its base. */
+  skidWidth: 0.3,
+  /** Edge angle by which the contact has narrowed to the edge (rad), board and skis. */
   boardEdgeFull: 0.9,
   /** Board waist half-width: the edge in the snow sits this far off the centre line. */
   boardWaistHalf: 0.125,
   /** Depth at 1 g of load, and its cap (m). */
   depthPerG: 0.035,
   maxBoardDepth: 0.08,
-  /** Skis: contact width, half the spacing between the two, and depth per g (m). */
+  /** Skis: contact width flat and on a hard edge, half the spacing between the two, and depth per g (m). */
   skiWidth: 0.08,
+  skiEdgeWidth: 0.05,
   skiHalfSpacing: 0.11,
   skiDepthPerG: 0.03,
   maxSkiDepth: 0.06,
@@ -51,11 +54,12 @@ export function trailStamps(s: RiderState, discipline: Discipline, out: TrailSta
   const tx = -Math.sin(s.heading);
   const tz = Math.cos(s.heading);
   const load = Math.hypot(1, s.carveG);
+  const edge = smoothstep(0, TRACKS.boardEdgeFull, Math.abs(s.edge));
+  // A skid sweeps the base sideways: the mark widens from the edge's groove to the skid's smear.
+  const skid = Math.max(0, Math.min(1, Number.isFinite(s.skid) ? s.skid : 0));
   if (discipline === 'snowboard') {
-    const edge = smoothstep(0, TRACKS.boardEdgeFull, Math.abs(s.edge));
-    // A skid sweeps the whole base sideways: the mark widens with the slip.
-    const sweep = 1.2 * s.skid;
-    const width = Math.min(1.2, TRACKS.boardFlatWidth + (TRACKS.boardEdgeWidth - TRACKS.boardFlatWidth) * edge + sweep);
+    const cut = TRACKS.boardFlatWidth + (TRACKS.boardEdgeWidth - TRACKS.boardFlatWidth) * edge;
+    const width = cut + (TRACKS.skidWidth - cut) * skid;
     const offset = Math.sign(s.edge) * TRACKS.boardWaistHalf * edge;
     out.push({
       x: s.pos.x + tx * offset,
@@ -63,7 +67,7 @@ export function trailStamps(s: RiderState, discipline: Discipline, out: TrailSta
       dirX,
       dirZ,
       width,
-      depth: Math.min(TRACKS.maxBoardDepth, TRACKS.depthPerG * load * (1 - 0.5 * s.skid)),
+      depth: Math.min(TRACKS.maxBoardDepth, TRACKS.depthPerG * load * (1 - 0.5 * skid)),
     });
     return 1;
   }
@@ -73,6 +77,8 @@ export function trailStamps(s: RiderState, discipline: Discipline, out: TrailSta
   const px = -hz;
   const pz = hx;
   const depth = Math.min(TRACKS.maxSkiDepth, TRACKS.skiDepthPerG * load);
+  const cut = TRACKS.skiWidth + (TRACKS.skiEdgeWidth - TRACKS.skiWidth) * edge;
+  const width = cut + (TRACKS.skidWidth - cut) * skid;
   // A snowplough pushes the tails apart: two wider, scraped fans further apart.
   const spacing = TRACKS.skiHalfSpacing + TRACKS.ploughSpread * s.plough;
   for (const side of [-1, 1]) {
@@ -81,7 +87,7 @@ export function trailStamps(s: RiderState, discipline: Discipline, out: TrailSta
       z: s.pos.z + pz * spacing * side,
       dirX,
       dirZ,
-      width: TRACKS.skiWidth + 0.6 * s.skid + TRACKS.ploughWidth * s.plough,
+      width: width + TRACKS.ploughWidth * s.plough,
       depth: depth * (1 - 0.4 * s.plough),
     });
   }

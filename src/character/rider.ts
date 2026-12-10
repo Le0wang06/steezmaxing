@@ -5,7 +5,7 @@
 // by the physics' air tilt about the centre of mass (airTilt.ts): flips, rolls
 // and the off-axis part of corks.
 //
-// Draw calls: face 1, clothes 1, gear 1 (helmet, goggles, gloves, boots and
+// Draw calls: face 1, clothes 1 (with the beanie), gear 1 (goggles, gloves, boots and
 // highbacks; for the skier the ski boots, skis, bindings and poles instead of
 // boots and highbacks), lens 1; then for the snowboarder the board's topsheet
 // 1, base 1, and its edges, sidewalls and bindings 1.
@@ -26,12 +26,12 @@ import type { RiderAsset } from './riderAsset.ts';
 import { createFabricMaterial, createLensMaterial, createRiderEnvironment, createSkinMaterial, type FabricMaterial } from './riderLook.ts';
 
 /** Clothes merged into one draw: the same for both disciplines. */
-const CLOTHES = ['pants', 'jacket', 'gaiter'] as const;
+const CLOTHES = ['pants', 'jacket', 'gaiter', 'beanie'] as const;
 
 /** Modelled pieces skinned to the skeleton, by discipline. */
 const GEAR: Readonly<Record<Discipline, readonly string[]>> = {
-  snowboard: ['helmet', 'goggles', 'glove_l', 'glove_r', 'boot_l', 'boot_r', 'highback_lead', 'highback_rear'],
-  ski: ['helmet', 'goggles', 'glove_l', 'glove_r', 'skiboot_l', 'skiboot_r', 'ski_l', 'ski_r', 'pole_l', 'pole_r'],
+  snowboard: ['goggles', 'glove_l', 'glove_r', 'boot_l', 'boot_r', 'highback_lead', 'highback_rear'],
+  ski: ['goggles', 'glove_l', 'glove_r', 'skiboot_l', 'skiboot_r', 'ski_l', 'ski_r', 'pole_l', 'pole_r'],
 };
 
 /** Board-frame pieces drawn with the gear material: the board's edges and sidewalls, and both bindings. */
@@ -41,6 +41,13 @@ const BOARD_GEAR = ['board', 'binding_lead', 'binding_rear'] as const;
 const HEM_BONE = 'pelvis';
 const HOOD_BONE = 'spine_03';
 const THIGHS = ['thigh_l', 'thigh_r'] as const;
+
+/**
+ * The head (face, beanie, goggles and lens) drawn this much larger than the base body's, about the
+ * neck joint: a stylised game proportion, so the head holds its own against a baggy outfit instead of
+ * reading as a small ball on a big block. Only the drawing changes; the rig's joints stay put.
+ */
+export const HEAD_SCALE = 1.1;
 
 /** Merges modelled pieces of one draw group into a new geometry (the asset's own stay untouched). */
 function mergePieces(gear: GearAsset, pieces: readonly string[], group: GearGroup): BufferGeometry {
@@ -97,6 +104,10 @@ export class RiderModel {
     this.armature = armature;
     // Bind pose: the armature is at the origin, so each bone's inverse is its own bind transform.
     this.skeleton = new Skeleton(bones);
+    // After the skeleton has taken its bind inverses (at scale 1), so the scale shows in the skinning.
+    const head = bones.find((b) => b.name === 'Head');
+    if (!head) throw new Error('Rider skeleton has no Head bone');
+    head.scale.setScalar(HEAD_SCALE);
 
     const env = createRiderEnvironment(renderer, sunDir);
     this.textures.push(env);
@@ -163,6 +174,18 @@ export class RiderModel {
     // Bound at the origin with the skeleton in its bind pose: geometry is in bind space.
     mesh.bind(this.skeleton, new Matrix4());
     this.track(mesh, material);
+  }
+
+  /**
+   * Joint `name`'s position in model space (the root's frame: world axes on the snow, turned by the air
+   * tilt in the air), valid after update; null for a joint the rig does not have. A live reference.
+   */
+  jointModelPosition(name: string): Vector3 | null {
+    try {
+      return this.rig.modelP[this.rig.index(name)] ?? null;
+    } catch {
+      return null;
+    }
   }
 
   /** Where the board or each ski meets the snow, relative to the rider position (valid after update). */

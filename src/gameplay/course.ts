@@ -69,6 +69,8 @@ export const COURSE = {
   finishHalfWidthM: 26,
   /** How far a gate may slide sideways to stand clear of trees. */
   maxTreeShiftM: 12,
+  /** The forest is cleared this far either side of the centre line (m); main.ts and the headless rides use it. */
+  clearHalfWidthM: 22,
 } as const;
 
 /** Ground the course builder may ask about (trees in the way of an opening). */

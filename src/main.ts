@@ -8,7 +8,8 @@
 import './styles.css';
 import { AudioEngine } from './effects/audio.ts';
 import { MOUNTAINS, findMountain, startForMountain, type Mountain } from './geospatial/mountains.ts';
-import { buildCourse, type Course, type LinePoint } from './gameplay/course.ts';
+import { BENCH_MOUNTAIN } from './terrain/benchCourse.ts';
+import { COURSE, buildCourse, type Course, type LinePoint } from './gameplay/course.ts';
 import { Controls, type PadAction } from './camera/devices.ts';
 import { parseDiscipline, type Discipline } from './core/discipline.ts';
 import { Game } from './core/game.ts';
@@ -28,6 +29,8 @@ import { findStart, findSummit } from './geospatial/startPoint.ts';
 import { validateLonLat } from './geospatial/terrainSpec.ts';
 import { moveFocus, trapTab } from './ui/focus.ts';
 import { Hud } from './ui/hud.ts';
+import { FramePacer } from './performance/framePacer.ts';
+import type { PerfTap } from './performance/probe.ts';
 import { Onboarding } from './ui/onboarding.ts';
 import { MountainPicker } from './ui/picker.ts';
 import { ResultsScreen, SettingsPanel } from './ui/screens.ts';
@@ -82,7 +85,7 @@ const qualityFromUrl = isQualityLevel(params.get('quality'));
 /** `?discipline=` picks snowboard or ski for this visit, until the player picks one in the menu. */
 let disciplineFromUrl: Discipline | null = parseDiscipline(params.get('discipline'));
 /** Trees are cleared this far either side of a race course's centre line, metres. */
-const COURSE_CLEAR_HALF_WIDTH_M = 22;
+const COURSE_CLEAR_HALF_WIDTH_M = COURSE.clearHalfWidthM;
 
 const storage = browserStorage();
 const settings = new SettingsStore(storage);
@@ -581,10 +584,16 @@ world.camera.position.set(0, 2000, 0);
 world.camera.lookAt(1000, 2100, 1000);
 
 let lastTime: number | null = null;
+/**
+ * Advances the game on the display's beat rather than by the wobble in the rAF stamps
+ * (src/performance/framePacer.ts). `?pace=0` turns it off, for A/B measurement of the same ride.
+ */
+const pacer = params.get('pace') === '0' ? null : new FramePacer();
 function loop(time: number): void {
-  const elapsed = lastTime === null ? 1 / 60 : (time - lastTime) / 1000;
+  const raw = lastTime === null ? 1 / 60 : (time - lastTime) / 1000;
   lastTime = time;
-  frameTimes.push(elapsed * 1000);
+  frameTimes.push(raw * 1000);
+  const elapsed = pacer ? pacer.pace(raw) : raw;
   if (frameTimes.length > 600) frameTimes.shift();
   qualityController.frame(time);
   trackGlobe();
@@ -610,8 +619,25 @@ declare global {
     __steez?: unknown;
   }
 }
+/** What the perf probe reads each frame (src/performance/probe.ts): one reused object, so reading it allocates nothing. */
+const perfTap: PerfTap = { root: null, head: null, hand: null, eye: null, look: null, steps: 0, alpha: 1, frozen: false, shake: 0, rattle: 0 };
 window.__steez = {
   state: () => state,
+  perfTap: (): PerfTap | null => {
+    if (!game) return null;
+    const model = game.riderModel;
+    perfTap.root = model.root;
+    perfTap.head = model.jointModelPosition('Head');
+    perfTap.hand = model.jointModelPosition('hand_l');
+    perfTap.eye = game.camera.eye;
+    perfTap.look = game.camera.look;
+    perfTap.steps = game.lastSteps;
+    perfTap.alpha = game.frameView.alpha;
+    perfTap.frozen = game.frozen;
+    perfTap.shake = game.camera.shakeLevel;
+    perfTap.rattle = game.camera.rattleLevel;
+    return perfTap;
+  },
   frameStats: (last = 240) => {
     const slice = frameTimes.slice(-last);
     const avg = slice.reduce((a, b) => a + b, 0) / Math.max(1, slice.length);
@@ -744,7 +770,10 @@ const presetParam = params.get('peak');
 const latParam = params.get('lat');
 const lonParam = params.get('lon');
 const modeParam: RunMode | undefined = params.get('mode') === 'free' ? 'free' : params.get('mode') === 'race' ? 'race' : undefined;
-if (presetParam) {
+if (params.get('course') === 'bench') {
+  // The deterministic bench course (src/terrain/benchCourse.ts, docs/BENCH_COURSE.md), always free-ride.
+  void startRide(targetFor({ ...BENCH_MOUNTAIN, key: BENCH_MOUNTAIN.id }), 'free');
+} else if (presetParam) {
   const peak = findMountain(presetParam);
   if (peak) void startRide(targetFor(peak), modeParam);
 } else if (latParam !== null && lonParam !== null) {

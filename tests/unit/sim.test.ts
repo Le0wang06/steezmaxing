@@ -29,7 +29,7 @@ function runAutopilot(seconds: number): { sim: GameSim; pilot: Autopilot; log: s
   const log: string[] = [];
   for (let k = 0; k < Math.round(seconds / SIM_DT); k++) {
     sim.step(pilot.read(sim.rider, sim.ground));
-    for (const c of sim.callouts) log.push(`${c.text}|${c.detail}`);
+    for (const c of sim.callouts) log.push(`${c.trick ?? c.text}|${c.text}`);
   }
   return { sim, pilot, log };
 }
@@ -37,9 +37,9 @@ function runAutopilot(seconds: number): { sim: GameSim; pilot: Autopilot; log: s
 describe('game simulation and autopilot', () => {
   it('rides down, carves, lands an indy and a clean 360, the same way every time', () => {
     const a = runAutopilot(20);
-    expect(a.log, a.log.join('\n')).toContainEqual(expect.stringMatching(/^Indy\|(Perfect landing|Clean)/));
+    expect(a.log, a.log.join('\n')).toContainEqual(expect.stringMatching(/^Indy\|(PERFECT|CLEAN) /));
     expect(a.pilot.landedTrick).toBe(true);
-    expect(a.log, a.log.join('\n')).toContainEqual(expect.stringMatching(/^((Frontside|Backside) )?360( Melon)?\|(Perfect landing|Clean)/));
+    expect(a.log, a.log.join('\n')).toContainEqual(expect.stringMatching(/^((Frontside|Backside) )?360( Melon)?\|(PERFECT|CLEAN) /));
     expect(a.sim.drop).toBeGreaterThan(80);
     expect(a.sim.scorer.score).toBeGreaterThan(0);
     const b = runAutopilot(20);

@@ -7,7 +7,7 @@ import { groundTrickName, groundTrickPoints, GROUND_SCORING, type GroundTrickEve
 import { comboMultiplier, RaceRun, RULES } from '../../src/gameplay/run.ts';
 import { nextTier, SESSION_KEY, SESSION_TIERS, SessionBests, tierFor } from '../../src/gameplay/sessionScore.ts';
 import { LEARNED, TRICK_HINTS_KEY, TrickHintTracker } from '../../src/gameplay/trickHints.ts';
-import { landingGrade, nameTrick, scoreTrick, SCORING, TrickScorer } from '../../src/gameplay/tricks.ts';
+import { grabPoints, landingGrade, nameTrick, scoreTrick, SCORING, TrickScorer } from '../../src/gameplay/tricks.ts';
 import type { RiderEvent } from '../../src/physics/physics.ts';
 import { land } from './trickCases.ts';
 
@@ -29,8 +29,13 @@ describe('landing quality', () => {
     expect(landingGrade(land({ offsetDeg: 2 }))).toBe('perfect');
     expect(landingGrade(land({ offsetDeg: SCORING.perfectOffsetDeg }))).toBe('perfect');
     expect(landingGrade(land({ offsetDeg: SCORING.perfectOffsetDeg + 1 }))).toBe('clean');
-    // Soft and lined up, but a hard landing is clean at best.
-    expect(landingGrade(land({ offsetDeg: 1, hard: true }))).toBe('clean');
+    // Hard by the physics (over Tuning.softImpact) still lands perfect up to SCORING.perfectMaxImpact (10.2 m/s);
+    // only above it is a lined-up landing clean at best.
+    expect(landingGrade(land({ offsetDeg: 1, hard: true, impact: 9 }))).toBe('perfect');
+    expect(landingGrade(land({ offsetDeg: 1, hard: true, impact: SCORING.perfectMaxImpact }))).toBe('perfect');
+    expect(landingGrade(land({ offsetDeg: 1, hard: true, impact: SCORING.perfectMaxImpact + 0.1 }))).toBe('clean');
+    // An event with no impact reading falls back to the hard flag.
+    expect(landingGrade(land({ offsetDeg: 1, hard: true, impact: Number.NaN }))).toBe('clean');
     expect(landingGrade(land({ clean: false, offsetDeg: 1 }))).toBe('sketchy');
   });
 
@@ -52,7 +57,7 @@ describe('landing quality', () => {
     const scorer = new TrickScorer();
     const call = scorer.handle(land({ spinDeg: 180, spinSignedDeg: 180, offsetDeg: 1 }));
     expect(call?.grade).toBe('perfect');
-    expect(call?.detail.startsWith('Perfect landing')).toBe(true);
+    expect(call?.text.startsWith('PERFECT · ')).toBe(true);
     expect(scorer.handle(land({ spinDeg: 180, clean: false, offsetDeg: 40 }))?.grade).toBe('sketchy');
   });
 
@@ -298,5 +303,133 @@ describe('the free-ride session score', () => {
     expect(bests.get('b')).toBeNull();
     expect(bests.record('a', { score: 10, bestChain: 1, bestTrick: null })).toBe(true);
     expect(new SessionBests(null).record('a', { score: 10, bestChain: 1, bestTrick: null })).toBe(false);
+  });
+});
+
+describe('fun/tricks scoring: grabs, NEW, the perfect chain and the longer combo', () => {
+  it('pays a grab +150 for every 0.4 s held, from 100 at the minimum', () => {
+    expect([0.1, 0.2, 0.39, 0.4, 0.8, 1.2, 1.6].map(grabPoints)).toEqual([0, 100, 100, 250, 400, 550, 700]);
+  });
+
+  it('a hard landing costs PERFECT only above 10.2 m/s into the slope', () => {
+    expect(SCORING.perfectMaxImpact).toBe(10.2);
+    expect(landingGrade(land({ offsetDeg: 2, hard: true, impact: 8 }))).toBe('perfect');
+    expect(landingGrade(land({ offsetDeg: 2, hard: true, impact: 10.3 }))).toBe('clean');
+  });
+
+  it('the first landing of a trick in a run pays +300 and says NEW; again, it does not', () => {
+    const s = new TrickScorer();
+    s.rider = () => NATURAL;
+    const first = s.handle(land({ spinDeg: 360, spinSignedDeg: -360 }));
+    const again = s.handle(land({ spinDeg: 360, spinSignedDeg: -360 }));
+    expect(first?.isNew).toBe(true);
+    expect(first?.text).toMatch(/ · NEW$/);
+    expect(again?.isNew).toBe(false);
+    expect(again?.text).not.toMatch(/NEW/);
+    const base = scoreTrick(land({ spinDeg: 360, spinSignedDeg: -360 }), nameTrick(land({ spinDeg: 360, spinSignedDeg: -360 }), NATURAL)).points;
+    expect(first?.points).toBe(base + SCORING.newTrickBonus);
+    // A Straight Air is never new; a new grab on the same spin is a new name.
+    expect(s.handle(land())?.isNew).toBe(false);
+    expect(s.handle(land({ spinDeg: 360, spinSignedDeg: -360, grab: 'indy', grabTime: 0.6 }))?.isNew).toBe(true);
+    s.reset();
+    expect(s.handle(land({ spinDeg: 360, spinSignedDeg: -360 }))?.isNew).toBe(true);
+  });
+
+  it('counts perfect landings in a row, x1 to x5, and starts again on a lesser landing or a wipeout', () => {
+    const s = new TrickScorer();
+    s.rider = () => NATURAL;
+    const perfect = (deg: number) => land({ spinDeg: deg, spinSignedDeg: deg, offsetDeg: 2 });
+    const chain = [180, 360, 540, 720, 900, 1080, 1260].map((d) => s.handle(perfect(d))?.perfectChain);
+    expect(chain).toEqual([1, 2, 3, 4, 5, 5, 5]);
+    expect(s.handle(land({ spinDeg: 360, spinSignedDeg: 360, offsetDeg: 14 }))?.perfectChain).toBe(0);
+    expect(s.handle(perfect(540))?.perfectChain).toBe(1);
+    expect(s.handle(perfect(720))?.perfectChain).toBe(2);
+    s.handle({ type: 'crash', reason: 'impact', airTime: 1, spinDeg: 360 });
+    expect(s.handle(perfect(900))?.perfectChain).toBe(1);
+  });
+
+  it('pays +500 x the chain on a perfect landing, in the points and on the callout', () => {
+    const s = new TrickScorer();
+    s.rider = () => NATURAL;
+    expect(SCORING.perfectBonus).toBe(500);
+    // Every spin is a different trick, so each is NEW (+300): what is left over the trick's own points is the bonus.
+    const paid = [180, 360, 540, 720, 900, 1080, 1260].map((d) => {
+      const e = land({ spinDeg: d, spinSignedDeg: d, offsetDeg: 2 });
+      const own = scoreTrick(e, nameTrick(e, NATURAL)).points + SCORING.newTrickBonus;
+      const call = s.handle(e);
+      return { chain: call?.perfectChain, bonus: call?.perfectBonus, extra: (call?.points ?? 0) - own };
+    });
+    expect(paid.map((p) => p.chain)).toEqual([1, 2, 3, 4, 5, 5, 5]);
+    expect(paid.map((p) => p.bonus)).toEqual([500, 1000, 1500, 2000, 2500, 2500, 2500]);
+    expect(paid.map((p) => p.extra)).toEqual([500, 1000, 1500, 2000, 2500, 2500, 2500]);
+  });
+
+  it("cuts the bonus by the repeat factor, so a spammed trick landed perfectly still earns less each time", () => {
+    const s = new TrickScorer();
+    s.rider = () => NATURAL;
+    const spin = () => land({ spinDeg: 360, spinSignedDeg: 360, offsetDeg: 2 });
+    const bonuses = [0, 1, 2].map(() => s.handle(spin())?.perfectBonus ?? 0);
+    // Chain 1, 2, 3 x variety 1, 0.7, 0.49.
+    expect(bonuses).toEqual([500, Math.round(1000 * 0.7), Math.round(1500 * 0.49)]);
+  });
+
+  it("adds the bonus to the run score and the breakdown, and keeps the popup's points the trick's own", () => {
+    const s = new TrickScorer();
+    s.rider = () => NATURAL;
+    const e = land({ spinDeg: 360, spinSignedDeg: 360, offsetDeg: 2 });
+    const own = scoreTrick(e, nameTrick(e, NATURAL)).points + SCORING.newTrickBonus;
+    const call = s.handle(e);
+    expect(call?.points).toBe(own + 500);
+    expect(s.score).toBe(own + 500);
+    expect(call?.detail).toContain('perfect +500');
+    expect(call?.text).toContain(`+${own.toLocaleString('en-US')} ·`);
+  });
+
+  it('pays no bonus, and sets no perfectBonus, on a clean or sketchy landing; the chain then starts again', () => {
+    const s = new TrickScorer();
+    s.rider = () => NATURAL;
+    s.handle(land({ spinDeg: 180, spinSignedDeg: 180, offsetDeg: 2 }));
+    const clean = s.handle(land({ spinDeg: 360, spinSignedDeg: 360, offsetDeg: 14 }));
+    const sketchy = s.handle(land({ spinDeg: 540, spinSignedDeg: 540, clean: false }));
+    expect(clean?.grade).toBe('clean');
+    expect(clean).not.toHaveProperty('perfectBonus');
+    expect(clean?.detail).not.toContain('perfect');
+    expect(sketchy?.grade).toBe('sketchy');
+    expect(sketchy).not.toHaveProperty('perfectBonus');
+    expect(s.handle(land({ spinDeg: 720, spinSignedDeg: 720, offsetDeg: 2 }))?.perfectBonus).toBe(500);
+  });
+
+  it('writes the grade, the perfect chain and NEW onto the land event for the HUD', () => {
+    const s = new TrickScorer();
+    s.rider = () => NATURAL;
+    const e = land({ spinDeg: 360, spinSignedDeg: 360, offsetDeg: 2 });
+    const call = s.handle(e);
+    expect(e.grade).toBe('perfect');
+    expect(e.perfectChain).toBe(1);
+    expect(e.isNew).toBe(true);
+    expect(call).toMatchObject({ grade: 'perfect', perfectChain: 1, isNew: true });
+    // A hop with nothing in it is no trick: the event stays bare.
+    const hop = land({ airTime: 0.2 });
+    expect(s.handle(hop)).toBeNull();
+    expect(hop.grade).toBeUndefined();
+  });
+
+  it('keeps a combo alive for 14 s, and any clean landing refreshes it', () => {
+    expect(RULES.comboWindowS).toBe(14);
+    const run = new RaceRun('free', null);
+    run.trick(100);
+    for (let t = 0; t < 10; t += 1) run.step(1, 0, 0, 0, 0);
+    // A clean landing that scored nothing (a hop) still refreshes the window; a sketchy one does not.
+    run.landed(0.4, 0, true);
+    expect(run.comboLeft).toBe(RULES.comboWindowS);
+    for (let t = 0; t < 10; t += 1) run.step(1, 0, 0, 0, 0);
+    run.landed(0.4, 0, false);
+    expect(run.comboLeft).toBeCloseTo(RULES.comboWindowS - 10, 9);
+    expect(run.chain).toBe(1);
+    for (let t = 0; t < 5; t += 1) run.step(1, 0, 0, 0, 0);
+    expect(run.chain).toBe(0);
+    // With no chain alive a clean landing starts nothing.
+    run.landed(0.4, 0, true);
+    expect(run.comboLeft).toBe(0);
   });
 });

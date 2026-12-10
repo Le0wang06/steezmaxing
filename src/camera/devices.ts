@@ -3,9 +3,12 @@
 // the game reads a single InputSource whatever the player holds.
 //
 // Gamepad, standard mapping (https://w3c.github.io/gamepad/#remapping):
-//   left stick x or d-pad: carve / spin       A (0): hold to charge, release to ollie
+//   left stick x or d-pad: carve / spin; held while A charges, the spin wind-up (a half turn per
+//     0.125 s at full tilt); in the air, hold on for the next tier, counter to check   A (0): hold to charge, release to ollie
 //   left stick y or d-pad up/down: on the snow tuck (up) and brake (down); in the air
-//     and while an ollie charges, a front flip (up) or back flip (down)
+//     and while an ollie charges, a front flip (up) or back flip (down; wound past 0.25 s, a double)
+// Every input carries the landing mode (Auto, Assisted, Manual: docs/GAMEPLAY.md, "Trick control and
+// landing modes"); the full mapping table is docs/GAMEPLAY.md, "Gamepad mapping".
 //   RT (7): tuck, LT (6): brake, anywhere      B (1) or X (2): grab (indy; skis safety)
 //   LB (4): melon (skis mute)                  RB (5): method (skis tail)
 //   Start (9): pause    Back (8) or Y (3): restart    right stick press (11): view
@@ -31,10 +34,10 @@
 //
 // Steering feel, per physics step (read() runs once a step):
 // - Digital steering (keys, d-pad) ramps: the first step of a press steers at
-//   STEER.rampFloor and full lock follows over STEER.rampTime. The physics edge
-//   builds at its own rate (edgeRate), slower than the ramp, so a carve starts
-//   on the very next step exactly as before; what the ramp softens is what
-//   reads steer directly: pivoting at walking pace, the air spin and wind-up.
+//   STEER.rampFloor (0.2) and full lock follows over STEER.rampTime (0.25 s). The
+//   physics edge chases steer x full edge, so a tap carves gently and a hold
+//   rolls the board onto its full edge: the ramp is the analog stick a keyboard
+//   does not have. A carve still starts on the very next step.
 //   On the snow a release runs down to zero over STEER.releaseTime, and a
 //   reversal runs down through zero and starts the other side at the floor. In
 //   the air a release is instant, so a spin coasts on its own momentum.
@@ -49,7 +52,8 @@
 
 import type { InputSource } from '../core/game.ts';
 import type { InputTape } from '../gameplay/ghost.ts';
-import type { RiderInput, RiderMode } from '../physics/physics.ts';
+import { LANDING_EVENT, parseLandingMode, storedLandingMode } from '../gameplay/settings.ts';
+import type { LandingMode, RiderInput, RiderMode } from '../physics/physics.ts';
 import { SIM_DT } from '../physics/sim.ts';
 import { toggleCameraView } from './camera.ts';
 import { seenRiderMode } from './riderSeen.ts';
@@ -94,8 +98,8 @@ export interface TouchSource {
 
 export const STEER = {
   /** Digital steering: share of full lock on the first step of a press, seconds to full lock, seconds for a release from full to none (on the snow). */
-  rampFloor: 0.55,
-  rampTime: 0.12,
+  rampFloor: 0.2,
+  rampTime: 0.25,
   releaseTime: 0.06,
   /** Touch pad: smoothing time constant (s). */
   touchSmoothing: 0.035,
@@ -213,7 +217,9 @@ export class SteerRamp {
       return this.value;
     }
     // A press or a hold: the floor at once, then up at the ramp's rate.
-    const up = Math.abs(v) < STEER.rampFloor ? STEER.rampFloor : Math.abs(v) + ((1 - STEER.rampFloor) / STEER.rampTime) * dt;
+    const rise = Math.abs(v) < STEER.rampFloor ? STEER.rampFloor : Math.abs(v) + ((1 - STEER.rampFloor) / STEER.rampTime) * dt;
+    // Summed steps land a hair under full lock in floating point: anything that close is full lock.
+    const up = rise > 1 - 1e-9 ? 1 : rise;
     this.value = side * Math.min(Math.abs(target), up);
     return this.value;
   }
@@ -299,6 +305,15 @@ export function quantizeSteer(v: number): number {
   return r === 0 ? 0 : r;
 }
 
+/** The browser's saved settings, or null where storage is missing or blocked. */
+function savedSettings(): Storage | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
 /** The rider fields the controls read: in the air or not. */
 export type RiderModeSource = { readonly mode: RiderMode };
 
@@ -329,9 +344,17 @@ export class Controls implements InputSource {
   coast = false;
   /** When set, every input read by the game is recorded (one per physics step). */
   tape: InputTape | null = null;
+  /**
+   * The trick assist every input carries (docs/GAMEPLAY.md, "Landing modes"): the saved setting at start, then each
+   * `steez:landing` event the settings store sends.
+   */
+  landingMode: LandingMode = storedLandingMode(savedSettings());
 
   constructor(keyboard: InputSource) {
     this.keyboard = keyboard;
+    window.addEventListener(LANDING_EVENT, (e) => {
+      this.landingMode = parseLandingMode((e as CustomEvent<unknown>).detail) ?? this.landingMode;
+    });
     window.addEventListener('gamepadconnected', (e) => {
       this.padIndex ??= e.gamepad.index;
     });
@@ -463,7 +486,7 @@ export class Controls implements InputSource {
       brake = grabKind === 1;
     }
 
-    const out: RiderInput = { steer, tuck, brake, jump };
+    const out: RiderInput = { steer, tuck, brake, jump, assist: this.landingMode };
     if (grabKind !== null || 'grab' in kb) out.grab = grabKind !== null;
     if (pitch !== 0) out.pitch = pitch;
     if (this.coast) {

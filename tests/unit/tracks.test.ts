@@ -49,7 +49,27 @@ describe('track stamps', () => {
     expect((out[0] as TrailStamp).z - 20).toBeCloseTo(-TRACKS.boardWaistHalf, 6);
   });
 
-  it('a skid smears the track wider', () => {
+  it('a carve cuts a 5 cm groove and a full skid smears 30 cm, board and skis', () => {
+    expect(TRACKS.boardEdgeWidth).toBe(0.05);
+    expect(TRACKS.skiEdgeWidth).toBe(0.05);
+    expect(TRACKS.skidWidth).toBe(0.3);
+    const out: TrailStamp[] = [];
+    for (const discipline of ['snowboard', 'ski'] as const) {
+      const s = moving(0, 12);
+      s.edge = 1;
+      trailStamps(s, discipline, out);
+      for (const st of out) expect(st.width, `${discipline} carve`).toBeCloseTo(0.05, 9);
+      s.skid = 1;
+      trailStamps(s, discipline, out);
+      for (const st of out) expect(st.width, `${discipline} skid`).toBeCloseTo(0.3, 9);
+      // Part way: between the two, widening with the skid.
+      s.skid = 0.5;
+      trailStamps(s, discipline, out);
+      for (const st of out) expect(st.width, `${discipline} half skid`).toBeCloseTo(0.175, 9);
+    }
+  });
+
+  it('a skid on a half-set edge still widens to the full smear', () => {
     const out: TrailStamp[] = [];
     const s = moving(0, 12);
     s.edge = 0.6;
@@ -57,7 +77,9 @@ describe('track stamps', () => {
     const clean = (out[0] as TrailStamp).width;
     s.skid = 0.8;
     trailStamps(s, 'snowboard', out);
-    expect((out[0] as TrailStamp).width).toBeGreaterThan(clean + 0.5);
+    const smeared = (out[0] as TrailStamp).width;
+    expect(smeared).toBeGreaterThan(clean + 0.1);
+    expect(smeared).toBeLessThanOrEqual(TRACKS.skidWidth);
   });
 
   it('skis leave two parallel tracks about 0.22 m apart', () => {

@@ -4,9 +4,12 @@
 // frame-strip proof (tests/e2e/flip-camera-stills.spec.ts), which renders the same frames in a browser.
 
 import { PerspectiveCamera, Quaternion, Vector3 } from 'three';
-import { CAMERA, ChaseCamera, type CameraGround } from '../../src/camera/camera.ts';
+import { ChaseCamera, type CameraGround } from '../../src/camera/camera.ts';
 import { cameraFraming } from '../../src/camera/framing.ts';
 import { createRider, PHYS, type RiderState } from '../../src/physics/physics.ts';
+
+/** A half crouch, between a riding stance (0.15) and a tuck (1). */
+const RIDING_CROUCH = 0.6;
 
 export const SLOPE = (20 * Math.PI) / 180;
 export const ground: CameraGround = { heightAt: (x) => -Math.tan(SLOPE) * x };
@@ -27,6 +30,11 @@ export interface FlipFrame {
   quaternion: number[];
   position: number[];
   rider: { pos: Vector3; heading: number; airTilt: Quaternion };
+  /** The landing spot on screen (NaN when none is framed) and the spot the camera springs towards (world x). */
+  land: [number, number];
+  spotX: number;
+  /** The jump's pull on the boom (0..1). */
+  airPull: number;
 }
 
 const X_AXIS = new Vector3(1, 0, 0);
@@ -41,7 +49,7 @@ export function rideTrick(trick: Trick, hz = 60, camera = new PerspectiveCamera(
   const dt = 1 / hz;
   const s: RiderState = createRider(0, 0, 0, 0);
   s.normal = { x: Math.sin(SLOPE), y: Math.cos(SLOPE), z: 0 };
-  s.crouch = CAMERA.nominalCrouch;
+  s.crouch = RIDING_CROUCH;
   const v = 18;
   s.vel.x = v * Math.cos(SLOPE);
   s.vel.y = -v * Math.sin(SLOPE);
@@ -109,7 +117,7 @@ export function rideTrick(trick: Trick, hz = 60, camera = new PerspectiveCamera(
         s.vel.y = -s.vel.x * Math.tan(SLOPE);
         s.flip = s.roll = s.flipRate = s.rollRate = s.tight = 0;
         s.airTilt = { x: 0, y: 0, z: 0, w: 1 };
-        s.crouch = CAMERA.nominalCrouch;
+        s.crouch = RIDING_CROUCH;
       }
     }
     // Seconds to touchdown, by the same ballistic sweep the frame loop uses.
@@ -137,6 +145,9 @@ export function rideTrick(trick: Trick, hz = 60, camera = new PerspectiveCamera(
       quaternion: camera.quaternion.toArray(),
       position: camera.position.toArray(),
       rider: { pos: new Vector3(s.pos.x, s.pos.y, s.pos.z), heading: s.heading, airTilt: new Quaternion(s.airTilt.x, s.airTilt.y, s.airTilt.z, s.airTilt.w) },
+      land: [cameraFraming().landX, cameraFraming().landY],
+      spotX: chase.debug.spotX,
+      airPull: chase.debug.airPull,
     });
   }
   return frames;

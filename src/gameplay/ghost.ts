@@ -6,16 +6,19 @@
 // A tape records the physics version it was made with. If the rider physics
 // changes, old tapes stop matching and must be discarded, not replayed.
 
-import type { RiderInput } from '../physics/physics.ts';
+import { LANDING_MODES, type RiderInput } from '../physics/physics.ts';
 import type { StorageLike } from './records.ts';
 
 export const GHOST_KEY_PREFIX = 'steez:ghost:v1:';
 /** Bump when the rider physics changes in a way that alters a replayed run. */
-export const PHYSICS_VERSION = 4;
+export const PHYSICS_VERSION = 7;
 /** Longest run kept, in steps (10 minutes at 120 Hz). */
 const MAX_STEPS = 72_000;
 
-/** A tape's input: every optional field present, so a replay feeds the physics exactly what was recorded. */
+/**
+ * A tape's input: grab and pitch always present, so a replay feeds the physics exactly what was recorded; the trick
+ * assist present exactly when it was recorded (absent is the raw momentum model).
+ */
 export type TapeInput = RiderInput & { grab: boolean; pitch: number };
 
 /** -1..1 to 0..200 in hundredths (the resolution the controls round to); missing or not a number is 0. */
@@ -26,7 +29,8 @@ function axis(v: number | undefined): number {
 
 /**
  * One packed input: steer in bits 0-7 (0..200), tuck, brake, jump and grab in bits 8-11,
- * pitch in bits 12-19 (0..200). Tapes from before pitch (physics version 2) are refused on load.
+ * pitch in bits 12-19 (0..200), the trick assist in bits 20-21 (0 none, then LANDING_MODES' order plus one).
+ * Tapes from before the trick assist (physics version 5) are refused on load.
  */
 function pack(input: RiderInput): number {
   return (
@@ -35,12 +39,14 @@ function pack(input: RiderInput): number {
     (input.brake ? 512 : 0) |
     (input.jump ? 1024 : 0) |
     (input.grab === true ? 2048 : 0) |
-    (axis(input.pitch) << 12)
+    (axis(input.pitch) << 12) |
+    ((input.assist === undefined ? 0 : LANDING_MODES.indexOf(input.assist) + 1) << 20)
   );
 }
 
 export function unpack(code: number): TapeInput {
-  return {
+  const assist = LANDING_MODES[((code >> 20) & 3) - 1];
+  const input: TapeInput = {
     steer: ((code & 255) - 100) / 100,
     tuck: (code & 256) !== 0,
     brake: (code & 512) !== 0,
@@ -48,6 +54,8 @@ export function unpack(code: number): TapeInput {
     grab: (code & 2048) !== 0,
     pitch: (((code >> 12) & 255) - 100) / 100,
   };
+  if (assist !== undefined) input.assist = assist;
+  return input;
 }
 
 export interface StoredTape {

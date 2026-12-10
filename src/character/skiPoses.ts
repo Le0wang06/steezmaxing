@@ -506,7 +506,3 @@ export function targetSkiWeights(s: RiderState, timeToLand: number, out: SkiPose
   return out;
 }
 
-export function easeSkiWeights(current: SkiPoseWeights, target: SkiPoseWeights, rate: number, dt: number): void {
-  const k = 1 - Math.exp(-rate * dt);
-  for (const n of SKI_POSE_NAMES) current[n] += (target[n] - current[n]) * k;
-}

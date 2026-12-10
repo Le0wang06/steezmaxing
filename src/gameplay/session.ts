@@ -219,14 +219,16 @@ export class Session {
     const r = game.sim.rider;
     this.lastInput = input;
     this.run.observeSpeed(speedOf(r));
+    // A crash this step: its callout carries the combo it ended, so the combo-lost banner is skipped.
+    let crashed = false;
 
     // Every landing feeds the air-time and spin stats; the scorer's callouts
     // carry trick points, which the combo multiplies.
-    for (const e of events) if (e.type === 'land') this.run.landed(e.airTime, e.spinDeg);
+    for (const e of events) if (e.type === 'land') this.run.landed(e.airTime, e.spinDeg, e.clean);
     for (const h of this.trickHints.observe(events, r)) this.trickHud.learned(h);
     for (const c of game.sim.callouts) {
       if (c.points <= 0) continue;
-      const award = this.run.trick(c.points, c.text);
+      const award = this.run.trick(c.points, c.trick ?? c.text);
       if (this.freeRide) this.saveSession();
       if (award.multiplier > 1) {
         hud.tagLatest(`x${award.multiplier.toFixed(1).replace(/\.0$/, '')} combo · +${award.points.toLocaleString('en-US')}`);
@@ -244,11 +246,13 @@ export class Session {
       if (e.type === 'land' && e.airTime > 0.22) audio.play('land', Math.min(1, e.airTime / 1.4));
       if (e.type === 'crash') {
         this.kickerAir = false;
-        if (this.run.chain >= 2) {
-          const kept = this.run.chainPoints.toLocaleString('en-US');
-          hud.showBanner('combo', `Wipeout. Combo ended at ${this.run.chain} tricks, ${kept} kept`, 'bad', r.time + 1.6);
-        }
+        // The crash's callout says what was banked and what combo was lost (Hud.bail), so no banner too.
+        const chain = this.run.chain;
+        const multiplier = this.run.multiplier;
+        const unbanked = (this.run as unknown as Record<string, unknown>)['unbanked'];
         this.run.crash();
+        hud.bail({ banked: this.run.score, chain, multiplier, lost: typeof unbanked === 'number' && Number.isFinite(unbanked) ? unbanked : null });
+        crashed = true;
         audio.play('wipeout');
       }
     }
@@ -267,7 +271,7 @@ export class Session {
         } else {
           hud.showBanner('missed', `Missed gate ${e.index + 1}  +${RULES.missPenaltyS} s`, 'bad', r.time + 1.8);
         }
-      } else if (e.type === 'combo-lost') {
+      } else if (e.type === 'combo-lost' && !crashed) {
         hud.showBanner('combo', `Combo over: ${e.chain} tricks, ${e.points.toLocaleString('en-US')} points`, 'info', r.time + 2);
       } else if (e.type === 'finish') {
         this.onFinishLine();

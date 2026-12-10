@@ -1,5 +1,13 @@
 // Snow thrown up by the rider: spray off the edge in carves and skids, and a
 // powder puff on landings. One pooled particle system, one draw call.
+//
+// How much spray: proportional to the lateral slip speed, the rider's speed across
+// the gear (the velocity against the board's or skis' heading), plus a rooster tail
+// in a loaded carve. The physics' carve barely slips (0 to 0.7 m/s in a hard carve at
+// 15 m/s, against 5 to 12 m/s in a skid or hockey stop), so the carve's spray comes
+// from its load, as it always has. Its shape follows the slip angle: under 7 degrees
+// a thin rooster tail off the tail of the edge, past 26 a wide sheet off the whole
+// edge, blended between.
 
 import {
   BufferAttribute,
@@ -16,12 +24,30 @@ import type { RiderState } from '../physics/physics.ts';
 
 export const SPRAY = {
   /** Particles in the pool. */
-  pool: 520,
-  /** Particles per second at full carve load and full skid. */
+  pool: 640,
+  /** Particles per second per m/s of lateral slip (a hockey stop at 12 m/s of slip throws about 380 a second). */
+  perSlip: 32,
+  /** The rooster tail: particles per second at full carve load, fading out as the slip turns it into a sheet. */
   carveRate: 120,
-  skidRate: 240,
   /** Carve load (g) that counts as full. */
   fullCarveG: 1.6,
+  /** Slip angle (rad) below which the spray is a rooster tail and past which it is a sheet (7 and 26 degrees). */
+  sheetFrom: 0.12,
+  sheetFull: 0.45,
+  /**
+   * Rooster tail, then sheet: half-width of the fan the spray is thrown in, in the ground plane (rad);
+   * share of the edge it leaves from, back from the tail (the sheet's runs to the nose); rise (m/s) at most,
+   * share of the rider's velocity kept, and size scale.
+   */
+  tailFan: 0.12,
+  sheetFan: 0.7,
+  tailSpan: 0.3,
+  sheetLift: 1.8,
+  sheetCarry: 0.45,
+  sheetSize: 1.2,
+  /** Spread of the launch speed about its mean (share): even in a rooster tail so it flies as one jet, ragged in a sheet. */
+  tailJitter: 0.12,
+  sheetJitter: 0.5,
   /** Spray life (s), size (m), launch speed share of the rider's speed, drag (1/s). */
   life: 0.7,
   size: 0.13,
@@ -31,13 +57,52 @@ export const SPRAY = {
   /** Share of the rider's velocity edge spray keeps, so it falls behind; its rise (m/s) at most. */
   carry: 0.3,
   lift: 1.8,
-  /** Edge spray leaves the rear of each contact: the tail and this share of the front half. */
-  frontShare: 0.35,
   /** Landing puff: particles per m/s of impact, cap, and size. */
   puffPerImpact: 10,
   puffMax: 110,
   puffSize: 0.3,
+  /** Good-landing reward burst (SnowSpray.burst): particles at strength 0 and 1. */
+  burstMin: 24,
+  burstMax: 80,
 } as const;
+
+function smoothstep(a: number, b: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+
+/** The rider's sideways slide across the gear. */
+export interface Slip {
+  /** Horizontal speed across the heading (m/s). */
+  speed: number;
+  /** Angle between the travel line and the gear's long axis (rad, 0 to pi/2; riding switch counts as straight). */
+  angle: number;
+}
+
+/** The lateral slip: the rider's horizontal velocity against the gear's heading. */
+export function lateralSlip(s: Pick<RiderState, 'vel' | 'heading'>): Slip {
+  const horiz = Math.hypot(s.vel.x, s.vel.z);
+  const across = Math.abs(-Math.sin(s.heading) * s.vel.x + Math.cos(s.heading) * s.vel.z);
+  if (!Number.isFinite(across) || !(horiz > 1e-6)) return { speed: 0, angle: 0 };
+  return { speed: across, angle: Math.asin(Math.min(1, across / horiz)) };
+}
+
+/** 0 for a rooster tail, 1 for a wide sheet, from the slip angle (rad). */
+export function sheetShare(slipAngle: number): number {
+  return smoothstep(SPRAY.sheetFrom, SPRAY.sheetFull, slipAngle);
+}
+
+/**
+ * Edge spray particles per second on the snow: SPRAY.perSlip for each m/s of lateral slip, plus the
+ * rooster tail of a loaded carve (which fades as the slip turns the spray into a sheet).
+ */
+export function sprayRate(s: Pick<RiderState, 'vel' | 'heading' | 'carveG'>): number {
+  const slip = lateralSlip(s);
+  const speed = Math.hypot(s.vel.x, s.vel.y, s.vel.z);
+  const carve = Math.min(1, Math.abs(s.carveG) / SPRAY.fullCarveG);
+  const tail = SPRAY.carveRate * carve * carve * (1 - sheetShare(slip.angle)) * Math.min(1, speed / 8);
+  return SPRAY.perSlip * slip.speed + (Number.isFinite(tail) ? tail : 0);
+}
 
 const VERT = /* glsl */ `
 attribute float aAlpha;
@@ -137,6 +202,35 @@ export class SnowSpray {
     this.size0[i] = size;
   }
 
+  /**
+   * The reward burst of a good landing (src/effects/landingFeel.ts landingPlan): a crown of powder thrown up
+   * and out around the board, on top of the landing puff. `strength` 0..1 scales the count, height and reach.
+   * Particles go into the shared pool, so a burst costs no allocation and no extra draw call. They live
+   * under 0.6 s: the chase camera reaches the landing spot in about that, and puffs it flies through wash
+   * the whole frame white.
+   */
+  burst(s: Pick<RiderState, 'pos' | 'vel'>, strength: number): void {
+    const k = Math.min(1, Math.max(0, Number.isFinite(strength) ? strength : 0));
+    if (k <= 0) return;
+    const count = Math.round(SPRAY.burstMin + (SPRAY.burstMax - SPRAY.burstMin) * k);
+    for (let i = 0; i < count; i++) {
+      const a = this.rand() * Math.PI * 2;
+      const r = 0.3 + this.rand() * 0.5;
+      const out = (0.8 + this.rand() * 1.6) * (0.7 + 0.6 * k);
+      const up = (1.4 + this.rand() * 2.2) * (0.7 + 0.6 * k);
+      this.emit(
+        s.pos.x + Math.cos(a) * r,
+        s.pos.y + 0.1,
+        s.pos.z + Math.sin(a) * r,
+        Math.cos(a) * out + s.vel.x * 0.7,
+        up,
+        Math.sin(a) * out + s.vel.z * 0.7,
+        SPRAY.puffSize * (0.5 + this.rand() * 0.6) * (0.8 + 0.4 * k),
+        SPRAY.life * (0.5 + this.rand() * 0.3),
+      );
+    }
+  }
+
   clear(): void {
     this.age.fill(1e9);
     this.carry = 0;
@@ -173,32 +267,45 @@ export class SnowSpray {
       // Edge spray: the cutting edge is on the inside of the turn, where the rider leans. The base
       // throws the snow it cuts out of the turn, the other way, low; and keeping only a little of
       // the rider's speed it drops behind. (It used to fly inwards and up at half the rider's
-      // speed, so on hard turns it ran along with the rider and hid the body.)
-      const carve = Math.min(1, Math.abs(s.carveG) / SPRAY.fullCarveG);
-      const rate = (SPRAY.carveRate * carve * carve + SPRAY.skidRate * s.skid) * Math.min(1, speed / 8);
-      this.carry += rate * dt;
+      // speed, so on hard turns it ran along with the rider and hid the body.) A carve throws a thin
+      // rooster tail off the tail of the edge; a skid a wide sheet off the whole edge.
+      this.carry += sprayRate(s) * dt;
       if (this.carry >= 1 && contacts.length > 0) {
         const sign = s.edge >= 0 ? 1 : -1;
+        const sheet = sheetShare(lateralSlip(s).angle);
+        const fan = SPRAY.tailFan + (SPRAY.sheetFan - SPRAY.tailFan) * sheet;
+        const lift = SPRAY.lift + (SPRAY.sheetLift - SPRAY.lift) * sheet;
+        const carry = SPRAY.carry + (SPRAY.sheetCarry - SPRAY.carry) * sheet;
+        const grow = 1 + (SPRAY.sheetSize - 1) * sheet;
+        const jitter = SPRAY.tailJitter + (SPRAY.sheetJitter - SPRAY.tailJitter) * sheet;
         while (this.carry >= 1) {
           this.carry -= 1;
-          // Each particle leaves one contact's cutting edge, from its tail to just ahead of its middle.
           const c = contacts[Math.min(contacts.length - 1, Math.floor(this.rand() * contacts.length))] as GearContact;
-          // Out of the turn: across the gear away from the cutting edge, level.
+          // Out of the turn: across the gear away from the cutting edge, level, turned within the fan.
           this.side.set(0, 0, -sign).applyQuaternion(c.q);
           this.side.y = 0;
           if (this.side.lengthSq() < 1e-6) this.side.set(-s.vel.z, 0, s.vel.x);
           this.side.normalize();
-          const along = -c.back + this.rand() * (c.back + c.front * SPRAY.frontShare);
+          const turn = (this.rand() * 2 - 1) * fan;
+          const ct = Math.cos(turn);
+          const st = Math.sin(turn);
+          const ox = this.side.x * ct - this.side.z * st;
+          const oz = this.side.x * st + this.side.z * ct;
+          // Off the cutting edge: from the tail along the rooster tail's span, or anywhere along it for a sheet.
+          // (A sheet thrown from the leading edge instead put 6% of a board's hockey stop on the torso, against
+          // 0.4% from the cutting edge, both with the earlier 2.6 m/s rise: tests/unit/spray.test.ts.)
+          const span = c.back * SPRAY.tailSpan + (c.back * (1 - SPRAY.tailSpan) + c.front) * sheet;
+          const along = -c.back + this.rand() * span;
           this.edge.set(along, 0.01, sign * (c.halfWidth + 0.005)).applyQuaternion(c.q).add(c.pos);
-          const out = SPRAY.launch * speed * (0.4 + this.rand() * 0.8);
+          const out = SPRAY.launch * speed * 0.8 * (1 + (this.rand() * 2 - 1) * jitter);
           this.emit(
             s.pos.x + this.edge.x,
             s.pos.y + this.edge.y,
             s.pos.z + this.edge.z,
-            this.side.x * out + s.vel.x * SPRAY.carry,
-            SPRAY.lift * (0.3 + this.rand() * 0.7),
-            this.side.z * out + s.vel.z * SPRAY.carry,
-            SPRAY.size * (0.5 + this.rand() + s.skid * 0.4),
+            ox * out + s.vel.x * carry,
+            lift * (0.3 + this.rand() * 0.7),
+            oz * out + s.vel.z * carry,
+            SPRAY.size * (0.5 + this.rand()) * grow,
             SPRAY.life * (0.6 + this.rand() * 0.6),
           );
         }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { GHOST_KEY_PREFIX, InputTape, loadTape, PHYSICS_VERSION, saveTape, unpack } from '../../src/gameplay/ghost.ts';
 import { RaceRun } from '../../src/gameplay/run.ts';
-import { inversionPoints, nameTrick, scoreTrick, spinPoints, TrickScorer } from '../../src/gameplay/tricks.ts';
+import { inversionPoints, nameTrick, SCORING, scoreTrick, spinPoints, TrickScorer } from '../../src/gameplay/tricks.ts';
 import type { RiderInput } from '../../src/physics/physics.ts';
 import { land, TRICK_CASES } from './trickCases.ts';
 
@@ -25,10 +25,13 @@ describe('trick names and points', () => {
       const scorer = new TrickScorer();
       scorer.rider = () => ({ discipline: c.discipline, takeoffStance: c.stance });
       const call = scorer.handle(c.event);
-      expect(call?.text).toBe(c.name);
-      expect(call?.points).toBe(c.points);
+      // A fresh scorer: every trick but a Straight Air is new this run, and pays the new-trick bonus on top.
+      const paid = c.points + (c.name === 'Straight Air' ? 0 : SCORING.newTrickBonus);
+      expect(call?.trick).toBe(c.name);
+      expect(call?.points).toBe(paid);
+      expect(call?.isNew).toBe(c.name !== 'Straight Air');
       expect(call?.tone).toBe(c.event.clean ? 'good' : 'info');
-      expect(scorer.score).toBe(c.points);
+      expect(scorer.score).toBe(paid);
     },
   );
 
@@ -69,12 +72,12 @@ describe('trick names and points', () => {
 
   it('works out the discipline from the grab when nothing says who is riding', () => {
     const scorer = new TrickScorer();
-    expect(scorer.handle(land({ spinDeg: 360, grab: 'mute', grabTime: 0.6, flipDeg: 0 }))?.text).toBe('360 Mute');
-    expect(scorer.handle(land({ spinDeg: 0, rollDeg: -360, inversions: 1 }))?.text).toBe('Wildcat');
+    expect(scorer.handle(land({ spinDeg: 360, grab: 'mute', grabTime: 0.6, flipDeg: 0 }))?.trick).toBe('360 Mute');
+    expect(scorer.handle(land({ spinDeg: 0, rollDeg: -360, inversions: 1 }))?.trick).toBe('Wildcat');
     scorer.rider = () => ({ discipline: 'ski', takeoffStance: 1 });
-    expect(scorer.handle(land({ spinDeg: 0, rollDeg: -360, inversions: 1 }))?.text).toBe('Lincoln Loop');
+    expect(scorer.handle(land({ spinDeg: 0, rollDeg: -360, inversions: 1 }))?.trick).toBe('Lincoln Loop');
     scorer.rider = () => null;
-    expect(scorer.handle(land({ spinDeg: 0, rollDeg: 360, inversions: 1 }))?.text).toBe('Tamedog');
+    expect(scorer.handle(land({ spinDeg: 0, rollDeg: 360, inversions: 1 }))?.trick).toBe('Tamedog');
   });
 
   it('calls out a short flip as under-rotated, in the bad tone, and a plain wipeout as before', () => {
@@ -95,11 +98,11 @@ describe('trick names and points', () => {
   it('takes the take-off stance from the land event over the live rider, and calls any under-rotated crash', () => {
     const switchRider = new TrickScorer();
     switchRider.rider = () => ({ discipline: 'snowboard', takeoffStance: -1 });
-    const expected = switchRider.handle(land({ spinDeg: 360, spinSignedDeg: 360 }))?.text;
+    const expected = switchRider.handle(land({ spinDeg: 360, spinSignedDeg: 360 }))?.trick;
     const scorer = new TrickScorer();
     scorer.rider = () => ({ discipline: 'snowboard', takeoffStance: 1 });
-    expect(scorer.handle(land({ spinDeg: 360, spinSignedDeg: 360, takeoffStance: -1 }))?.text).toBe(expected);
-    expect(scorer.handle(land({ spinDeg: 360, spinSignedDeg: 360, takeoffStance: 1 }))?.text).not.toBe(expected);
+    expect(scorer.handle(land({ spinDeg: 360, spinSignedDeg: 360, takeoffStance: -1 }))?.trick).toBe(expected);
+    expect(scorer.handle(land({ spinDeg: 360, spinSignedDeg: 360, takeoffStance: 1 }))?.trick).not.toBe(expected);
     // The physics names the reason even when the flip had only started.
     expect(scorer.handle({ type: 'crash', reason: 'under-rotated', airTime: 0.8, spinDeg: 0, flipDeg: -90 })).toMatchObject({
       text: 'Under-rotated',
@@ -111,7 +114,7 @@ describe('trick names and points', () => {
   it('skips a hop with nothing in it, and still calls a short flip', () => {
     const scorer = new TrickScorer();
     expect(scorer.handle(land({ airTime: 0.2 }))).toBeNull();
-    expect(scorer.handle(land({ airTime: 0.3, flipDeg: -360, inversions: 1 }))?.text).toBe('Backflip');
+    expect(scorer.handle(land({ airTime: 0.3, flipDeg: -360, inversions: 1 }))?.trick).toBe('Backflip');
   });
 
   it('keeps the full name as the run\'s best trick, through the combo', () => {
@@ -120,9 +123,10 @@ describe('trick names and points', () => {
     scorer.rider = () => ({ discipline: 'snowboard', takeoffStance: -1 });
     for (const e of [land({ spinDeg: 360, spinSignedDeg: 360 }), land({ spinDeg: 1080, spinSignedDeg: 1080, flipDeg: -720, inversions: 2, offAxis: true, grab: 'melon', grabTime: 0.6 })]) {
       const c = scorer.handle(e);
-      if (c) run.trick(c.points, c.text);
+      if (c) run.trick(c.points, c.trick ?? c.text);
     }
-    expect(run.result().bestTrick).toEqual({ name: 'Cab Double Cork 1080 Melon', points: Math.round(9027 * 1.5) });
+    // The second trick is new this run (+SCORING.newTrickBonus), then the combo's x1.5.
+    expect(run.result().bestTrick).toEqual({ name: 'Cab Double Cork 1080 Melon', points: Math.round((9162 + SCORING.newTrickBonus) * 1.5) });
   });
 });
 
@@ -150,15 +154,15 @@ describe('ghost tapes with pitch', () => {
     for (let p = -100; p <= 100; p++) expect(unpack((stored.runs[0] ?? 0) & ~(255 << 12) | ((p + 100) << 12)).pitch).toBeCloseTo(p / 100, 6);
   });
 
-  it('saves and loads a pitch tape, and drops tapes from physics version 3', () => {
-    expect(PHYSICS_VERSION).toBe(4);
+  it('saves and loads a pitch tape, and drops tapes from physics version 4', () => {
+    expect(PHYSICS_VERSION).toBe(7);
     const storage = new MemoryStorage();
     const tape = new InputTape();
     tape.record({ steer: 0, tuck: false, brake: false, jump: false, pitch: -0.5 });
     saveTape(storage, 'whistler/snowboard', tape);
     const loaded = loadTape(storage, 'whistler/snowboard');
     expect(loaded && InputTape.expand(loaded)[0]?.pitch).toBe(-0.5);
-    storage.setItem(`${GHOST_KEY_PREFIX}whistler/snowboard`, JSON.stringify({ physics: 3, steps: 1, runs: [100, 1] }));
+    storage.setItem(`${GHOST_KEY_PREFIX}whistler/snowboard`, JSON.stringify({ physics: 4, steps: 1, runs: [100, 1] }));
     expect(loadTape(storage, 'whistler/snowboard')).toBeNull();
   });
 });

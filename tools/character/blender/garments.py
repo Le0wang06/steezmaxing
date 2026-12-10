@@ -23,34 +23,42 @@
 # here too, with the base body's skin texture cropped to it.
 
 import math
+import time
 
 import bmesh
 import bpy
 import numpy as np
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
+from mathutils.interpolate import poly_3d_calc
 
+import cloth_sim
 import folds
 import foot_gear
 import gearlib as g
+import head_gear
 from garments_math import TAU, band, smooth_rows, smooth_theta, sstep
 
 NT = 96  # angular resolution of the radial profiles
 
 # Part ids (TEXCOORD_1.v x 100 in the export); build-gear-model.ts reads them as the garment kind.
-PART = {'jacket': 1, 'pants': 2, 'gaiter': 3}
+PART = {'jacket': 1, 'pants': 2, 'gaiter': 3, 'beanie': 4}
 
 # Height map: stored as 0.5 + h / (2 * H_SCALE), so H_SCALE metres is full scale
 # (src/character/riderLook.ts decodes it with the same scale).
 H_SCALE = 0.01
 ATLAS = 1024
 
-# Game-mesh budgets, in QuadriFlow quads.
-QUADS = {'jacket': 6000, 'pants': 3600}
+# Simulation meshes and game meshes, in QuadriFlow quads (about 1 cm and 2 cm apart).
+SIM_QUADS = {'jacket': 15000, 'pants': 9000}
+GAME_QUADS = {'jacket': 4200, 'pants': 2800}
 
 # Sleeve radius floor by |x| along the arm: full from the dropped shoulder, ending over the
 # glove's gauntlet (its open cuff is about 0.068 m round at |x| 0.566). SLEEVE_END is the cuff's cut.
-SLEEVE_STYLE = ([0.15, 0.22, 0.30, 0.40, 0.46, 0.52, 0.56, 0.60, 0.645], [0.090, 0.097, 0.094, 0.089, 0.087, 0.087, 0.086, 0.084, 0.082])
-SLEEVE_END = 0.622
+# The sleeve is cut 5 cm longer than it is worn: the drape (cloth_sim.py SLEEVE_STACK) holds its cuff on the
+# gauntlet at about 0.62 and the spare length piles up along the forearm.
+SLEEVE_STYLE = ([0.15, 0.22, 0.30, 0.40, 0.46, 0.52, 0.56, 0.60, 0.645, 0.695], [0.084, 0.088, 0.085, 0.080, 0.077, 0.076, 0.076, 0.078, 0.078, 0.078])
+SLEEVE_END = 0.672
 # The collar's cut at the back (it rises 0.16 m per metre forward): low enough to show the chin.
 COLLAR_TOP = 1.565
 
@@ -295,6 +303,65 @@ def retopo(obj, quads):
     print('GARMENT %-7s retopo %d -> %d faces' % (obj.name, before, len(obj.data.polygons)))
 
 
+def draped_copy(obj):
+    """A BVH of the draped simulation mesh (bind space, Blender axes), for the fine-fold bake."""
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bm.normal_update()
+    return BVHTree.FromBMesh(bm)
+
+
+# The fine folds the decimated mesh lost, as height along its normal, clamped inside the map's range.
+DRAPED_LIMIT = 0.009
+# Only part of it: at full depth the solver's finest wrinkles read as crumpled foil from the chase camera.
+DRAPED_GAIN = 0.6
+
+
+def draped_offset(bvh, pos, nrm):
+    """Height of the draped surface over each point (game space) along its normal."""
+    n = nrm / np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-9)
+    out = np.zeros(len(pos))
+    for i, (p, d) in enumerate(zip(pos, n)):
+        hit = bvh.find_nearest(Vector((p[0], -p[2], p[1])), 0.03)
+        if hit[0] is None:
+            continue
+        q = hit[0]
+        out[i] = (q.x - p[0]) * d[0] + (q.z - p[1]) * d[1] + (-q.y - p[2]) * d[2]
+    return np.clip(out, -DRAPED_LIMIT, DRAPED_LIMIT)
+
+
+class Follower:
+    """Carries a game mesh along with the simulation mesh it was retopologised beside: each game vertex is
+    tied to the nearest point of the simulation mesh before the drape (its polygon and the weights of
+    that polygon's corners) and keeps its offset from it, so after the drape it lands on the draped
+    surface at the same place."""
+
+    def __init__(self, sim, game):
+        self.sim = sim
+        self.game = game
+        bm = bmesh.new()
+        bm.from_mesh(sim.data)
+        bvh = BVHTree.FromBMesh(bm)
+        bm.free()
+        polys = [list(p.vertices) for p in sim.data.polygons]
+        S = [v.co.copy() for v in sim.data.vertices]
+        self.ties = []
+        for v in game.data.vertices:
+            q, _, face, _ = bvh.find_nearest(v.co)
+            corners = polys[face]
+            w = poly_3d_calc([S[i] for i in corners], q)
+            self.ties.append((corners, w, v.co - q))
+
+    def apply(self):
+        S = [v.co.copy() for v in self.sim.data.vertices]
+        for v, (corners, w, off) in zip(self.game.data.vertices, self.ties):
+            q = Vector((0.0, 0.0, 0.0))
+            for i, wi in zip(corners, w):
+                q += S[i] * wi
+            v.co = q + off
+        self.game.data.update()
+
+
 def add_lips(obj, inward, depth=0.016, thick=0.0035):
     """Rolls every open edge inwards: a short wall `thick` deep, then `depth` along inward(p)."""
     bm = bmesh.new()
@@ -442,7 +509,7 @@ class Garments:
         R = R * (1 + 0.05 * np.sin(2 * tube.th)[None, :] ** 2)
         # Square shoulders: the shoulder seam runs out level from the collar to the dropped shoulder
         # instead of sloping into the neck, so the rider stands tall in the jacket, not hunched in it.
-        R = R + 0.03 * np.cos(tube.th)[None, :] ** 2 * band(y, 1.33, 1.39, 1.45, 1.49)
+        R = R + 0.018 * np.cos(tube.th)[None, :] ** 2 * band(y, 1.33, 1.39, 1.45, 1.49)
         # Clear the pants wherever they overlap.
         for i, yy in enumerate(ys):
             k = int(round((yy - self.hip.c[0, 1]) / 0.01))
@@ -462,7 +529,7 @@ class Garments:
             sl = 'l' if sx > 0 else 'r'
             a0 = J['upperarm_' + sl]
             a2 = J['hand_' + sl]
-            xs = np.arange(0.15, 0.645 + 1e-9, 0.01)
+            xs = np.arange(0.15, 0.695 + 1e-9, 0.01)
             zc = np.interp(xs, [a0[0] * sx, a2[0] * sx], [a0[2], a2[2]])
             yc = np.interp(xs, [a0[0] * sx, a2[0] * sx], [a0[1], a2[1]]) - 0.004
             c = np.stack([xs * sx, yc, zc], 1)
@@ -562,10 +629,11 @@ class Garments:
         th = tube.th
         bottom = ys[0]
         if self.ref.data.get('faceOpen', 'eyes') == 'lower':
-            # Pulled down: a rolled neck under the jaw line (low under the chin, up to the helmet
-            # behind), so the chin and mouth show. Shorter, so it starts higher inside the collar,
-            # clear of the base of the neck.
-            top = 1.605 - 0.04 * sstep(0.3, 0.95, np.sin(th))
+            # Pulled down: a rolled neck under the jaw line (low under the chin, up behind to tuck
+            # 5 mm under the beanie's rim at the nape, 1.63 m), so the chin and mouth show and the
+            # back of the neck does not read as a pale strip between the knit and the collar.
+            # Shorter, so it starts higher inside the collar, clear of the base of the neck.
+            top = 1.605 - 0.04 * sstep(0.3, 0.95, np.sin(th)) + 0.03 * sstep(0.3, 0.9, -np.sin(th))
             bottom = 1.505
         else:
             # Up: over the cheeks to the goggles and over the nose into the frame's nose cut-out (no
@@ -593,6 +661,15 @@ class Garments:
         self.gaiter = gaiter
         return gaiter
 
+    # ---- beanie ------------------------------------------------------------
+
+    def build_beanie(self, shape):
+        """The knit beanie (head_gear.build_beanie), finished with the clothes so it shares their atlas and draw."""
+        beanie = head_gear.build_beanie(shape)
+        outward_check(beanie, lambda p: np.tile([head_gear.HEAD_CENTRE.x, head_gear.HEAD_CENTRE.y, head_gear.HEAD_CENTRE.z], (len(p), 1)))
+        self.beanie = beanie
+        return beanie
+
     # ---- finishing ---------------------------------------------------------
 
     def fields(self):
@@ -601,19 +678,41 @@ class Garments:
             'jacket': lambda p, fine: folds.jacket(p, fine),
             'pants': lambda p, fine: folds.pants(p, fine, centres),
             'gaiter': lambda p, fine: folds.gaiter(p, fine),
+            'beanie': lambda p, fine: folds.beanie(p, fine),
         }
 
     def finish(self, height_path):
-        """Coarse folds, game meshes, lips, the shared atlas and the height map. Returns the three objects."""
+        """Coarse folds, game meshes, lips, the shared atlas and the height map. Returns the four objects."""
         F = self.fields()
-        objs = [self.jacket, self.pants, self.gaiter]
+        objs = [self.jacket, self.pants, self.gaiter, self.beanie]
         for o in objs:
             displace(o, lambda p, f=F[o.name]: f(p, False))
+        # Two retopologies of each closed garment: a dense one (about 1 cm) the cloth is simulated on, and
+        # the game mesh in clean quads. The pants are draped, then the jacket over them, in the riding
+        # stance (cloth_sim.py); the game mesh follows the draped surface, and what it is too coarse to
+        # carry goes into the height map.
+        sims = {}
         for o in (self.jacket, self.pants):
-            retopo(o, QUADS[o.name])
-            for co, no in self.cuts[o.name]:
-                cut(o, co, no)
-            print('GARMENT %s pieces after cuts %s' % (o.name, keep_largest(o)[:4]))
+            sim = o.copy()
+            sim.data = o.data.copy()
+            sim.name = 'sim-' + o.name
+            o.users_collection[0].objects.link(sim)
+            retopo(sim, SIM_QUADS[o.name])
+            retopo(o, GAME_QUADS[o.name])
+            for m in (sim, o):
+                for co, no in self.cuts[o.name]:
+                    cut(m, co, no)
+                print('GARMENT %s pieces after cuts %s' % (m.name, keep_largest(m)[:4]))
+            sims[o.name] = sim
+        follow = {name: Follower(sims[name], getattr(self, name)) for name in sims}
+        t0 = time.time()
+        cloth_sim.drape(cloth_sim.Skin(self.ref), [('pants', sims['pants']), ('jacket', sims['jacket'])], boot_points(self.ref), lambda name, st: print('GARMENT drape %s %s' % (name, st)))
+        print('GARMENT drape in %.1f s' % (time.time() - t0))
+        self.draped = {}
+        for name, sim in sims.items():
+            follow[name].apply()
+            self.draped[name] = draped_copy(sim)
+            bpy.data.objects.remove(sim)
 
         def jacket_in(p):
             if p.y < 1.0:
@@ -625,6 +724,8 @@ class Garments:
         add_lips(self.jacket, jacket_in)
         add_lips(self.pants, lambda p: Vector((0, 1, 0)) if p.y < 0.6 else Vector((0, -1, 0)))
         add_lips(self.gaiter, lambda p: Vector((0, -1, 0)) if p.y > 1.55 else Vector((0, 1, 0)), depth=0.01, thick=0.002)
+        # The beanie's rim rolls up inside, as the fold of a knit cuff does.
+        add_lips(self.beanie, lambda p: Vector((0, 1, 0)), depth=0.012, thick=0.004)
         for o in objs:
             o.data.shade_smooth()
             uv_layers(o)
@@ -669,7 +770,8 @@ class Garments:
             lv = np.zeros(len(me.loops), int)
             me.loops.foreach_get('vertex_index', lv)
             P = object_coords(o)
-            pix_x, pix_y, pos = [], [], []
+            N = vertex_normals(o)
+            pix_x, pix_y, pos, nrm = [], [], [], []
             for tri in loops:
                 t = uv[tri] * size - 0.5
                 lo = np.floor(t.min(0)).astype(int)
@@ -691,6 +793,8 @@ class Garments:
                     continue
                 v = P[lv[tri]]
                 pos.append(l0[m, None] * v[0] + l1[m, None] * v[1] + l2[m, None] * v[2])
+                n = N[lv[tri]]
+                nrm.append(l0[m, None] * n[0] + l1[m, None] * n[1] + l2[m, None] * n[2])
                 pix_x.append(xs[m])
                 pix_y.append(ys[m])
             if not pos:
@@ -699,6 +803,8 @@ class Garments:
             px = np.concatenate(pix_x)
             py = np.concatenate(pix_y)
             h = F[o.name](pos, True)
+            if o.name in self.draped:
+                h += DRAPED_GAIN * draped_offset(self.draped[o.name], pos, np.concatenate(nrm))
             np.add.at(H, (py, px), h)
             np.add.at(hits, (py, px), 1)
         covered = hits > 0

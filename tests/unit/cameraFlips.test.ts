@@ -6,7 +6,7 @@
 
 import { PerspectiveCamera, Vector3 } from 'three';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ChaseCamera, setCameraOptions } from '../../src/camera/camera.ts';
+import { boomScale, CAMERA, ChaseCamera, setCameraOptions } from '../../src/camera/camera.ts';
 import { rideTrick, type FlipFrame } from './flipRide.ts';
 
 afterEach(() => {
@@ -54,26 +54,38 @@ describe('the chase camera through flips and corks', () => {
     }
   });
 
-  it('holds its boom through the air, whatever the body does, and eases into the landing', () => {
+  it('pulls its boom back smoothly through the air, whatever the body does, and eases into the landing', () => {
     setCameraOptions({ shake: 0 });
     const frames = rideTrick('double-back');
     const air = frames.filter((f) => f.mode === 'air');
     const boom = air.map((f) => f.boom);
-    // No pump: the boom is the length it had at take-off, all the way down.
-    expect(Math.max(...boom) - Math.min(...boom)).toBeLessThan(1e-9);
-    // The pivot keeps its distance once the pop has played out (the anchor's spring smooths the pop's jump in
-    // vertical speed over the first moments, which lets the rider rise in the frame).
+    // The jump pulls the boom back (up to 0.5 m for a long air, times the share of its length the boom holds
+    // to keep the rider's size, which is held through the air) and holds it; as the landing nears the boom
+    // draws in to the snow's size. One rise, then one fall: it never pumps, and moves under 3 cm a frame.
+    const top = boom.indexOf(Math.max(...boom));
+    for (let i = 1; i < boom.length; i++) {
+      const step = (boom[i] as number) - (boom[i - 1] as number);
+      if (i <= top) expect(step).toBeGreaterThanOrEqual(-1e-9);
+      else expect(step).toBeLessThanOrEqual(1e-9);
+      expect(Math.abs(step)).toBeLessThan(0.03);
+    }
+    expect((boom[top] as number) - (boom[0] as number)).toBeGreaterThan(0.4);
+    // The pivot's distance follows the boom and the jump's rise smoothly once the pop has played out (the
+    // anchor's spring smooths the pop's jump in vertical speed over the first moments).
     const t0 = (air[0] as FlipFrame).t;
     const reach = air.filter((f) => f.t - t0 > 0.4).map((f) => f.eyeToPivot);
-    expect(Math.max(...reach) - Math.min(...reach)).toBeLessThan(0.1);
+    for (let i = 1; i < reach.length; i++) expect(Math.abs((reach[i] as number) - (reach[i - 1] as number))).toBeLessThan(0.04);
     // After the landing the boom moves smoothly to the snow's length: no step from one frame to the next.
     const landAt = frames.findIndex((f, i) => i > 0 && f.mode === 'ground' && (frames[i - 1] as FlipFrame).mode === 'air');
     expect(landAt).toBeGreaterThan(0);
     const after = frames.slice(landAt - 1, landAt + 120);
-    for (let i = 1; i < after.length; i++) expect(Math.abs((after[i] as FlipFrame).boom - (after[i - 1] as FlipFrame).boom)).toBeLessThan(0.03);
-    // Settled a couple of seconds on: on its boom again.
+    // (It draws in from the air's size to the snow's quickly, at most 4 cm a frame.)
+    for (let i = 1; i < after.length; i++) expect(Math.abs((after[i] as FlipFrame).boom - (after[i - 1] as FlipFrame).boom)).toBeLessThan(0.04);
+    // Settled a couple of seconds on: on its boom again, from the framed point (the chest lowered with the
+    // riding crouch, 0.6).
     const last = frames[frames.length - 1] as FlipFrame;
-    expect(Math.abs(last.eyeToPivot - last.boom)).toBeLessThan(0.02);
+    const framed = new Vector3(last.rider.pos.x, last.rider.pos.y + CAMERA.chest * boomScale(0.6), last.rider.pos.z);
+    expect(Math.abs(new Vector3(...(last.position as [number, number, number])).distanceTo(framed) - last.boom)).toBeLessThan(0.02);
   });
 
   it('frames the same through a flip at 30, 60 and 144 Hz', () => {

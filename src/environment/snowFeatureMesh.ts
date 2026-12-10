@@ -10,11 +10,17 @@
 // feature thins out at its edges the mesh fades into the terrain beneath, and the whole mesh fades out
 // before the distance at which the terrain's level of detail starts to move away from the physics
 // heightmap the feature was built on.
+//
+// A park table is painted so it reads from far up the run (the snow around it is the same white): its face
+// and run-in groomed darker and cooler than the snow, a hot lip line across the top of the face, a shadow band
+// on the deck under the lip, corduroy along the fall line on the face and deck, and blue dye across the
+// knuckle and across the landing where the design speed comes down. The stripes come from the per-vertex
+// distances in FeatureMeshData.park, edged with fwidth so they stay sharp and fade rather than shimmer.
 
 import { BufferAttribute, BufferGeometry, Group, Mesh, MeshStandardMaterial, Vector4 } from 'three';
 import { AERIAL_GLSL, sceneUniforms } from '../rendering/sceneUniforms.ts';
 import { SNOW_DETAIL_GLSL, snowDetailUniforms } from '../terrain/snowDetail.ts';
-import { featureMeshes, featureReach, type FeatureGround, type SnowFeature } from './snowFeatures.ts';
+import { NO_PAINT, featureMeshes, featureReach, type FeatureGround, type SnowFeature } from './snowFeatures.ts';
 import type { TreeTileInputs } from './trees.ts';
 
 /** Fade out of feature meshes with distance: z, w (metres); shared by every feature material. */
@@ -23,6 +29,32 @@ export const featureRanges = { value: new Vector4(0, 0, 360, 450) };
 export function setFeatureRange(end: number): void {
   featureRanges.value.set(0, 0, end * 0.8, end);
 }
+
+/** How a park table is painted (albedo, before light): GLSL vec3 lists, metres and darkening shares. */
+const PAINT = {
+  /** The groomed run-in and face: darker and cooler than the snow around (0.92, 0.94, 0.97). */
+  face: '0.50, 0.60, 0.77',
+  deck: '0.82, 0.87, 0.95',
+  /** The lip line: this wide down the face from the lip. */
+  lip: '1.0, 0.22, 0.03',
+  lipLineM: 0.8,
+  /** The blue dye across the knuckle and the sweet spot, this wide. */
+  dye: '0.06, 0.30, 0.86',
+  dyeM: 0.9,
+  /**
+   * Paint glows this much of its own colour (emissive), so a stripe keeps its colour in the face's shade and
+   * at a distance, where the snow's light would wash it towards white or grey.
+   */
+  glow: 0.3,
+  /** Corduroy: ridge spacing (m) and how much the furrows darken. */
+  cordM: 0.45,
+  cordDepth: 0.08,
+  /** The shadow under the lip: darkening at the step, gone this far down the deck (m). */
+  lipShadow: 0.35,
+  lipShadowM: 2.5,
+} as const;
+/** FeatureMeshData.park values under this are on a table (NO_PAINT marks the rest). */
+const PAINT_LIMIT = NO_PAINT / 2;
 
 function featureMaterial(tile: TreeTileInputs): MeshStandardMaterial {
   const material = new MeshStandardMaterial({
@@ -48,9 +80,11 @@ function featureMaterial(tile: TreeTileInputs): MeshStandardMaterial {
 attribute vec2 stzSlope;
 attribute float stzCover;
 attribute float stzMark;
+attribute vec4 stzPark;
 varying vec2 vStzSlope;
 varying float vStzCover;
 varying float vStzMark;
+varying vec4 vStzPark;
 varying vec3 vStzWorldPos;`,
       )
       .replace(
@@ -59,6 +93,7 @@ varying vec3 vStzWorldPos;`,
 vStzSlope = stzSlope;
 vStzCover = stzCover;
 vStzMark = stzMark;
+vStzPark = stzPark;
 vStzWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
       );
     shader.fragmentShader = shader.fragmentShader
@@ -73,8 +108,15 @@ uniform float uSunScale;
 varying vec2 vStzSlope;
 varying float vStzCover;
 varying float vStzMark;
+varying vec4 vStzPark;
 varying vec3 vStzWorldPos;
 vec3 stzFN;
+vec3 stzGlow = vec3(0.0);
+// 1 inside [a, b] of x, edged over a pixel.
+float stzBand(float x, float a, float b) {
+  float w = fwidth(x);
+  return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x));
+}
 vec4 stzDet;
 ${SNOW_DETAIL_GLSL}
 ${AERIAL_GLSL}`,
@@ -90,10 +132,36 @@ ${AERIAL_GLSL}`,
   vec2 h = vec2(-g.x, -g.z) / max(g.y, 1e-3) + vStzSlope;
   stzFN = normalize(vec3(-h.x, 1.0, -h.y));
   float d = length(vStzWorldPos - cameraPosition);
-  diffuseColor.rgb = mix(vec3(0.93, 0.95, 0.98) * 0.985, vec3(0.1, 0.32, 0.78), smoothstep(0.3, 0.7, vStzMark));
+  vec3 col = mix(vec3(0.93, 0.95, 0.98) * 0.985, vec3(0.1, 0.32, 0.78), smoothstep(0.3, 0.7, vStzMark));
+  if (vStzPark.x < ${PAINT_LIMIT.toFixed(1)}) {
+    float uL = vStzPark.x;
+    float wL = fwidth(uL);
+    // Before the lip (run-in and ramp face) and lip to knuckle (the deck).
+    float face = 1.0 - smoothstep(-wL, wL, uL);
+    float deck = smoothstep(-wL, wL, uL) * (1.0 - smoothstep(-wL, wL, vStzPark.y));
+    col = mix(col, vec3(${PAINT.face}), face);
+    col = mix(col, vec3(${PAINT.deck}), deck);
+    // Corduroy along the fall line, ridges ${PAINT.cordM} m apart across the table, gone before they would alias.
+    float wv = fwidth(vStzPark.w);
+    float cord = (0.5 + 0.5 * cos(vStzPark.w * ${((2 * Math.PI) / PAINT.cordM).toFixed(4)})) * (1.0 - smoothstep(${(PAINT.cordM * 0.25).toFixed(3)}, ${(PAINT.cordM * 0.6).toFixed(3)}, wv));
+    col *= 1.0 - ${PAINT.cordDepth} * cord * (face + deck);
+    // The deck steps down behind the lip: its shadow, darkest at the step.
+    col *= 1.0 - ${PAINT.lipShadow} * deck * (1.0 - smoothstep(0.0, ${PAINT.lipShadowM.toFixed(1)}, uL));
+    float lip = stzBand(uL, ${(-PAINT.lipLineM).toFixed(2)}, 0.0);
+    col = mix(col, vec3(${PAINT.lip}), lip);
+    float dye = max(stzBand(vStzPark.y, ${(-PAINT.dyeM / 2).toFixed(2)}, ${(PAINT.dyeM / 2).toFixed(2)}), stzBand(vStzPark.z, ${(-PAINT.dyeM / 2).toFixed(2)}, ${(PAINT.dyeM / 2).toFixed(2)}));
+    col = mix(col, vec3(${PAINT.dye}), dye);
+    stzGlow = ${PAINT.glow.toFixed(2)} * (vec3(${PAINT.lip}) * lip + vec3(${PAINT.dye}) * dye);
+  }
+  diffuseColor.rgb = col;
   diffuseColor.a = vStzCover * (1.0 - smoothstep(uRange.z, uRange.w, d));
   if (diffuseColor.a < 0.004) discard;
 }`,
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+totalEmissiveRadiance += stzGlow * uSunScale;`,
       )
       .replace(
         '#include <normal_fragment_begin>',
@@ -118,7 +186,7 @@ reflectedLight.indirectSpecular *= stzDet.b;`,
 #include <opaque_fragment>`,
       );
   };
-  material.customProgramCacheKey = () => 'steez-snow-feature-v1';
+  material.customProgramCacheKey = () => 'steez-snow-feature-v3';
   return material;
 }
 
@@ -156,6 +224,7 @@ export function featureGeometry(list: readonly SnowFeature[], ground: FeatureGro
   geometry.setAttribute('stzSlope', new BufferAttribute(data.slopes, 2));
   geometry.setAttribute('stzCover', new BufferAttribute(data.cover, 1, true));
   geometry.setAttribute('stzMark', new BufferAttribute(data.marks, 1, true));
+  geometry.setAttribute('stzPark', new BufferAttribute(data.park, 4));
   // The shader lights from its own per-pixel normal; this one drives the shadow's normal bias.
   geometry.setAttribute('normal', new BufferAttribute(data.normals, 3, true));
   geometry.setIndex(new BufferAttribute(count > 65535 ? data.index : Uint16Array.from(data.index), 1));

@@ -25,7 +25,10 @@ import {
 import { PALETTE } from './palette.ts';
 
 /** Garment kinds in the merged clothes mesh (the _cloth attribute's w x 4). */
-export const KIND = { pants: 1, jacket: 2, gaiter: 4 } as const;
+export const KIND = { pants: 1, jacket: 2, beanie: 3, gaiter: 4 } as const;
+
+/** How much of the sky's fill light the cloth takes (1 = as much as the snow). */
+const CLOTH_FILL = 0.72;
 
 /** Full scale of the fold height map in metres: texel value v is a height of (v - 0.5) x 2 x this (garments.py H_SCALE). */
 export const FABRIC_HEIGHT_SCALE = 0.01;
@@ -83,6 +86,20 @@ float segDist(vec2 p, vec2 a, vec2 b) {
   return length(p - a - ab * t);
 }
 
+// Ripstop: the heavier threads of a square grid woven into the nylon every 6 mm. Planes of a 3D grid in
+// bind space cut the surface in the grid's lines; each line fades out once it is thinner than a pixel.
+float ripstop(vec3 p) {
+  vec3 d = (0.5 - abs(fract(p / 0.006) - 0.5)) * 0.006;
+  return max(max(fine(d.x, 0.00022), fine(d.y, 0.00022)), fine(d.z, 0.00022));
+}
+
+// Twill: the diagonal rib of a heavy cotton-like weave, 2.5 mm apart, faded below a pixel.
+float twill(vec3 p) {
+  float phase = (p.y + 0.7 * p.x + 0.7 * p.z) * 2513.0;
+  float fade = clamp(1.4 - 0.7 * fwidth(phase), 0.0, 1.0);
+  return (0.5 + 0.5 * sin(phase)) * fade;
+}
+
 // Base colour, roughness and a seam height (x 1.5 mm) by garment and bind position.
 void garment(float kind, vec3 p, out vec3 col, out float rough, out float h) {
   float ax = abs(p.x);
@@ -90,9 +107,12 @@ void garment(float kind, vec3 p, out vec3 col, out float rough, out float h) {
   // Matte nylon is never one roughness: a slow drift where it has been worn and rubbed.
   float wear = sNoise(p * 7.0) - 0.5;
   if (kind < 1.5) {
-    // Pants: charcoal, articulated knee panels, a scuff guard above the hem (which drops at the back).
+    // Pants: sand twill, darker articulated knee panels, a scuff guard above the hem (which drops at the back).
     col = ${srgb(PALETTE.pants)};
-    rough = 0.86 + 0.1 * wear;
+    float tw = twill(p);
+    rough = 0.9 + 0.06 * wear - 0.04 * tw;
+    col *= 0.97 + 0.05 * tw;
+    h += 0.12 * tw;
     float front = step(-0.01, p.z);
     col = mix(col, ${srgb(PALETTE.pantsPanel)}, step(0.4, p.y) * step(p.y, 0.6) * front);
     stitched(p.y - 0.4, front, col, h);
@@ -113,7 +133,9 @@ void garment(float kind, vec3 p, out vec3 col, out float rough, out float h) {
     // Jacket: body and sleeves in the main colour; a chevron yoke over the chest, back and dropped
     // shoulders, the hood, the cuffs and the hem band dark; accent zip tape, piping and drawcord ends.
     col = ${srgb(PALETTE.jacket)};
-    rough = 0.8 + 0.1 * wear;
+    float rip = ripstop(p);
+    rough = 0.84 + 0.08 * wear - 0.12 * rip;
+    h += 0.1 * rip;
     float sleeve = smoothstep(0.248, 0.252, ax) * step(1.3, p.y);
     float yokeLine = 1.3 + 0.075 * smoothstep(0.0, 0.2, ax);
     float yoke = step(yokeLine, p.y) * (1.0 - sleeve);
@@ -121,7 +143,8 @@ void garment(float kind, vec3 p, out vec3 col, out float rough, out float h) {
     float cuff = smoothstep(0.583, 0.587, ax);
     float hemA = p.y - (0.795 + 0.09 * p.z);
     float hem = (1.0 - smoothstep(0.029, 0.032, hemA)) * (1.0 - step(0.25, ax));
-    col = mix(col, ${srgb(PALETTE.yoke)}, max(max(yoke, cuff), hem));
+    col = mix(col, ${srgb(PALETTE.yoke)}, max(yoke, hem));
+    col *= 1.0 - 0.07 * rip;
     // Accent piping under the yoke seam, then the seams themselves.
     col = mix(col, ${srgb(PALETTE.accent)}, fine(p.y - yokeLine + 0.005, 0.0018) * (1.0 - sleeve) * step(p.y, 1.5));
     stitched(p.y - yokeLine, (1.0 - sleeve) * step(p.y, 1.5), col, h);
@@ -142,6 +165,28 @@ void garment(float kind, vec3 p, out vec3 col, out float rough, out float h) {
     col = mix(col, ${srgb(PALETTE.accent)}, toggle * step(0.03, p.z));
     // Side seams.
     stitched(p.z + 0.01, step(ax, 0.2) * step(p.y, 1.3), col, h);
+  } else if (kind < 3.5) {
+    // Beanie: a chunky rib knit running up to the crown, a folded cuff (its fold line a shade
+    // darker where the knit turns), and a small woven label on the cuff over the lead temple.
+    vec3 q = p - vec3(0.0, 1.7, -0.005);
+    float az = atan(q.x, q.z);
+    // The ribs gather towards the crown: fade them where they get thinner than a few pixels (and at
+    // the pole, where the azimuth has no meaning), so they never turn into a moire star.
+    float ribPhase = az * 44.0;
+    float ribFade = clamp(1.6 - 0.9 * fwidth(ribPhase), 0.0, 1.0) * smoothstep(0.02, 0.06, length(q.xz));
+    float rib = 0.5 + 0.5 * sin(ribPhase) * ribFade;
+    float knit = sNoise(p * vec3(160.0, 70.0, 160.0));
+    // The cuff's folded top (tools/character/blender/head_gear.py cuff_top) and the rim (beanie_edge).
+    float front = pow(0.5 + 0.5 * cos(az), 1.6);
+    float top = 1.63 + 0.117 * front + 0.042 + 0.018 * (0.5 - 0.5 * cos(az));
+    float rim = 1.63 + 0.117 * front - 0.014 * exp(-pow((abs(az) - 1.745) / 0.489, 2.0));
+    float toTop = top - p.y;
+    float cuff = smoothstep(-0.002, 0.002, toTop);
+    col = ${srgb(PALETTE.beanie)} * (0.84 + 0.12 * knit + 0.1 * rib) * (1.0 - 0.18 * (1.0 - smoothstep(0.0, 0.006, abs(toTop))));
+    rough = 0.97;
+    h += 0.35 * knit + 0.6 * rib * (0.6 + 0.4 * cuff);
+    float label = (1.0 - smoothstep(0.012, 0.014, abs(az - 1.05) * 0.11)) * (1.0 - smoothstep(0.009, 0.011, abs(p.y - 0.5 * (top + rim))));
+    col = mix(col, ${srgb(PALETTE.accent)}, label);
   } else {
     // Neck gaiter: a dark heather rib knit.
     float knit = sNoise(p * vec3(90.0, 40.0, 90.0));
@@ -177,17 +222,19 @@ export interface FabricMaterial {
  */
 export function createFabricMaterial(envMap: Texture | null, foldHeight: Texture): FabricMaterial {
   const swing = { uHem: { value: new Vector3() }, uHood: { value: new Vector3() }, uFlare: { value: 0 }, uTentL: { value: new Vector3() }, uTentR: { value: new Vector3() } };
-  // Matte nylon: rough, and a faint sheen tinted by the cloth itself (set per fragment below). A white
-  // sheen at 0.45 used to turn every colour pale and satin-shiny.
+  // Matte woven nylon: it reflects little (an F0 near 1.5%, not plastic's 4%), and only at grazing angles
+  // does the weave catch the light, as a broad sheen tinted by the cloth itself (set per fragment below).
+  // A white sheen at 0.45 used to turn every colour pale and satin-shiny.
   const mat = new MeshPhysicalMaterial({
     color: 0xffffff,
-    roughness: 0.85,
+    roughness: 0.88,
     metalness: 0,
+    specularIntensity: 0.38,
     sheen: 0.3,
-    sheenRoughness: 0.8,
+    sheenRoughness: 0.9,
     sheenColor: new Color('#ffffff'),
     envMap,
-    envMapIntensity: 0.4,
+    envMapIntensity: 0.25,
     side: DoubleSide,
   });
   mat.name = 'rider-fabric';
@@ -201,7 +248,7 @@ export function createFabricMaterial(envMap: Texture | null, foldHeight: Texture
       )
       .replace(
         '#include <begin_vertex>',
-        '#include <begin_vertex>\nvKind = floor(_cloth.w * 4.0 + 0.5);\nvAo = _cloth.x;\nvRest = position;\nvClothUv = uv;\n// The hem swings and flares out from the torso axis (x = 0, z = -0.02); the hood swings.\nvec3 flareDir = normalize(vec3(position.x, 0.0, position.z + 0.02) + vec3(0.0, 0.0, 1e-4));\ntransformed += _cloth.y * (uHem + uFlare * flareDir) + _cloth.z * uHood;\n// The front of the hem tents over each thigh (left at +x), blended across the zip.\ntransformed += _cloth.y * smoothstep(-0.07, 0.04, position.z) * mix(uTentR, uTentL, smoothstep(-0.05, 0.05, position.x));',
+        '#include <begin_vertex>\nvKind = floor(_cloth.w * 4.0 + 0.5);\nvAo = _cloth.x;\nvRest = position;\nvClothUv = uv;\n// The hem swings and flares out from the torso axis (x = 0, z = -0.02); the hood swings.\nvec3 flareDir = normalize(vec3(position.x, 0.0, position.z + 0.02) + vec3(0.0, 0.0, 1e-4));\ntransformed += _cloth.y * (uHem + uFlare * flareDir) + _cloth.z * uHood;\n// The front of the hem tents over each thigh (left at +x), blended across the zip. The tent reaches further\n// up the skirt than the swing (the square root of the hem weight): a thigh raised near level in a landing\n// presses the jacket 10 to 20 cm above the hem, where the swing weight is already small.\ntransformed += sqrt(_cloth.y) * smoothstep(-0.07, 0.04, position.z) * mix(uTentR, uTentL, smoothstep(-0.05, 0.05, position.x));',
       );
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${FABRIC_GLSL}`)
@@ -217,7 +264,7 @@ export function createFabricMaterial(envMap: Texture | null, foldHeight: Texture
         vec2 foldD = vec2(texture2D(uFoldHeight, vClothUv + dSTdx).x - fold0, texture2D(uFoldHeight, vClothUv + dSTdy).x - fold0) * ${(2 * FABRIC_HEIGHT_SCALE).toFixed(4)};
         // Fold valleys a little darker, crowns a little glossier, where cloth rubs.
         float cavity = clamp(foldH / 0.005, -1.0, 1.0);
-        vec4 diffuseColor = vec4( gCol * mix(0.45, 1.0, vAo) * (1.0 + 0.2 * cavity), opacity );`,
+        vec4 diffuseColor = vec4( gCol * mix(0.45, 1.0, vAo) * (1.0 + 0.12 * cavity), opacity );`,
       )
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(gRough - 0.08 * max(cavity, 0.0), 0.0, 1.0);')
       .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\n#ifdef USE_SHEEN\nmaterial.sheenColor = sheenColor * gCol;\n#endif')
@@ -235,9 +282,22 @@ export function createFabricMaterial(envMap: Texture | null, foldHeight: Texture
           if (abs(det) > 1e-14) normal = normalize(abs(det) * normal - sign(det) * (dH.x * r1 + dH.y * r2));
         }`,
       )
-      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= mix(0.45, 1.0, vAo);');
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        {
+          // A soft sky rim, as stylised characters are lit: the silhouette's edge glows a little in the
+          // cloth's own colour lifted towards the sky, so the figure reads as one soft form.
+          float facing = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
+          float rim = pow(1.0 - facing, 3.0) * mix(0.3, 1.0, vAo);
+          totalEmissiveRadiance += mix(gCol, vec3(0.7, 0.82, 1.0), 0.45) * rim * 0.25;
+        }`,
+      )
+      // Less flat sky fill on the cloth than on the snow, so the sunlit and shaded sides of the body
+      // part clearly and the figure reads as rounded forms rather than evenly lit blocks.
+      .replace('#include <aomap_fragment>', `#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= mix(0.45, 1.0, vAo) * ${CLOTH_FILL.toFixed(2)};`);
   };
-  mat.customProgramCacheKey = () => 'rider-fabric-v6';
+  mat.customProgramCacheKey = () => 'rider-fabric-v9';
   return { material: mat, swing };
 }
 
@@ -286,7 +346,7 @@ export function createSkinMaterial(map: Texture | null): MeshPhysicalMaterial {
 }
 
 /**
- * A small environment for reflections on the lens, helmet and board: deep sky
+ * A small environment for reflections on the lens, goggles and board: deep sky
  * overhead, pale horizon, bright snow below and a warm glow round the sun (the
  * sun's own highlight comes from the directional light). Prefiltered once.
  */

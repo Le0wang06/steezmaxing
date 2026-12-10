@@ -5,12 +5,15 @@
 // trees do, and the far one fades out with distance. Each tile's rocks are split into quarters so distance
 // and frustum culling work per quarter.
 //
-// Shading matches the terrain's rock: near-neutral grey with blotches and joints projected along the face
-// (triplanar), snow on faces turned up, the tile's baked sun visibility (a rock in a mountain's shadow is in
-// shadow) and the shared aerial perspective.
+// Shading matches the terrain's rock (src/terrain/terrainStyle.ts): flat-shaded cut faces, each painted its
+// own tone from the shared palette (artStyle.ts), warmer turned to the sun and cooler away, whole faces of
+// snow on the ones turned up, the tile's baked sun visibility (a rock in a mountain's shadow is in shadow)
+// and the shared aerial perspective.
 
 import {
   DynamicDrawUsage,
+  MeshDepthMaterial,
+  RGBADepthPacking,
   Group,
   IcosahedronGeometry,
   InstancedBufferAttribute,
@@ -23,8 +26,10 @@ import {
 } from 'three';
 import { mulberry32 } from '../core/rng.ts';
 import { AERIAL_GLSL, sceneUniforms } from '../rendering/sceneUniforms.ts';
+import { FACET_LIGHT_TINT, PALETTE, glslRgb } from './artStyle.ts';
 import { ROCK_SPLIT, type RockInstances } from './rockPlacement.ts';
 import type { TreeTileInputs } from './trees.ts';
+import { ROCK_DETAIL_GLSL, loadRockDetail, rockDetailUniforms } from './rockDetail.ts';
 
 /** A lumpy unit rock (radius about 1, bottom near y = -1): an icosahedron pushed about by a few seeded lumps. */
 export function rockGeometry(detail: number, seed = 7): BufferGeometry {
@@ -33,10 +38,11 @@ export function rockGeometry(detail: number, seed = 7): BufferGeometry {
   const rand = mulberry32(seed);
   // A few planes cut the rock (flattened faces read as fractured stone), plus low-frequency lumps.
   const cuts: Array<[number, number, number, number]> = [];
-  for (let k = 0; k < 6; k++) {
+  // Nine planes cut deep: big flat faces and hard edges, the fractured block the flat shading shows off.
+  for (let k = 0; k < 9; k++) {
     const a = rand() * Math.PI * 2;
     const b = (rand() - 0.3) * Math.PI;
-    cuts.push([Math.cos(a) * Math.cos(b), Math.sin(b), Math.sin(a) * Math.cos(b), 0.62 + rand() * 0.22]);
+    cuts.push([Math.cos(a) * Math.cos(b), Math.sin(b), Math.sin(a) * Math.cos(b), 0.5 + rand() * 0.26]);
   }
   const lumps: Array<[number, number, number, number]> = [];
   for (let k = 0; k < 5; k++) lumps.push([rand() * 2 - 1, rand() * 2 - 1, rand() * 2 - 1, 0.1 + rand() * 0.12]);
@@ -94,6 +100,43 @@ export function setRockRanges(nearEnd: number, farEnd: number): void {
   rockRanges.far.value.set(nearEnd - band, nearEnd, farEnd * 0.8, farEnd);
 }
 
+/**
+ * Every rock its own shape from the one unit rock, at no cost in draw calls: the vertex shader swells it
+ * on one side and pinches it on another, stretches it along a seeded horizontal axis and squats it into
+ * a slab or stands it up as a block, all seeded by where the rock stands (so near and far agree). The
+ * bottom stays at y = -1, in the ground. Flat shading takes its faces from the moved positions.
+ */
+const ROCK_SHAPE_GLSL = /* glsl */ `
+{
+  vec3 o = instanceMatrix[3].xyz;
+  float s1 = fract(sin(dot(o.xz, vec2(12.9898, 78.233))) * 43758.5453);
+  float s2 = fract(s1 * 7.13 + 0.37);
+  float s3 = fract(s1 * 13.7 + 0.71);
+  vec3 dir = normalize(transformed + vec3(0.0, 1e-4, 0.0));
+  vec3 a1 = normalize(vec3(s1 - 0.5, s2 - 0.3, s3 - 0.5));
+  vec3 a2 = normalize(vec3(s3 - 0.5, 0.4 - s1, s2 - 0.5));
+  float r = 1.0 + 0.3 * max(0.0, dot(dir, a1)) - 0.2 * max(0.0, dot(dir, a2));
+  transformed.xz *= r;
+  transformed.y = (transformed.y + 1.0) * mix(0.6, 1.25, s2) * r - 1.0;
+  float ang = s3 * 6.2832;
+  vec2 ax = vec2(cos(ang), sin(ang));
+  transformed.xz += ax * dot(transformed.xz, ax) * mix(-0.1, 0.3, s1);
+}`;
+
+/** Share of the sun the snow round a rock throws back onto its sides and underside. */
+export const ROCK_BOUNCE = 0.07;
+
+/** The shadow pass draws the same shapes (the default depth material would cast the unshaped rock). */
+function rockDepthMaterial(): MeshDepthMaterial {
+  const material = new MeshDepthMaterial({ depthPacking: RGBADepthPacking });
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+${ROCK_SHAPE_GLSL}`);
+  };
+  material.customProgramCacheKey = () => 'steez-rock-depth-v1';
+  return material;
+}
+
 const ROCK_COLOUR_GLSL = /* glsl */ `
 float stzRockHash(vec3 p) {
   p = fract(p * vec3(0.1031, 0.1030, 0.0973));
@@ -115,10 +158,12 @@ float stzRockNoise(vec3 p) {
  * per instance (instance colour b). Far: per tile, the baked sun read from the tile's detail texture.
  */
 function rockMaterial(lod: 'near' | 'far', tile: TreeTileInputs | null): MeshStandardMaterial {
-  const material = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0 });
+  // Flat shaded: each cut face lit as one plane, the stylised look (and the colour reads the face too).
+  const material = new MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0, flatShading: true });
   material.fog = false;
+  void loadRockDetail(null);
   material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, sceneUniforms);
+    Object.assign(shader.uniforms, sceneUniforms, rockDetailUniforms);
     shader.uniforms['uRange'] = lod === 'near' ? rockRanges.near : rockRanges.far;
     if (tile) {
       shader.uniforms['uDetail'] = { value: tile.detail };
@@ -136,6 +181,8 @@ varying vec3 vStzWorldNormal;
 varying vec2 vStzBase;
 varying vec3 vStzLook;`,
       )
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+${ROCK_SHAPE_GLSL}`)
       .replace(
         '#include <project_vertex>',
         /* glsl */ `#include <project_vertex>
@@ -162,8 +209,12 @@ varying vec2 vStzBase;
 varying vec3 vStzLook;
 ${tile ? 'uniform sampler2D uDetail;\nuniform vec2 uTileOrigin;\nuniform float uInvSpacing;' : ''}
 uniform float uSunScale;
+uniform vec3 uSunDir;
 float stzRockSnow = 0.0;
+float stzRockFaceY = 0.0;
+vec3 stzRockBent = vec3(0.0);
 ${ROCK_COLOUR_GLSL}
+${ROCK_DETAIL_GLSL}
 ${AERIAL_GLSL}
 float stzBayerR(vec2 p) {
   ivec2 q = ivec2(mod(p, 4.0));
@@ -186,21 +237,37 @@ float stzBayerR(vec2 p) {
         /* glsl */ `#include <color_fragment>
 {
   vec3 p = vStzWorldPos;
-  vec3 wn = normalize(vStzWorldNormal);
-  vec3 w = pow(abs(wn), vec3(4.0));
-  w /= max(w.x + w.y + w.z, 1e-4);
-  // Blotches and strata in the face's own plane, the terrain's palette: near-neutral grey.
-  float b1 = stzRockNoise(p * 0.9) * w.y + stzRockNoise(p.zyx * 0.9 + 3.1) * (w.x + w.z);
-  float b2 = stzRockNoise(p * 3.7 + 11.0);
-  float strata = 0.5 + 0.5 * sin(p.y * 2.3 + b1 * 4.0);
-  float tone = clamp(0.25 + b1 * 0.45 + b2 * 0.18 + strata * 0.12 + (vStzLook.x - 0.5) * 0.25, 0.0, 1.0);
-  vec3 rock = mix(vec3(0.085, 0.086, 0.09), vec3(0.3, 0.295, 0.285), tone);
-  rock *= mix(vec3(1.0), vec3(1.05, 0.99, 0.93), smoothstep(0.6, 0.85, b2));
-  // Snow on the faces turned up, in patches with an edge.
-  float load = wn.y + (b2 - 0.5) * 0.5 + (vStzLook.y - 0.4);
-  stzRockSnow = smoothstep(0.58, 0.68, load);
-  diffuseColor.rgb = mix(rock, vec3(0.9, 0.92, 0.96), stzRockSnow);
+  // The cut face under this pixel (flat shading), turned to agree with the smooth normal.
+  vec3 fn = normalize(cross(dFdx(p), dFdy(p)));
+  if (dot(fn, vStzWorldNormal) < 0.0) fn = -fn;
+  // Each face takes its own tone and hue from the palette (artStyle.ts), as the terrain's rock blocks do.
+  float facet = stzRockHash(floor(fn * 7.0) + floor(vStzLook.x * 13.0));
+  float grain = stzRockNoise(p * 1.3) - 0.5;
+  // The scanned rock face within ~140 m: its relief bends the normal, its light and dark mark the stone.
+  vec4 scan = stzRockDetail(p, fn, 1.0 - smoothstep(70.0, 140.0, distance(p, cameraPosition)));
+  stzRockBent = scan.xyz;
+  stzRockFaceY = fn.y;
+  float tone = clamp(0.42 + (facet - 0.5) * 0.6 + (vStzLook.x - 0.5) * 0.35 + grain * 0.18, 0.0, 1.0);
+  float hue = fract(facet * 7.31 + vStzLook.x * 3.17);
+  vec3 rock = tone < 0.5 ? mix(${glslRgb(PALETTE.rockDark)}, ${glslRgb(PALETTE.rockMid)}, tone * 2.0) : mix(${glslRgb(PALETTE.rockMid)}, ${glslRgb(PALETTE.rockLight)}, tone * 2.0 - 1.0);
+  rock = mix(rock, ${glslRgb(PALETTE.rockWarm)} * (0.55 + 0.6 * tone), smoothstep(0.78, 0.95, hue) * 0.7);
+  rock = mix(rock, ${glslRgb(PALETTE.rockCool)} * (0.6 + 0.6 * tone), (1.0 - smoothstep(0.1, 0.3, hue)) * 0.7);
+  rock *= clamp(1.0 + scan.w * 1.7, 0.3, 1.7);
+  rock *= mix(${glslRgb(FACET_LIGHT_TINT.cool)}, ${glslRgb(FACET_LIGHT_TINT.warm)}, smoothstep(-0.15, 0.55, dot(fn, uSunDir)));
+  // A snow cap: on the faces turned up, its edge wandering across them (noise, and the smooth normal, so a
+  // cap drapes over several facets rather than filling whole ones), more in the scan's cracks, more on rocks
+  // that hold more.
+  float drape = mix(fn.y, normalize(vStzWorldNormal).y, 0.4);
+  float load = drape + (vStzLook.y - 0.4) * 0.8 + (stzRockNoise(p * 0.9 + 7.0) - 0.5) * 0.3 - scan.w * 0.35;
+  float lw = 0.015 + fwidth(load) * 0.5;
+  stzRockSnow = smoothstep(0.5 - lw, 0.5 + lw, load);
+  diffuseColor.rgb = mix(rock, ${glslRgb(PALETTE.ledgeSnow)}, stzRockSnow);
 }`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+normal = normalize(mix(normal, (viewMatrix * vec4(stzRockBent, 0.0)).xyz, 1.0 - stzRockSnow));`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
@@ -223,6 +290,11 @@ ${
   reflectedLight.directDiffuse *= sunVis * uSunScale;
   reflectedLight.directSpecular *= sunVis * uSunScale;
   reflectedLight.indirectDiffuse *= mix(1.0, ao, 0.7);
+#if NUM_DIR_LIGHTS > 0
+  // Sunlight thrown back up off the snow round the rock onto its sides and undersides: rock in a snowfield
+  // is never as dark as rock against rock.
+  reflectedLight.indirectDiffuse += diffuseColor.rgb * directionalLights[0].color * (0.5 - 0.5 * stzRockFaceY) * ${ROCK_BOUNCE.toFixed(3)} * (1.0 - stzRockSnow) * mix(0.4, 1.0, sunVis) * uSunScale;
+#endif
 }`,
       )
       .replace(
@@ -231,7 +303,7 @@ ${
 #include <opaque_fragment>`,
       );
   };
-  material.customProgramCacheKey = () => `steez-rock-v1-${lod}`;
+  material.customProgramCacheKey = () => `steez-rock-v3-${lod}`;
   return material;
 }
 
@@ -343,6 +415,7 @@ export class NearRocks {
     this.mesh.instanceColor = this.looks;
     this.mesh.count = 0;
     this.mesh.castShadow = true;
+    this.mesh.customDepthMaterial = rockDepthMaterial();
     this.mesh.receiveShadow = true;
     // Its instances move with the camera; the bounds are set on each gather.
     this.mesh.frustumCulled = false;

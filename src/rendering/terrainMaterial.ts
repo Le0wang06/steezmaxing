@@ -197,7 +197,7 @@ export const SNOW_SSS = { wrap: 0.35, width: 0.25, strength: 0.16, tint: [0.62, 
  * Snow roughness by kind: wind-worked snow is matt, a groomed course is pressed smoother, and
  * wind-polished ice takes a real sheen when you look towards the sun (but never a mirror: no plastic).
  */
-export const SNOW_ROUGHNESS = { loose: 0.74, groomed: 0.5, ice: 0.3, rock: 0.95 } as const;
+export const SNOW_ROUGHNESS = { loose: 0.74, groomed: 0.62, ice: 0.38, rock: 0.95 } as const;
 
 /** Scene radiance of a full glint on snow lit square-on (the bloom starts at 1.25). */
 export const SPARKLE_BRIGHTNESS = 6;
@@ -449,7 +449,13 @@ void stzDirectSnow(const in IncidentLight directLight, const in vec3 geometryPos
   float canopyShow = 1.0;
 #endif
   // Where the tree meshes still stand, the floor between them is shaded snow and needle litter.
-  float forest = stzCanopy * mix(0.3, 1.0, canopyShow) * stzSnow;
+  // The canopy texture is coarse (tens of metres a texel), so on its own it paints soft ovals. Broken into
+  // clumps of trees and gaps (two scales of noise, thin cover breaking up more than dense), with ragged
+  // edges, it reads as forest; the clumps blend back to the plain cover once a pixel spans several of them.
+  float clumps = stz_noise(wp * 0.09 + 3.0) * 0.6 + stz_noise(wp * 0.31 + 17.0) * 0.4;
+  float stippled = smoothstep(0.25, 0.6, stzCanopy * 1.3 + clumps - 0.8);
+  float canopyDense = mix(stippled, stzCanopy * 0.85, smoothstep(3.0, 12.0, length(fwidth(wp))));
+  float forest = canopyDense * mix(0.3, 1.0, canopyShow) * stzSnow;
   vec3 canopyCol = mix(vec3(0.026, 0.046, 0.034), snow * 0.7, 0.1 + 0.08 * broad);
   diffuseColor.rgb = mix(diffuseColor.rgb, canopyCol, forest);
   // Ground under trees seen up close is shaded by them.
@@ -492,7 +498,9 @@ void stzDirectSnow(const in IncidentLight directLight, const in vec3 geometryPos
   // about 15 degrees, in patches tens of metres across. A little greyer and bluer than loose snow, and
   // much smoother (SNOW_ROUGHNESS), so they shine when the view looks towards the sun.
   float icyField = stz_noise(wp * 0.017 + 41.0) * 0.65 + stz_noise(wp * 0.071 + 9.0) * 0.35;
-  stzIce = smoothstep(0.6, 0.68, icyField) * (1.0 - smoothstep(0.88, 0.965, up)) * stzSnow * (1.0 - stzGroom) * (1.0 - smoothstep(1500.0, 4000.0, dist));
+  // Soft-edged and gone by a kilometre: with a deep blue sky overhead, hard-edged glazed patches mirrored it
+  // and read from afar as dark blue ovals on the snow.
+  stzIce = smoothstep(0.58, 0.78, icyField) * 0.7 * (1.0 - smoothstep(0.88, 0.965, up)) * stzSnow * (1.0 - stzGroom) * (1.0 - smoothstep(350.0, 1000.0, dist));
   diffuseColor.rgb *= mix(vec3(1.0), vec3(0.87, 0.91, 0.97), stzIce);
 #endif
 }`,
@@ -534,6 +542,15 @@ normal = normalize((viewMatrix * vec4(stzN, 0.0)).xyz);
     vec2 q2 = vec2(wp.x * 1.7 + wp.y * 0.55, wp.y * 0.8 - wp.x * 0.35) * 2.3;
     g += stz_fbmGrad(q2, 3) * 0.05 * crust;
   }
+  // Grain: the snow's own texture at 0.1 to 0.5 m, sharp from the rider's feet out to about 15 m (where the
+  // chase camera looks), then gone by 25 m; each octave fades as a pixel grows towards its size, so it never
+  // shimmers. Skied-over snow, so it stays on the groomed corridor too, under the corduroy.
+  float grain = (1.0 - smoothstep(15.0, 25.0, d)) * stzSnow;
+  if (grain > 0.0 && fw < 0.08) {
+    vec2 q3 = wp * 3.1 + 41.7;
+    g += stz_fbmGrad(q3, 1) * 0.055 * grain * (1.0 - smoothstep(0.035, 0.08, fw));
+    if (fw < 0.04) g += stz_fbmGrad(q3 * 2.37 + 5.3, 1) * 0.04 * grain * (1.0 - smoothstep(0.018, 0.04, fw));
+  }
   // Rock up close: blocks and fractures as a triplanar bump, so steep faces have edges to catch the light.
   float rockAmt = 1.0 - stzSnow;
   if (rockAmt > 0.01 && d < 2600.0) {
@@ -558,6 +575,11 @@ normal = normalize((viewMatrix * vec4(stzN, 0.0)).xyz);
     float cord = stzGroom * (1.0 - smoothstep(0.012, 0.03, fa));
     float pass = stz_hash(vec2(floor(a / 4.2), 7.0));
     g += across * cos(a * 104.72) * (0.065 + 0.05 * pass) * cord;
+    // The ribs come in the comb's pairs and fours, a 0.24 m beat that still reads where a single 6 cm rib
+    // is under a pixel: out to about 15 m from the camera, a little ragged along the line of the pass.
+    float beat = stzGroom * (1.0 - smoothstep(0.05, 0.11, fa)) * (1.0 - smoothstep(15.0, 25.0, d));
+    float along = dot(wp, stzGroomDir);
+    g += across * cos(a * 26.18 + 0.9 * stz_noise(vec2(along * 0.7, a * 0.5))) * (0.05 + 0.03 * pass) * beat;
   }
 #endif
   normal = normalize(normal - mat3(viewMatrix) * vec3(g.x, 0.0, g.y));
@@ -652,6 +674,6 @@ export function setTerrainShaderLow(material: MeshStandardMaterial, kind: Terrai
   if (low) defines['STZ_LOW'] = '';
   if (kind === 'tile' && !low) defines['STZ_TRAILS'] = '';
   material.defines = defines;
-  material.customProgramCacheKey = () => `steez-terrain-v13-${kind}-${low ? 'low' : 'full'}`;
+  material.customProgramCacheKey = () => `steez-terrain-v14-${kind}-${low ? 'low' : 'full'}`;
   material.needsUpdate = true;
 }

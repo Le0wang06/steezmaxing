@@ -14,7 +14,8 @@
 // the benchmark read it through window.__steez.perf (summary, hitches, frames,
 // reset), registered once the game's debug hook exists.
 
-import type { WebGLRenderer } from 'three';
+import { Vector3, type Camera, type Object3D, type WebGLRenderer } from 'three';
+import { countFiniteOver, displayBeat, pathDeviation, rotationDeviation, type Track3, type TrackQuat } from './jitter.ts';
 import { countOver, distribution, HITCH_MS, rounded, SEVERE_MS, slope, type Distribution } from './stats.ts';
 
 /** True when the page asked for the probe (`?perf=1`). */
@@ -25,6 +26,7 @@ export function perfRequested(search: string): boolean {
 /** What the probe needs from the world: its renderer, its once-per-frame render, and its streaming figures. */
 export interface ProbeTarget {
   readonly renderer: WebGLRenderer;
+  readonly camera: Camera;
   render(draw?: boolean): void;
   stats(): Record<string, unknown>;
 }
@@ -59,8 +61,66 @@ const COLUMNS = [
   'farRebuilds',
   'tilesHeld',
   'bakesDone',
+  // Motion, for the jitter figures: the camera as drawn, the camera before shake, the rider root,
+  // two joints in the root's frame, the head on screen (CSS px), and the frame loop's own figures.
+  'camX',
+  'camY',
+  'camZ',
+  'camQx',
+  'camQy',
+  'camQz',
+  'camQw',
+  'eyeX',
+  'eyeY',
+  'eyeZ',
+  'lookX',
+  'lookY',
+  'lookZ',
+  'rootX',
+  'rootY',
+  'rootZ',
+  'rootQx',
+  'rootQy',
+  'rootQz',
+  'rootQw',
+  'headX',
+  'headY',
+  'headZ',
+  'handX',
+  'handY',
+  'handZ',
+  'screenX',
+  'screenY',
+  'steps',
+  'alpha',
+  'frozen',
+  'shake',
+  'rattle',
 ] as const;
 export type Column = (typeof COLUMNS)[number];
+
+/**
+ * What the game shows the probe each frame (window.__steez.perfTap()): live references and numbers,
+ * one reused object. Positions of joints are in the rider root's frame (model space).
+ */
+export interface PerfTap {
+  root: Object3D | null;
+  head: { readonly x: number; readonly y: number; readonly z: number } | null;
+  hand: { readonly x: number; readonly y: number; readonly z: number } | null;
+  /** The camera's eye and look point before shake and rattle. */
+  eye: { readonly x: number; readonly y: number; readonly z: number } | null;
+  look: { readonly x: number; readonly y: number; readonly z: number } | null;
+  /** Physics steps run this frame, the frame view's blend (0..1), and whether a hit-stop holds the action. */
+  steps: number;
+  alpha: number;
+  frozen: boolean;
+  /** Camera impact shake and speed rattle this frame (0..1). */
+  shake: number;
+  rattle: number;
+}
+
+/** Columns of positions and rotations, exported at full useful precision. */
+const MOTION_COLUMNS: ReadonlySet<string> = new Set(COLUMNS.slice(COLUMNS.indexOf('camX'), COLUMNS.indexOf('screenY') + 1));
 
 /** Frames held per measured window (over 9 minutes at 120 Hz); later frames are counted but not kept. */
 const CAPACITY = 1 << 16;
@@ -126,6 +186,43 @@ export interface PerfSummary {
   readonly compile: { readonly linked: number; readonly waitMs: number };
   readonly uploads: { readonly textures: number; readonly textureMs: number; readonly bufferKB: number; readonly bufferMs: number };
   readonly qualityLevels: readonly string[];
+  /** How far each drawn frame sits off the smooth path through its neighbours (src/performance/jitter.ts). */
+  readonly jitter: JitterSummary;
+}
+
+/**
+ * Motion jitter over riding frames that a hit-stop does not hold, by what moved. Positions in mm, angles
+ * in milliradians (1 mrad is about 0.6 px at 1080 px and an 80 degree field of view), screen in CSS px.
+ */
+export interface JitterSummary {
+  /** Frames compared (a frame and both its neighbours riding, no restart, no hit-stop). */
+  readonly frames: number;
+  /** Physics steps per frame: how many frames ran 0, 1, 2 and 3 or more steps. */
+  readonly steps: { readonly zero: number; readonly one: number; readonly two: number; readonly more: number };
+  /** The camera as drawn (shake and rattle included), and its eye and look direction before them. */
+  readonly cameraMm: Distribution;
+  readonly cameraMrad: Distribution;
+  readonly eyeMm: Distribution;
+  readonly lookMrad: Distribution;
+  /**
+   * The eye judged on the display's beat (jitter.ts displayBeat) instead of the frame stamps: what the
+   * glass shows when the game is advanced by stamps that wobble while the screen refreshes steadily.
+   */
+  readonly eyeBeatMm: Distribution;
+  readonly eyeBeatOver5mm: number;
+  /** The rider root (the whole rider), its rotation, the head and hand within the body, and the head on screen. */
+  readonly riderMm: Distribution;
+  readonly riderMrad: Distribution;
+  readonly headPoseMm: Distribution;
+  readonly handPoseMm: Distribution;
+  readonly screenPx: Distribution;
+  /** Frames whose head sits over 1 px and over 3 px off its smooth path on screen, and whose eye (before shake) sits over 5 mm off. */
+  readonly screenOver1px: number;
+  readonly screenOver3px: number;
+  readonly eyeOver5mm: number;
+  /** Share of compared frames with camera shake or speed rattle on. */
+  readonly shakeShare: number;
+  readonly rattleShare: number;
 }
 
 interface Hook {
@@ -134,6 +231,7 @@ interface Hook {
   race?: () => unknown;
   quality?: () => unknown;
   perf?: unknown;
+  perfTap?: () => PerfTap | null;
 }
 
 function field(o: unknown, key: string): unknown {
@@ -190,6 +288,7 @@ class PerfProbe {
   private readonly pendingQueries: Array<{ q: WebGLQuery; frame: number; epoch: number }> = [];
   private epoch = 0;
   private registered = false;
+  private readonly scratch = new Vector3();
 
   constructor(target: ProbeTarget) {
     this.target = target;
@@ -391,6 +490,7 @@ class PerfProbe {
     if (!('perf' in hook)) {
       hook.perf = {
         summary: () => this.summary(),
+        ridingSeconds: () => this.ridingSeconds(),
         hitches: (limitMs?: number) => this.hitches(limitMs ?? HITCH_MS),
         frames: (step?: number) => this.frames(step ?? 1),
         longTasks: () => ({ longTasks: [...this.longTasks], longAnimationFrames: [...this.loafs] }),
@@ -461,7 +561,149 @@ class PerfProbe {
       ['bakesDone', num(stream, 'bakesDone')],
     ];
     for (const [c, v] of rows) this.set(c, i, v);
+    this.recordMotion(i, hook?.perfTap?.() ?? null);
     this.n++;
+  }
+
+  /** The motion columns of frame i: camera, rider root, joints, the head on screen, and the frame loop. */
+  private recordMotion(i: number, tap: PerfTap | null): void {
+    const cam = this.target.camera;
+    const set = (c: Column, v: number): void => this.set(c, i, v);
+    set('camX', cam.position.x);
+    set('camY', cam.position.y);
+    set('camZ', cam.position.z);
+    set('camQx', cam.quaternion.x);
+    set('camQy', cam.quaternion.y);
+    set('camQz', cam.quaternion.z);
+    set('camQw', cam.quaternion.w);
+    const nan = Number.NaN;
+    const root = tap?.root ?? null;
+    set('eyeX', tap?.eye?.x ?? nan);
+    set('eyeY', tap?.eye?.y ?? nan);
+    set('eyeZ', tap?.eye?.z ?? nan);
+    set('lookX', tap?.look?.x ?? nan);
+    set('lookY', tap?.look?.y ?? nan);
+    set('lookZ', tap?.look?.z ?? nan);
+    set('rootX', root?.position.x ?? nan);
+    set('rootY', root?.position.y ?? nan);
+    set('rootZ', root?.position.z ?? nan);
+    set('rootQx', root?.quaternion.x ?? nan);
+    set('rootQy', root?.quaternion.y ?? nan);
+    set('rootQz', root?.quaternion.z ?? nan);
+    set('rootQw', root?.quaternion.w ?? nan);
+    set('headX', tap?.head?.x ?? nan);
+    set('headY', tap?.head?.y ?? nan);
+    set('headZ', tap?.head?.z ?? nan);
+    set('handX', tap?.hand?.x ?? nan);
+    set('handY', tap?.hand?.y ?? nan);
+    set('handZ', tap?.hand?.z ?? nan);
+    // The head on screen, through the camera this frame was drawn with (its matrices are current after render).
+    let sx = nan;
+    let sy = nan;
+    const head = tap?.head;
+    if (root && head) {
+      const v = this.scratch.set(head.x, head.y, head.z).applyQuaternion(root.quaternion).add(root.position).project(cam);
+      const canvas = this.renderer.domElement;
+      const w = canvas.clientWidth || canvas.width;
+      const h = canvas.clientHeight || canvas.height;
+      if (Number.isFinite(v.x) && Number.isFinite(v.y) && v.z < 1) {
+        sx = ((v.x + 1) / 2) * w;
+        sy = ((1 - v.y) / 2) * h;
+      }
+    }
+    set('screenX', sx);
+    set('screenY', sy);
+    set('steps', tap ? tap.steps : nan);
+    set('alpha', tap ? tap.alpha : nan);
+    set('frozen', tap ? (tap.frozen ? 1 : 0) : nan);
+    set('shake', tap ? tap.shake : nan);
+    set('rattle', tap ? tap.rattle : nan);
+  }
+
+  /** The jitter figures over the window's riding frames (see JitterSummary). */
+  private jitter(): JitterSummary {
+    const riding = this.col('riding');
+    const frozen = this.col('frozen');
+    const riderTime = this.col('riderTime');
+    // A frame may be compared with its neighbours when it is ridden, not held by a hit-stop, and not a restart.
+    const ok = (i: number): boolean => riding[i] === 1 && frozen[i] !== 1 && !(i > 0 && (riderTime[i] ?? 0) < (riderTime[i - 1] ?? 0));
+    const t = this.col('t');
+    const track = (x: Column, y: Column, z: Column): Track3 => ({ t, x: this.col(x), y: this.col(y), z: this.col(z) });
+    const quat = (x: Column, y: Column, z: Column, w: Column): TrackQuat => ({ t, x: this.col(x), y: this.col(y), z: this.col(z), w: this.col(w) });
+    const scale = (a: Float64Array, k: number): Float64Array => a.map((v) => v * k);
+    // The look direction (a unit vector from the eye to the look point): its path on the unit sphere is the angle in radians.
+    const ex = this.col('eyeX');
+    const ey = this.col('eyeY');
+    const ez = this.col('eyeZ');
+    const lx = this.col('lookX');
+    const ly = this.col('lookY');
+    const lz = this.col('lookZ');
+    const n = Math.min(this.n, CAPACITY);
+    const dx = new Float64Array(n);
+    const dy = new Float64Array(n);
+    const dz = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      const ax = (lx[i] ?? 0) - (ex[i] ?? 0);
+      const ay = (ly[i] ?? 0) - (ey[i] ?? 0);
+      const az = (lz[i] ?? 0) - (ez[i] ?? 0);
+      const len = Math.hypot(ax, ay, az) || Number.NaN;
+      dx[i] = ax / len;
+      dy[i] = ay / len;
+      dz[i] = az / len;
+    }
+    const zeros = new Float64Array(n);
+    const sx = this.col('screenX');
+    const sy = this.col('screenY');
+    const cameraMm = scale(pathDeviation(track('camX', 'camY', 'camZ'), ok), 1000);
+    const cameraMrad = scale(rotationDeviation(quat('camQx', 'camQy', 'camQz', 'camQw'), ok), 1000);
+    const eyeMm = scale(pathDeviation(track('eyeX', 'eyeY', 'eyeZ'), ok), 1000);
+    const eyeBeatMm = scale(pathDeviation({ t: displayBeat(t), x: ex, y: ey, z: ez }, ok), 1000);
+    const lookMrad = scale(pathDeviation({ t, x: dx, y: dy, z: dz }, ok), 1000);
+    const riderMm = scale(pathDeviation(track('rootX', 'rootY', 'rootZ'), ok), 1000);
+    const riderMrad = scale(rotationDeviation(quat('rootQx', 'rootQy', 'rootQz', 'rootQw'), ok), 1000);
+    const headPoseMm = scale(pathDeviation(track('headX', 'headY', 'headZ'), ok), 1000);
+    const handPoseMm = scale(pathDeviation(track('handX', 'handY', 'handZ'), ok), 1000);
+    const screenPx = pathDeviation({ t, x: sx, y: sy, z: zeros }, ok);
+    const steps = this.col('steps');
+    const shake = this.col('shake');
+    const rattle = this.col('rattle');
+    let compared = 0;
+    let shaken = 0;
+    let rattled = 0;
+    const count = { zero: 0, one: 0, two: 0, more: 0 };
+    for (let i = 0; i < n; i++) {
+      if (!ok(i)) continue;
+      const s = steps[i] ?? Number.NaN;
+      if (s === 0) count.zero++;
+      else if (s === 1) count.one++;
+      else if (s === 2) count.two++;
+      else if (s >= 3) count.more++;
+      if (!Number.isFinite(cameraMm[i] ?? Number.NaN)) continue;
+      compared++;
+      if ((shake[i] ?? 0) > 0) shaken++;
+      if ((rattle[i] ?? 0) > 0) rattled++;
+    }
+    const d = (a: Float64Array): Distribution => rounded(distribution(a), 2);
+    return {
+      frames: compared,
+      steps: count,
+      cameraMm: d(cameraMm),
+      cameraMrad: d(cameraMrad),
+      eyeMm: d(eyeMm),
+      lookMrad: d(lookMrad),
+      eyeBeatMm: d(eyeBeatMm),
+      eyeBeatOver5mm: countFiniteOver(eyeBeatMm, 5),
+      riderMm: d(riderMm),
+      riderMrad: d(riderMrad),
+      headPoseMm: d(headPoseMm),
+      handPoseMm: d(handPoseMm),
+      screenPx: d(screenPx),
+      screenOver1px: countFiniteOver(screenPx, 1),
+      screenOver3px: countFiniteOver(screenPx, 3),
+      eyeOver5mm: countFiniteOver(eyeMm, 5),
+      shakeShare: compared > 0 ? Number((shaken / compared).toFixed(3)) : 0,
+      rattleShare: compared > 0 ? Number((rattled / compared).toFixed(3)) : 0,
+    };
   }
 
   private col(c: Column): Float64Array {
@@ -480,6 +722,21 @@ class PerfProbe {
   private pick(c: Column, idx: readonly number[]): number[] {
     const src = this.col(c);
     return idx.map((i) => src[i] ?? Number.NaN);
+  }
+
+  /**
+   * Seconds of riding measured so far: what a benchmark polls while it waits. It allocates nothing and
+   * sorts nothing, so polling it does not put work of its own into the frames it measures.
+   */
+  ridingSeconds(): number {
+    const riding = this.col('riding');
+    const frame = this.col('frameMs');
+    let ms = 0;
+    for (let i = 0; i < riding.length; i++) {
+      const f = frame[i] ?? Number.NaN;
+      if (riding[i] === 1 && Number.isFinite(f)) ms += f;
+    }
+    return ms / 1000;
   }
 
   summary(): PerfSummary {
@@ -557,6 +814,7 @@ class PerfProbe {
         bufferMs: Number(sum('bufUploadMs').toFixed(1)),
       },
       qualityLevels: [...levels],
+      jitter: this.jitter(),
     };
   }
 
@@ -652,7 +910,9 @@ class PerfProbe {
     for (const c of COLUMNS) {
       const src = this.col(c);
       const arr: number[] = [];
-      for (let i = 0; i < src.length; i += s) arr.push(Number((src[i] ?? Number.NaN).toFixed(3)));
+      // Motion columns keep enough digits to recompute the jitter offline: 1 us of time is 0.03 mm at 30 m/s.
+      const digits = c === 't' ? 6 : MOTION_COLUMNS.has(c) ? 6 : 3;
+      for (let i = 0; i < src.length; i += s) arr.push(Number((src[i] ?? Number.NaN).toFixed(digits)));
       out[c] = arr;
     }
     return out;

@@ -3,7 +3,12 @@
 // real mountain that is how the course reads from above, and here it marks the
 // run without any wall or line standing in the way.
 //
-// The corridor is a small mask texture over the course's bounding box, built
+// The groomed trails (trails.ts) get the same corduroy: one mask covers the
+// course and every groomed run, each line with its own width (stored as an
+// effective distance, d - halfWidth + GROOM_HALF_WIDTH_M, so the shader's one
+// width serves them all). Its texel grows with the extent, up to 1024 a side.
+//
+// The corridor is a small mask texture over the lines' bounding box, built
 // once when the course is laid: per texel the distance to the centre line and
 // the line's direction there (as the doubled angle, so a line and its reverse
 // agree and linear filtering never wraps). The terrain shader turns it into the
@@ -42,57 +47,80 @@ export const groomUniforms = {
   uGroomOn: { value: 0 },
 };
 
+/** Largest mask side, texels. */
+export const GROOM_MAX_TEXELS = 1024;
+
+/** A groomed centre line and its groomed half width (m). */
+export interface GroomLine {
+  readonly points: ReadonlyArray<{ x: number; z: number }>;
+  readonly halfWidth: number;
+}
+
 /** Builds the corridor mask for a centre line (points in order, a few metres apart). Null for fewer than two points. */
 export function buildGroomMask(line: ReadonlyArray<{ x: number; z: number }>, cell = GROOM_CELL_M): GroomMask | null {
-  if (line.length < 2) return null;
+  return buildGroomMaskFor([{ points: line, halfWidth: GROOM_HALF_WIDTH_M }], cell);
+}
+
+/** One mask for several groomed lines; the texel grows past `cell` so no side exceeds GROOM_MAX_TEXELS. Null without a line of two points. */
+export function buildGroomMaskFor(lines: readonly GroomLine[], minCell = GROOM_CELL_M): GroomMask | null {
+  const used = lines.filter((l) => l.points.length >= 2);
+  if (used.length === 0) return null;
   let minX = Infinity;
   let minZ = Infinity;
   let maxX = -Infinity;
   let maxZ = -Infinity;
-  for (const p of line) {
-    minX = Math.min(minX, p.x);
-    minZ = Math.min(minZ, p.z);
-    maxX = Math.max(maxX, p.x);
-    maxZ = Math.max(maxZ, p.z);
+  for (const l of used) {
+    for (const p of l.points) {
+      minX = Math.min(minX, p.x);
+      minZ = Math.min(minZ, p.z);
+      maxX = Math.max(maxX, p.x);
+      maxZ = Math.max(maxZ, p.z);
+    }
   }
+  const cell = Math.max(minCell, (Math.max(maxX - minX, maxZ - minZ) + 2 * MARGIN_M) / (GROOM_MAX_TEXELS - 1));
   const originX = minX - MARGIN_M;
   const originZ = minZ - MARGIN_M;
   const width = Math.max(2, Math.ceil((maxX - minX + 2 * MARGIN_M) / cell));
   const height = Math.max(2, Math.ceil((maxZ - minZ + 2 * MARGIN_M) / cell));
   const dist = new Float32Array(width * height).fill(Infinity);
   const dirs = new Float32Array(width * height * 2);
-  const reach = Math.ceil(GROOM_MAX_DIST_M / cell) + 1;
-  // Rasterise each segment into the texels near it, keeping the nearest segment per texel.
-  for (let s = 0; s + 1 < line.length; s++) {
-    const a = line[s];
-    const b = line[s + 1];
-    if (!a || !b) continue;
-    const dx = b.x - a.x;
-    const dz = b.z - a.z;
-    const len2 = dx * dx + dz * dz;
-    if (len2 < 1e-6) continue;
-    const ang = Math.atan2(dz, dx);
-    const c2 = Math.cos(2 * ang);
-    const s2 = Math.sin(2 * ang);
-    const i0 = Math.max(0, Math.floor((Math.min(a.x, b.x) - originX) / cell) - reach);
-    const i1 = Math.min(width - 1, Math.floor((Math.max(a.x, b.x) - originX) / cell) + reach);
-    const j0 = Math.max(0, Math.floor((Math.min(a.z, b.z) - originZ) / cell) - reach);
-    const j1 = Math.min(height - 1, Math.floor((Math.max(a.z, b.z) - originZ) / cell) + reach);
-    for (let j = j0; j <= j1; j++) {
-      const pz = originZ + (j + 0.5) * cell;
-      for (let i = i0; i <= i1; i++) {
-        const px = originX + (i + 0.5) * cell;
-        const t = Math.max(0, Math.min(1, ((px - a.x) * dx + (pz - a.z) * dz) / len2));
-        const d = Math.hypot(px - (a.x + dx * t), pz - (a.z + dz * t));
-        const k = j * width + i;
-        if (d < (dist[k] ?? Infinity)) {
-          dist[k] = d;
-          dirs[k * 2] = c2;
-          dirs[k * 2 + 1] = s2;
+  for (const l of used) {
+    const line = l.points;
+    // Effective distance: a wider line reads nearer, so the shader's single width fits it.
+    const shift = l.halfWidth - GROOM_HALF_WIDTH_M;
+    const reach = Math.ceil((GROOM_MAX_DIST_M + Math.max(0, shift)) / cell) + 1;
+    // Rasterise each segment into the texels near it, keeping the nearest segment per texel.
+    for (let s = 0; s + 1 < line.length; s++) {
+      const a = line[s];
+      const b = line[s + 1];
+      if (!a || !b) continue;
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const len2 = dx * dx + dz * dz;
+      if (len2 < 1e-6) continue;
+      const ang = Math.atan2(dz, dx);
+      const c2 = Math.cos(2 * ang);
+      const s2 = Math.sin(2 * ang);
+      const i0 = Math.max(0, Math.floor((Math.min(a.x, b.x) - originX) / cell) - reach);
+      const i1 = Math.min(width - 1, Math.floor((Math.max(a.x, b.x) - originX) / cell) + reach);
+      const j0 = Math.max(0, Math.floor((Math.min(a.z, b.z) - originZ) / cell) - reach);
+      const j1 = Math.min(height - 1, Math.floor((Math.max(a.z, b.z) - originZ) / cell) + reach);
+      for (let j = j0; j <= j1; j++) {
+        const pz = originZ + (j + 0.5) * cell;
+        for (let i = i0; i <= i1; i++) {
+          const px = originX + (i + 0.5) * cell;
+          const t = Math.max(0, Math.min(1, ((px - a.x) * dx + (pz - a.z) * dz) / len2));
+          const d = Math.max(0, Math.hypot(px - (a.x + dx * t), pz - (a.z + dz * t)) - shift);
+          const k = j * width + i;
+          if (d < (dist[k] ?? Infinity)) {
+            dist[k] = d;
+            dirs[k * 2] = c2;
+            dirs[k * 2 + 1] = s2;
+          }
         }
       }
-    }
   }
+}
   const data = new Uint8Array(width * height * 4);
   for (let k = 0; k < width * height; k++) {
     const d = dist[k] ?? Infinity;
@@ -116,12 +144,27 @@ export function sampleGroomMask(m: GroomMask, x: number, z: number): { dist: num
   return { dist: ((m.data[k] ?? 255) / 255) * GROOM_MAX_DIST_M, dir: 0.5 * Math.atan2(s2, c2) };
 }
 
-/** Shows corduroy along `line` (or none with null); the texture is replaced, the old one disposed. */
+let courseLine: ReadonlyArray<{ x: number; z: number }> | null = null;
+let trailLines: readonly GroomLine[] = [];
+
+/** Shows corduroy along `line` (or none with null), with the groomed trails; the texture is replaced, the old one disposed. */
 export function setGroomedCourse(line: ReadonlyArray<{ x: number; z: number }> | null): void {
+  courseLine = line;
+  rebuildGroom();
+}
+
+/** Shows corduroy on the groomed trails (none with an empty list), with the race course if one is laid. */
+export function setGroomedTrails(lines: readonly GroomLine[]): void {
+  trailLines = lines;
+  rebuildGroom();
+}
+
+function rebuildGroom(): void {
   groomUniforms.uGroom.value?.dispose();
   groomUniforms.uGroom.value = null;
   groomUniforms.uGroomOn.value = 0;
-  const mask = line ? buildGroomMask(line) : null;
+  const lines = courseLine ? [{ points: courseLine, halfWidth: GROOM_HALF_WIDTH_M }, ...trailLines] : trailLines;
+  const mask = buildGroomMaskFor(lines);
   if (!mask) return;
   const tex = new DataTexture(mask.data, mask.width, mask.height, RGBAFormat, UnsignedByteType);
   tex.magFilter = LinearFilter;
