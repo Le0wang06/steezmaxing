@@ -116,9 +116,9 @@ export const ANIM = {
    * capped at counterMax), at counterHalflife s.
    */
   hipTurn: 0.08,
-  counter: 0.16,
+  counter: 0.24,
   counterMax: 0.28,
-  counterHalflife: 0.15,
+  counterHalflife: 0.115,
   /** Head looks ahead into the turn: aheadTime s of the travel line's turn rate, capped (rad), at aheadHalflife s. */
   aheadTime: 0.35,
   aheadMax: 0.5,
@@ -137,15 +137,17 @@ export const ANIM = {
    * the inside hand reaches for the snow, the bank opens up to dragBank more
    * (rad) and the hips drop dragDrop (m), at dragHalflife s.
    */
-  dragFrom: 1.0,
-  dragFull: 1.6,
-  dragBank: 0.3,
-  dragDrop: 0.1,
+  dragFrom: 0.75,
+  dragFull: 1.45,
+  dragBank: 0.22,
+  dragDrop: 0.055,
   dragHalflife: 0.15,
   /** Half-life of the knees' push towards the toe edge (the knee pole) between poses (s). */
   kneePoleHalflife: 0.08,
   /** Half-life of a hand's reach to its grab and back (s). */
   grabReachHalflife: 0.13,
+  /** Rear hand travels directly to the toe edge on short ollies. */
+  indyReachHalflife: 0.062,
   /** Half-life of a free hand's place (off the shoulder, chest frame) between poses (s). */
   handHalflife: 0.07,
   /** Half-life of the elbow's swing round the shoulder-to-hand line (s). */
@@ -155,8 +157,8 @@ export const ANIM = {
    * curvature times speed), not from the edge's grip, which on a traverse only
    * fights gravity. Share of the physical bank shown, its cap (rad).
    */
-  leanShare: 0.75,
-  leanMax: 0.5,
+  leanShare: 0.84,
+  leanMax: 0.58,
   /** Share of the bank given up in a full skid: a sliding board is not carved against. */
   skidUnbank: 0.6,
   /** Extra hip shift into the turn per g of turn (m): angulation. */
@@ -397,11 +399,14 @@ export class RiderAnimator implements GearAnimator {
     // (A fall snaps them: the legs fold whichever way the body goes down, and must fold forwards.)
     if (this.primed && !crash) this.springs.knees.update(this.clock, pose.knees);
     else this.springs.knees.snap(pose.knees);
-    // Each hand reaches for its grab on its own spring, a little slower than the pose blends: an arm
-    // swinging from out front round to the heel edge behind takes a moment, it does not teleport.
+    // The rear hand can reach the toe edge directly on an indy. Use the input
+    // envelope here so smoothing the torso first doesn't delay contact past
+    // release on a short ollie. Longer reaches swing around with the body.
     for (const [spring, key] of [[this.springs.leadGrab, 'leadGrab'], [this.springs.rearGrab, 'rearGrab']] as const) {
-      if (this.primed) spring.update(this.clock, pose[key]);
-      else spring.snap(pose[key]);
+      const direct = key === 'rearGrab' && s.grab === 'indy';
+      const goal = direct ? this.target.indy : pose[key];
+      if (this.primed) spring.update(this.clock, goal, direct ? ANIM.indyReachHalflife : ANIM.grabReachHalflife);
+      else spring.snap(goal);
       pose[key] = Math.max(0, spring.value);
     }
     // The free hands' places off the shoulders, on springs too: a pose that throws an arm from up in front
@@ -466,22 +471,30 @@ export class RiderAnimator implements GearAnimator {
     const g = this.turnG;
     const lean = ground ? Math.max(-1, Math.min(1, g)) : 0;
     // Hand drag on a hard, clean carve; not while braking or charging an ollie.
-    const dragT = ground ? smoothstep(ANIM.dragFrom, ANIM.dragFull, Math.abs(g)) * (1 - s.skid) * (1 - s.brake) * (1 - Math.min(1, s.charge * 2)) : 0;
+    const grip = ground ? (1 - s.skid) * (1 - s.brake) * (1 - Math.min(1, s.charge * 2)) : 0;
+    const dragT = smoothstep(ANIM.dragFrom, ANIM.dragFull, Math.abs(g)) * grip;
     // The legs' compression (the physics' landing spring, + = lower) and a lower stance with speed.
     const absorb = Math.max(-0.15, Math.min(0.45, s.absorb));
-    const crouchT = ground ? -absorb - ANIM.speedCrouch * smoothstep(ANIM.speedCrouchFrom, ANIM.speedCrouchFull, speed) : -Math.max(0, absorb);
+    // Load the leading boot when setting the edge. As the arc tightens, settle back
+    // between the bindings and flex both knees under the increasing lateral load.
+    // A traverse has edge but little centripetal force, a skid has little purchase.
+    const pressure = smoothstep(0.12, 1.15, Math.abs(g));
+    const initiation = smoothstep(0.05, 0.45, Math.abs(s.edge)) * (1 - pressure);
+    const crouchT = ground ? -absorb - 0.09 * grip * pressure - ANIM.speedCrouch * smoothstep(ANIM.speedCrouchFrom, ANIM.speedCrouchFull, speed) : -Math.max(0, absorb);
     const counterT = ground ? Math.max(-ANIM.counterMax, Math.min(ANIM.counterMax, ANIM.counter * g * s.stance)) : 0;
     // The travel line's turn rate (rad/s, + as the heading grows) turns the head ahead into the turn.
     const omega = ground ? (g * 9.81 * s.stance) / Math.max(3, speed) : 0;
     const aheadT = Math.max(-ANIM.aheadMax, Math.min(ANIM.aheadMax, -ANIM.aheadTime * omega));
-    const shiftXT = ground ? ANIM.pressShift * s.press : 0;
+    const shiftXT = ground ? ANIM.pressShift * s.press + 0.065 * s.stance * initiation * grip * (1 - Math.abs(s.press)) : 0;
     const shiftZT = ANIM.angulation * lean;
     // A wobble: both hands thrown out and up, windmilling out of step with each other.
     const wob = ground ? Math.max(0, Math.min(1, s.wobble)) : 0;
     const phase = 2 * Math.PI * ANIM.balanceHz * s.time;
     const swingL = 0.65 + 0.35 * Math.sin(phase);
     const swingR = 0.65 + 0.35 * Math.sin(phase + 2.3);
-    const balT = [ANIM.balanceOut * wob * swingL, ANIM.balanceUp * wob * swingL, 0.04 * wob, -ANIM.balanceOut * wob * swingR, ANIM.balanceUp * wob * swingR, 0.04 * wob];
+    // Let the outside arm rise against the bank while the inside hand drops.
+    // Spring both through an edge change so they cross the body without a snap.
+    const lift = 0.19 * lean * s.stance * grip * (1 - wob);
     const set = (spring: TickedSpring, goal: number): void => {
       if (this.primed) spring.update(this.clock, goal);
       else spring.snap(goal);
@@ -495,11 +508,16 @@ export class RiderAnimator implements GearAnimator {
     set(sp.shiftZ, shiftZT);
     set(sp.counter, counterT);
     set(sp.ahead, aheadT);
-    sp.balance.forEach((b, k) => set(b, balT[k] ?? 0));
+    const b = sp.balance;
+    set(b[0]!, ANIM.balanceOut * wob * swingL);
+    set(b[1]!, ANIM.balanceUp * wob * swingL + Math.max(0, -lift));
+    set(b[2]!, 0.04 * wob);
+    set(b[3]!, -ANIM.balanceOut * wob * swingR);
+    set(b[4]!, ANIM.balanceUp * wob * swingR + Math.max(0, lift));
+    set(b[5]!, 0.04 * wob);
     this.drag = sp.drag.value;
     this.dragHand[0] = Math.max(0, sp.dragHand[0].value);
     this.dragHand[1] = Math.max(0, sp.dragHand[1].value);
-    const b = sp.balance;
     this.balance[0].set(b[0]?.value ?? 0, b[1]?.value ?? 0, b[2]?.value ?? 0);
     this.balance[1].set(b[3]?.value ?? 0, b[4]?.value ?? 0, b[5]?.value ?? 0);
   }

@@ -10,7 +10,9 @@
 //     and its name (the mapped name, for a mountain riding its OpenStreetMap runs), facing riders coming down.
 // Every kind is one instanced mesh (resortProps.ts materials: lit like the other props, baked sun per instance).
 
-import { BoxGeometry, CanvasTexture, Color, CylinderGeometry, Group, InstancedBufferAttribute, InstancedMesh, SRGBColorSpace, type BufferGeometry, type Material, type MeshStandardMaterial, type Texture } from 'three';
+import { descentMarkers, pennantGeometry } from './descent.ts';
+import type { CoursePoint } from '../gameplay/course.ts';
+import { DoubleSide, BoxGeometry, CanvasTexture, Color, CylinderGeometry, Group, InstancedBufferAttribute, InstancedMesh, SRGBColorSpace, type BufferGeometry, type Material, type MeshStandardMaterial, type Texture } from 'three';
 import { POLE_PAINT, instanced, propMaterial } from './resortProps.ts';
 import { poleColour, type Placed } from './resortPlacement.ts';
 import { BOX, tableProfile, type SnowFeature } from './snowFeatures.ts';
@@ -226,6 +228,7 @@ export class TrailProps {
     boxes: readonly SnowFeature[],
     ground: TrailPropGround & { deltaAt(x: number, z: number): number },
     country: string,
+    line: readonly CoursePoint[] = [],
   ) {
     this.group.name = 'trail-props';
     const add = (mesh: InstancedMesh, list: readonly Coloured[], shadows: boolean): void => {
@@ -251,6 +254,25 @@ export class TrailProps {
       return g;
     };
 
+    const pennants = descentMarkers(line, ground);
+    if (pennants.length) {
+      const fabric = propMaterial(0xffffff, { snow: false, fadeEndM: 720, key: 'pennants' }, { vertexColors: true, instanceColours: true });
+      fabric.side = DoubleSide;
+      // Backlit nylon transmits daylight. Keep the stripe inks legible on both faces.
+      const lightFabric = fabric.onBeforeCompile.bind(fabric);
+      fabric.onBeforeCompile = (shader, renderer) => {
+        lightFabric(shader, renderer);
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <emissivemap_fragment>',
+          '#include <emissivemap_fragment>\ntotalEmissiveRadiance += 0.38 * diffuseColor.rgb * uSunScale;',
+        );
+      };
+      this.materials.push(fabric);
+      add(instanced('descent-flags', geo(pennantGeometry()), fabric, pennants, (i) => {
+        const scale = pennants[i]?.scale ?? 1;
+        return [scale, scale, scale];
+      }), pennants, true);
+    }
     // Markers: a white-banded pole and a disc on top.
     const markers = trails.flatMap((t) => markerSpots(t, ground, country));
     if (markers.length > 0) {

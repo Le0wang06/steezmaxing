@@ -17,7 +17,16 @@
 import { stingFor } from './landingFeel.ts';
 import type { AirTickKind } from '../ui/airTicker.ts';
 
+import type { SurfaceType } from '../core/interfaces.ts';
+
+// Relative amplitude and spectral centre of the running edge.
+const SNOW_SOUND: Record<SurfaceType, readonly [number, number]> = {
+  packed: [1, 1900], groomed: [0.82, 2300], powder: [1.38, 740],
+  ice: [1.18, 3650], rock: [1.55, 1280],
+};
+
 export interface AudioRiderState {
+  readonly surface?: SurfaceType;
   /** Rider speed, m/s. */
   readonly speed: number;
   readonly mode: 'ground' | 'air' | 'crashed';
@@ -26,7 +35,7 @@ export interface AudioRiderState {
   readonly braking: boolean;
 }
 
-export type Cue = 'land' | 'wipeout' | 'gate' | 'gate-miss' | 'finish' | 'combo' | 'click' | 'countdown';
+export type Cue = 'pop' | 'land' | 'wipeout' | 'gate' | 'gate-miss' | 'finish' | 'combo' | 'click' | 'countdown';
 
 /** Speed at which the layers reach full level, m/s (about 100 km/h). */
 const FULL_SPEED = 27.8;
@@ -164,9 +173,10 @@ export class AudioEngine {
     l.windFilter.frequency.setTargetAtTime(260 + 1500 * v + (air ? 500 : 0), t, 0.2);
     // Edge hiss: only with the board on the snow; turning and braking load the edge.
     const edge = state.mode === 'ground' ? Math.min(1, 0.2 + 0.8 * Math.min(1, state.turn) + (state.braking ? 0.6 : 0)) : 0;
-    const hiss = 0.42 * Math.sqrt(v) * edge;
+    const [gain, tone] = SNOW_SOUND[state.surface ?? 'packed'];
+    const hiss = 0.42 * Math.sqrt(v) * edge * gain;
     l.hissGain.gain.setTargetAtTime(hiss, t, state.mode === 'ground' ? 0.05 : 0.03);
-    l.hissFilter.frequency.setTargetAtTime(1900 + 2600 * v + (state.braking ? -700 : 0), t, 0.08);
+    l.hissFilter.frequency.setTargetAtTime(tone * (1 + 1.25 * v + 0.32 * edge) * (state.braking ? 0.75 : 1), t, 0.08);
   }
 
   /** Plays a one-shot cue. `intensity` (0..1) scales landings and wipeouts. */
@@ -176,6 +186,10 @@ export class AudioEngine {
     const k = Math.min(1, Math.max(0, intensity));
     const t = l.ctx.currentTime + 0.005;
     switch (cue) {
+      case 'pop':
+        this.noiseBurst(t, 0.065, 560, 0.28 + 0.22 * k);
+        this.noiseBurst(t + 0.025, 0.14, 2350, 0.08 + 0.13 * k);
+        break;
       case 'land':
         this.noiseBurst(t, 0.16, 380, 0.35 + 0.5 * k);
         this.drop(t, 95, 42, 0.2, 0.45 + 0.4 * k);

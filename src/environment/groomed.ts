@@ -144,6 +144,7 @@ export function sampleGroomMask(m: GroomMask, x: number, z: number): { dist: num
   return { dist: ((m.data[k] ?? 255) / 255) * GROOM_MAX_DIST_M, dir: 0.5 * Math.atan2(s2, c2) };
 }
 
+let activeMask: GroomMask | null = null;
 let courseLine: ReadonlyArray<{ x: number; z: number }> | null = null;
 let trailLines: readonly GroomLine[] = [];
 
@@ -165,6 +166,7 @@ function rebuildGroom(): void {
   groomUniforms.uGroomOn.value = 0;
   const lines = courseLine ? [{ points: courseLine, halfWidth: GROOM_HALF_WIDTH_M }, ...trailLines] : trailLines;
   const mask = buildGroomMaskFor(lines);
+  activeMask = mask;
   if (!mask) return;
   const tex = new DataTexture(mask.data, mask.width, mask.height, RGBAFormat, UnsignedByteType);
   tex.magFilter = LinearFilter;
@@ -175,4 +177,22 @@ function rebuildGroom(): void {
   groomUniforms.uGroomOrigin.value.set(mask.originX, mask.originZ);
   groomUniforms.uGroomSize.value.set(mask.width * mask.cell, mask.height * mask.cell);
   groomUniforms.uGroomOn.value = 1;
+}
+
+/** Physics reads the same bilinear distance as the GPU, without allocating a sample. */
+export function onCorduroy(x: number, z: number): boolean {
+  const m = activeMask;
+  if (!m) return false;
+  const u = (x - m.originX) / m.cell - 0.5;
+  const v = (z - m.originZ) / m.cell - 0.5;
+  const i = Math.floor(u);
+  const j = Math.floor(v);
+  if (i < 0 || j < 0 || i + 1 >= m.width || j + 1 >= m.height) return false;
+  const a = 4 * (j * m.width + i);
+  const b = a + 4 * m.width;
+  const t = u - i;
+  const s = v - j;
+  const top = (m.data[a] ?? 255) * (1 - t) + (m.data[a + 4] ?? 255) * t;
+  const bottom = (m.data[b] ?? 255) * (1 - t) + (m.data[b + 4] ?? 255) * t;
+  return (top * (1 - s) + bottom * s) * GROOM_MAX_DIST_M < GROOM_HALF_WIDTH_M * 255;
 }

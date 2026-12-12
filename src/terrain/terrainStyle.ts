@@ -137,8 +137,8 @@ float stzRib = 0.5;
   float fw = length(fwidth(wp));
   float up = stzN.y;
   vec2 fl = stzN.xz / max(length(stzN.xz), 1e-4);
-  // Flutes on snow steeper than about 28 degrees, full from about 38; never on the groomed course.
-  float steep = smoothstep(0.88, 0.79, up) * stzSnow * (1.0 - stzGroom);
+  // Flutes on snow steeper than about 20 degrees, full from about 39; never on the groomed course.
+  float steep = (1.0 - smoothstep(0.78, 0.94, up)) * stzSnow * (1.0 - stzGroom);
   if (steep > 0.0 && d < 9000.0) {
     // The fine set comes in past the rider's surroundings: up close, normals that the ridden surface does not
     // follow read as folds under the board.
@@ -147,6 +147,10 @@ float stzRib = 0.5;
     float w2 = steep * (1.0 - smoothstep(${f(FLUTES.wideSpacingM * 0.1)}, ${f(FLUTES.wideSpacingM * 0.28)}, fw));
     if (w2 > 0.0) stzFluteG += stzFlutes(wp + 113.0, fl, ${f(FLUTES.wideSpacingM)}, ${f(FLUTES.lengthM * 2.5)}, ${f(FLUTES.wideSlope)}).yz * w2;
   }
+  // Blue occlusion in the troughs of wind-scoured snow. Reuse the
+  // filtered flute gradient so the tint follows relief across mip levels.
+  float hollow = smoothstep(0.025, 0.40, length(stzFluteG));
+  diffuseColor.rgb *= mix(vec3(1.0), vec3(0.78, 0.85, 0.95), hollow);
   // Ribs and gullies down steep rock faces, the way a face seen across a valley is ribbed.
   if (stzRockAmt > 0.001 && d < 12000.0) {
     float r1 = 1.0 - smoothstep(${f(RIBS.spacingM * 0.1)}, ${f(RIBS.spacingM * 0.28)}, fw);
@@ -242,7 +246,7 @@ const STYLE_NORMAL_GLSL = /* glsl */ `
   float rip = stzSnow * (1.0 - 0.9 * stzGroom) * (1.0 - smoothstep(50.0, 130.0, d));
   if (rip > 0.0) {
     // In patches tens of metres across, crests wandering a little.
-    rip *= smoothstep(0.4, 0.6, stz_noise(wp * 0.03 + 13.0));
+    rip *= 0.23 + 0.77 * smoothstep(0.32, 0.66, stz_noise(wp * 0.03 + 13.0));
     vec2 wd = vec2(${f(WIND_DIR[0])}, ${f(WIND_DIR[1])});
     float along = dot(wp, wd);
     float across = dot(wp, vec2(-wd.y, wd.x));
@@ -251,7 +255,11 @@ const STYLE_NORMAL_GLSL = /* glsl */ `
     rip *= 0.35 + 0.65 * stz_noise(vec2(across * 0.12, along * 0.25) + 41.0);
     // Each set only where a wave spans several pixels, so distant ripples never alias into pinstripes.
     float wn = rip * (1.0 - smoothstep(${f(RIPPLES.nearM * 0.06)}, ${f(RIPPLES.nearM * 0.15)}, fw));
-    if (wn > 0.0) g += wd * stzRipple(fract(along / ${f(RIPPLES.nearM)} + warp * 2.5)).y * ${f(RIPPLES.height)} * wn;
+    if (wn > 0.0) {
+      vec2 ripple = stzRipple(fract(along / ${f(RIPPLES.nearM)} + warp * 2.5));
+      g += wd * ripple.y * ${f(RIPPLES.height)} * wn;
+      diffuseColor.rgb *= 1.0 - vec3(0.18, 0.12, 0.06) * (1.0 - ripple.x) * wn;
+    }
     float wm = rip * (1.0 - smoothstep(${f(RIPPLES.midM * 0.06)}, ${f(RIPPLES.midM * 0.15)}, fw));
     if (wm > 0.0) g += wd * stzRipple(fract(along / ${f(RIPPLES.midM)} + warp * 1.4 + 0.37)).y * ${f(RIPPLES.height)} * wm;
   }

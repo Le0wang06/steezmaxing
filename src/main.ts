@@ -301,6 +301,7 @@ async function startRide(target: RideTarget, mode: RunMode = chosenMode()): Prom
     // The first run is in the menu's discipline; a later pick swaps model, physics and tracks at a restart.
     game = new Game(world, spot, start, hud, controls, autopilot, rider, discipline);
     const course = mode === 'race' ? layCourse(start.fallLine.points, spot) : null;
+    game.camera.freeride = !course;
     // The jumps on the course are part of the ground the rider rides; the session draws them as snow.
     const kickers = course ? placeKickers(course, spot.terrain.near, { blocked: (x, z, r) => spot.treeIndex.hits(x, z, r) }) : null;
     game.sim.setKickers(kickers);

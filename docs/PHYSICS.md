@@ -50,7 +50,7 @@ Each row: what the physics does, the number, the source, and the unit test that 
 
 ### Snow conditions
 
-The snow under the rider comes from the terrain through the `TerrainProvider` contract (`getSurfaceType`, `src/core/interfaces.ts`). `GameSim.setSurfaces(map)` sets the map; until the terrain paints surfaces it is `'packed'` everywhere. The rider's `surface` field holds the snow under the last ground contact.
+The snow under the rider comes from the terrain through the `TerrainProvider` contract (`getSurfaceType`, `src/core/interfaces.ts`). The browser connects `GameSim.setSurfaces(map)` to the same bilinear trail mask used by the terrain shader. Off the groomed lines, the local slope and wind loading determine rock, ice, powder or packed snow. Standalone simulations default to packed snow unless given a map. The rider's `surface` field holds the snow under the last ground contact.
 
 | Surface | Ski friction (board x 1.11) | Grip | Source |
 | --- | --- | --- | --- |

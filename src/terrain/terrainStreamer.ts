@@ -965,7 +965,7 @@ export class TerrainStreamer {
       contains: (px: number, pz: number, margin: number) => near.contains(px, pz, margin),
       deltaAt: (px: number, pz: number) => boxes.reduce((sum, f) => sum + featureDelta(f, px, pz), 0),
     };
-    this.trailProps = new TrailProps(net.trails, net.park.jumps.map((j) => ({ feature: j.feature, size: j.size })), boxes, ground, m?.country ?? '');
+    this.trailProps = new TrailProps(net.trails, net.park.jumps.map((j) => ({ feature: j.feature, size: j.size })), boxes, ground, m?.country ?? '', bench ? [] : race);
     this.group.add(this.trailProps.group);
     this.stats.runSigns = this.trailProps.signs.map((sg) => ({ name: sg.name, cls: sg.cls, x: sg.x, z: sg.z, yaw: sg.yaw }));
     this.resortSunDirty = true;
@@ -1665,7 +1665,7 @@ function sharedIndex(): BufferAttribute {
 }
 
 /** Metres around each starter feature kept free of near rocks. */
-const STARTER_ROCK_CLEAR_M = 6;
+const STARTER_ROCK_CLEAR_M = 24;
 
 /** True when some quarter has rocks big enough to draw far away. */
 function hasFarRocks(farCounts: Int32Array): boolean {

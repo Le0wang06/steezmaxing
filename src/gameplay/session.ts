@@ -165,6 +165,7 @@ export class Session {
       {
         speed: speedOf(r),
         mode: r.mode,
+        surface: r.surface,
         turn: Math.min(1, Math.abs(r.lean) / 0.6),
         braking: this.lastInput.brake,
       },
@@ -236,6 +237,7 @@ export class Session {
       }
     }
     for (const e of events) {
+      if (e.type === 'takeoff' && (e.ollie || e.pumped)) audio.play('pop', e.charge);
       if (e.type === 'takeoff') this.kickerAir = game.sim.kickers.takeoffAt(r.pos.x, r.pos.z) !== null;
       if (e.type === 'land') {
         // A clean landing off a kicker takes a little off the time.

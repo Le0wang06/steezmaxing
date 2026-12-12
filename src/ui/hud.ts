@@ -69,7 +69,8 @@ const POPUP = /^(PERFECT|CLEAN|SKETCHY) · (.+) (\+[\d,]+) · STYLE (×[\d.]+)$/
 
 /** Splits a popup line into its parts, or null for any other text (crashes, ground tricks, notices). */
 export function parsePopup(text: string): PopupParts | null {
-  const m = POPUP.exec(text);
+  // The board already renders the NEW badge separately.
+  const m = POPUP.exec(text.replace(/ · NEW$/, ''));
   if (!m) return null;
   return { grade: m[1] ?? '', name: m[2] ?? '', points: m[3] ?? '', style: m[4] ?? '' };
 }

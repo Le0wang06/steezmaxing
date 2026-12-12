@@ -950,3 +950,54 @@ describe('scoring', () => {
     expect(grabbed?.isNew).toBe(true);
   });
 });
+
+describe('linked turns and banked touchdowns', () => {
+  it('opens a tucked board into a strong arc at speed without scrubbing the run or changing switch steering', () => {
+    const slope = plane(Math.atan(0.5) / DEG, 1000);
+    for (const heading of [0, Math.PI]) {
+      const rider = createRider(0, 1000, 0, heading);
+      rider.vel.x = 25 * 2 / Math.sqrt(5);
+      rider.vel.y = -25 / Math.sqrt(5);
+      run(rider, slope, 1, { ...NONE, steer: 1, tuck: true });
+      expect(rider.pos.z).toBeGreaterThan(4.5);
+      expect(speedOf(rider)).toBeGreaterThan(25);
+      expect(rider.skid).toBeLessThan(0.05);
+      expect(rider.stance).toBe(heading === 0 ? 1 : -1);
+      run(rider, slope, 1.5, { ...NONE, steer: -1, tuck: true });
+      expect(rider.vel.z).toBeLessThan(0);
+      expect(rider.mode).toBe('ground');
+    }
+  });
+
+  it('rolls through flat before pivoting the other way at low speed', () => {
+    const rider = createRider(0, 1000, 0, 0);
+    rider.vel.x = 2;
+    const slope = plane(0, 1000);
+    run(rider, slope, 0.2, { ...NONE, steer: 1 });
+    const heading = rider.heading;
+    run(rider, slope, DT, { ...NONE, steer: -1 });
+    expect(rider.heading).toBeGreaterThanOrEqual(heading);
+    run(rider, slope, 0.4, { ...NONE, steer: -1 });
+    expect(rider.heading).toBeLessThan(heading);
+  });
+
+  it('spots the projected direction across a bank without crediting a spin or helping manual landings', () => {
+    const slope = plane(Math.atan(0.5) / DEG, 1000);
+    for (const assist of ['auto', 'assisted', 'manual'] as const) {
+      const rider = createRider(0, 1005, 0, Math.PI / 2);
+      rider.mode = 'air';
+      rider.vel.z = 11;
+      rider.assist = assist;
+      const events: RiderEvent[] = [];
+      for (let i = 0; i < 150 && rider.mode === 'air'; i++) {
+        const heading = rider.heading;
+        run(rider, slope, DT, { ...NONE, assist }, events);
+        expect(Math.abs(rider.heading - heading)).toBeLessThan(0.02);
+      }
+      const land = events.find((event) => event.type === 'land');
+      expect(land).toMatchObject({ clean: assist !== 'manual', spinDeg: 0 });
+      if (assist === 'manual') expect(land?.offsetDeg).toBeGreaterThan(19);
+      else expect(land?.offsetDeg).toBeLessThan(1);
+    }
+  });
+});

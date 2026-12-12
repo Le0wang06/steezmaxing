@@ -972,8 +972,42 @@ export function fallLineFrom(ground: StarterGround, x: number, z: number, headin
   return out;
 }
 
+/** Screen the starter kickers against the actual fall line before adding them.
+ * A passive launch along the lip tangent, with no ollie or spin. Speeds are
+ * along the board. Check for an early knuckle, hard impact or blocked exit. */
+export function starterFlightClear(ground: StarterGround, site: StarterSite, f: SnowFeature): boolean {
+  const ramp = f.len * FEATURE.kickerLipAt;
+  const x = f.x + (ramp - f.len / 2) * f.dirX;
+  const z = f.z + (ramp - f.len / 2) * f.dirZ;
+  const at = (s: number) => ground.heightAt(x + f.dirX * s, z + f.dirZ * s);
+  const lip = at(0) + f.height;
+  const grade = at(0.5) - at(-0.5) + 2 * f.height / ramp;
+  for (const speed of [14, 20, 26]) {
+    const vx = speed / Math.hypot(1, grade);
+    let landed = false;
+    for (let d = 1; d <= 100; d++) {
+      const px = x + f.dirX * d;
+      const pz = z + f.dirZ * d;
+      if (!ground.contains(px, pz, 3)) return false;
+      const t = d / vx;
+      const y = lip + grade * d - 4.905 * t * t;
+      if (y > at(d) + featureDelta(f, px, pz)) continue;
+      const slope = (at(d + 2) - at(d - 2)) / 4;
+      const impact = (9.81 * t + vx * (slope - grade)) / Math.hypot(1, slope);
+      if (t < 0.45 || slope > -0.07 || slope < -1.15 || impact > 13) return false;
+      for (let s = -3; s <= 12; s += 3) {
+        if (site.treeAt(px + f.dirX * s, pz + f.dirZ * s, 2.5)) return false;
+      }
+      landed = true;
+      break;
+    }
+    if (!landed) return false;
+  }
+  return true;
+}
+
 /** The feature of one starter slot at a point on the line, or null where the ground does not suit it. */
-function starterAt(ground: FeatureGround, site: StarterSite, slot: (typeof STARTER_PLAN)[number], x: number, z: number, dirX: number, dirZ: number, seed: number): SnowFeature | null {
+function starterAt(ground: StarterGround, site: StarterSite, slot: (typeof STARTER_PLAN)[number], x: number, z: number, dirX: number, dirZ: number, seed: number): SnowFeature | null {
   const before = meanSlopeDeg(ground, x, z, dirX, dirZ, -20, 0);
   const after = meanSlopeDeg(ground, x, z, dirX, dirZ, 6, 30);
   // Not on a side hill: the ground across within a few degrees of level.
@@ -994,6 +1028,7 @@ function starterAt(ground: FeatureGround, site: StarterSite, slot: (typeof START
   } else {
     f = { kind: 'roller', x, z, dirX, dirZ, len: slot.size === 0 ? 16 : 22, halfWidth: slot.size === 0 ? 12 : 15, height: slot.size === 0 ? 1.1 : 1.6, seed };
   }
+  if (f.kind === 'kicker' && !starterFlightClear(ground, site, f)) return null;
   // No trunk on it or just beside it.
   const r = featureReach(f);
   for (let a = -r; a <= r; a += 3) {

@@ -15,6 +15,7 @@ import {
   packFeatures,
   placeFeatures,
   placeStarterFeatures,
+  starterFlightClear,
   profileAlong,
   unpackFeatures,
   type SnowFeature,
@@ -214,6 +215,15 @@ describe('feature meshes', () => {
 describe('the free-ride starter line', () => {
   const ground = slope(24, 6);
   const noTrees = { treeAt: () => false };
+
+  it('checks the flight beyond the lip, including the fast run-out', () => {
+    const f = feature('kicker', { len: 7 / FEATURE.kickerLipAt, height: 1.3 });
+    expect(starterFlightClear(ground, noTrees, f)).toBe(true);
+    expect(starterFlightClear(ground, { treeAt: (x) => x > 45 }, f)).toBe(false);
+    expect(starterFlightClear({ ...ground, contains: x => x < 30 }, noTrees, f)).toBe(false);
+    const wall = { ...ground, heightAt: (x: number, z: number) => ground.heightAt(x, z) + Math.max(0, x - 10) };
+    expect(starterFlightClear(wall, noTrees, f)).toBe(false);
+  });
 
   it('follows the fall line', () => {
     const line = fallLineFrom(ground, -1000, 0, 0.3, 600);

@@ -296,6 +296,8 @@ uniform sampler2D uTrail;
 uniform vec2 uTrailOrigin;
 uniform float uTrailSize;
 uniform float uTrailOn;
+#endif
+#ifdef STZ_TILE
 uniform sampler2D uGroom;
 uniform vec2 uGroomOrigin;
 uniform vec2 uGroomSize;
@@ -366,7 +368,7 @@ void stzDirectSnow(const in IncidentLight directLight, const in vec3 geometryPos
   float corridor = 0.0;
   float groomDist = 1e4;
   stzGroomDir = vec2(1.0, 0.0);
-#ifdef STZ_TRAILS
+#ifdef STZ_TILE
   if (uGroomOn > 0.5) {
     vec2 guv = (wp - uGroomOrigin) / uGroomSize;
     if (guv.x > 0.0 && guv.y > 0.0 && guv.x < 1.0 && guv.y < 1.0) {
@@ -461,14 +463,21 @@ void stzDirectSnow(const in IncidentLight directLight, const in vec3 geometryPos
   // Ground under trees seen up close is shaded by them.
   stzAo *= 1.0 - 0.35 * stzCanopy * (1.0 - canopyShow);
   stzGroom = 0.0;
-#ifdef STZ_TRAILS
+#ifdef STZ_TILE
   if (groomDist < 1e3) {
-    // The groomed edge wanders a little, as a machine's passes do.
-    float edge = ${GROOM_HALF_WIDTH_M.toFixed(1)} + (stz_noise(wp * 0.045) - 0.5) * 5.0;
+    // Centre the transition on the physical edge.
+    float edge = ${GROOM_HALF_WIDTH_M.toFixed(1)} + 0.7;
     stzGroom = (1.0 - smoothstep(edge - 2.0, edge + 0.6, groomDist)) * stzSnow * (1.0 - smoothstep(600.0, 1500.0, dist));
     // Groomed snow is packed: a touch brighter and smoother than the wind-worked snow beside it.
-    diffuseColor.rgb *= mix(1.0, 1.02, stzGroom);
+    // Compressed seams between machine passes, with a cool shoulder.
+    float seam = abs(fract(groomDist / 4.2 + 0.5) - 0.5);
+    float track = (1.0 - smoothstep(0.0, 0.075, seam)) * (1.0 - smoothstep(16.0, 58.0, dist));
+    float rim = smoothstep(edge - 3.0, edge, groomDist) * (1.0 - smoothstep(edge, edge + 2.0, groomDist));
+    diffuseColor.rgb *= mix(vec3(1.0), vec3(0.97, 1.01, 1.055) - 0.095 * track, stzGroom);
+    diffuseColor.rgb *= 1.0 - vec3(0.19, 0.12, 0.06) * rim * stzSnow;
   }
+#endif
+#ifdef STZ_TRAILS
   // Tracks: a pressed groove with a darker, bluer floor and small berms, as a normal perturbation.
   if (uTrailOn > 0.5) {
     vec2 tuv = (vStzWorldPos.xz - uTrailOrigin) / uTrailSize;
@@ -492,17 +501,19 @@ void stzDirectSnow(const in IncidentLight directLight, const in vec3 geometryPos
     }
   }
 #endif
-  stzIce = 0.0;
-#ifndef STZ_LOW
+  // Same metre-space wind field as terrain/surface.ts. Keep the tint at low quality.
+  float load = 0.56 * sin(0.041 * wp.x + 0.022 * wp.y) + 0.29 * sin(0.065 * wp.y - 0.019 * wp.x)
+             + 0.15 * sin(0.122 * wp.x - 0.082 * wp.y);
+  float loose = stzSnow * (1.0 - stzGroom) * (1.0 - smoothstep(350.0, 1000.0, dist));
+  diffuseColor.rgb *= 1.0 + vec3(0.095, 0.065, 0.04) * smoothstep(0.28, 0.58, load) * loose;
   // Wind-polished patches: where the wind scours the snow to a hard, glazed crust, on slopes steeper than
   // about 15 degrees, in patches tens of metres across. A little greyer and bluer than loose snow, and
   // much smoother (SNOW_ROUGHNESS), so they shine when the view looks towards the sun.
-  float icyField = stz_noise(wp * 0.017 + 41.0) * 0.65 + stz_noise(wp * 0.071 + 9.0) * 0.35;
+  float icyField = -load;
   // Soft-edged and gone by a kilometre: with a deep blue sky overhead, hard-edged glazed patches mirrored it
   // and read from afar as dark blue ovals on the snow.
-  stzIce = smoothstep(0.58, 0.78, icyField) * 0.7 * (1.0 - smoothstep(0.88, 0.965, up)) * stzSnow * (1.0 - stzGroom) * (1.0 - smoothstep(350.0, 1000.0, dist));
-  diffuseColor.rgb *= mix(vec3(1.0), vec3(0.87, 0.91, 0.97), stzIce);
-#endif
+  stzIce = smoothstep(0.54, 0.80, icyField) * (1.0 - smoothstep(0.90, 0.96, up)) * loose;
+  diffuseColor.rgb *= mix(vec3(1.0), vec3(0.68, 0.83, 0.96), stzIce);
 }`,
       )
       .replace(

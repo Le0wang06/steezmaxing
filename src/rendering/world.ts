@@ -245,6 +245,9 @@ export class World {
     const t = table.sunTransmittance;
     const tl = Math.max(1e-6, Math.max(t[0], t[1], t[2]));
     this.sun.color.setRGB(...sunLightColour(t));
+    // Low alpine sun against the cool sky fill.
+    this.sun.color.g *= 0.91;
+    this.sun.color.b *= 0.79;
     this.sunBase = SUN_INTENSITY * tl * SKY_SCALE;
     const a = table.ambient;
     const al = Math.max(1e-6, Math.max(a[0], a[1], a[2]));

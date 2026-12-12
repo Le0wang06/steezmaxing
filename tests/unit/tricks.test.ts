@@ -19,6 +19,15 @@ class MemoryStorage {
 }
 
 describe('trick names and points', () => {
+  it('rewards carrying speed out of a clean landing without boosting a skid', () => {
+    const event = land({ spinDeg: 360 });
+    const trick = nameTrick(event, { discipline: 'snowboard', takeoffStance: 1 });
+    const points = (retained: number, clean = true) => scoreTrick({ ...event, retained, clean }, trick).points;
+    expect(points(1)).toBeGreaterThan(points(0.97));
+    expect(points(0.97)).toBeGreaterThan(points(0.9));
+    expect(points(1, false)).toBe(points(0.9, false));
+  });
+
   it.each(TRICK_CASES.map((c) => [c.discipline, c.stance < 0 ? 'switch' : 'natural', c.name, c] as const))(
     '%s, %s take-off: %s',
     (_discipline, _stance, _name, c) => {
@@ -155,7 +164,7 @@ describe('ghost tapes with pitch', () => {
   });
 
   it('saves and loads a pitch tape, and drops tapes from physics version 4', () => {
-    expect(PHYSICS_VERSION).toBe(7);
+    expect(PHYSICS_VERSION).toBe(8);
     const storage = new MemoryStorage();
     const tape = new InputTape();
     tape.record({ steer: 0, tuck: false, brake: false, jump: false, pitch: -0.5 });

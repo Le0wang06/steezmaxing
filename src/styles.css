@@ -2209,3 +2209,66 @@ body[data-touch='true'] .hud-earn {
 .segmented-3 {
   grid-template-columns: repeat(3, 1fr);
 }
+
+/* The fall line and the board stay unobstructed. Keep coaching at the edge. */
+@media (min-width: 850px) and (min-height: 500px) {
+  body:not([data-touch='true']) .hud-trick-hints {
+    left: auto;
+    right: 24px;
+    bottom: 24px;
+    transform: none;
+    flex-direction: column;
+    align-items: end;
+    max-width: 38vw;
+  }
+  body:not([data-touch='true']) .hud-trick-hints .trick-hint:not(.learned) ~ .trick-hint:not(.learned) ~ .trick-hint {
+    display: none;
+  }
+  body:not([data-touch='true']) .hud-hints {
+    left: 24px;
+    bottom: 104px;
+    transform: none;
+    flex-direction: column;
+    align-items: start;
+    gap: 5px;
+  }
+  .hud .hud-callouts {
+    top: 5%;
+    max-width: 52vw;
+  }
+  .hud .callout-text { font-size: clamp(18px, 2vw, 30px); }
+  .hud .callout-word { font-size: clamp(22px, 2.2vw, 36px); }
+  .hud .callout-detail { font-size: 12px; text-align: center; }
+  .hud .callout[data-grade] { padding: 4px; }
+  .hud .callout:not(:first-child) { display: none; }
+  .hud .callout[data-grade] .callout-detail { display: none; }
+  .hud .callout-text { max-width: 50vw; }
+  .hud .callout[data-grade] .callout-text { font-style: italic; }
+  .hud .hud-session, .hud .hud-chain { font-weight: 700; }
+  body:not([data-touch='true']) .hud-trick-hints .trick-hint { white-space: normal; }
+  .hud .hud-speed, .hud .hud-score, .hud[data-mode='free'] .hud-clock {
+    background: none;
+    box-shadow: none;
+    border: none;
+    backdrop-filter: none;
+    text-shadow: 0 2px 3px #101e34, 0 2px 14px #101e34;
+  }
+  .hud::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: radial-gradient(ellipse 29% 32% at top left, #102139a8, transparent),
+      radial-gradient(ellipse 29% 38% at top right, #102139ba, transparent),
+      radial-gradient(ellipse 24% 26% at bottom left, #102139aa, transparent);
+  }
+  .hud .hud-speed-value, .hud .hud-score-value {
+    font-weight: 900;
+    font-style: italic;
+    letter-spacing: -0.055em;
+    font-size: clamp(34px, 3.6vw, 58px);
+  }
+  .hud .hud-speed-value { font-size: clamp(48px, 5vw, 84px); }
+  .hud .hud-label, .hud .hud-unit, .hud .hud-session { color: var(--ink); }
+  .hud[data-mode='free'] .hud-time { font-size: 22px; }
+}

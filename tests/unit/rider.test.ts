@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Quaternion, Vector3 } from 'three';
 import { RiderAnimator, STANCE } from '../../src/character/animator.ts';
+import { MotionPlayer } from '../../src/character/motionScripts.ts';
 import { KneeSpring, MOTION } from '../../src/character/animatorCore.ts';
 import { ClothSwing, HEM_SPRING, HOOD_SPRING } from '../../src/character/clothSwing.ts';
 import { blendPoses, POSE_NAMES, POSES, zeroWeights } from '../../src/character/poses.ts';
@@ -166,6 +167,28 @@ describe('leg IK on the real skeleton', () => {
     expect(frames).toBeGreaterThan(600);
     expect([...modes].sort()).toEqual(['air', 'crashed', 'ground']);
     expect(worst, worstAt).toBeLessThan(0.01);
+  });
+
+  it('pulls the rear wrist to the toe edge during a short ollie indy', async () => {
+    const { body, bones } = await loadRiderFixture();
+    const rig = new Rig(bones);
+    const anim = new RiderAnimator(rig, buildRider(slimBody(body, jointPositions(rig.bindP))).soles);
+    const player = new MotionPlayer('ollieGrab');
+    const normal = new Vector3();
+    const wrist = rig.index('hand_r');
+    let frames = 0;
+    while (player.t < 2.3) {
+      const s = player.advance(1 / 60);
+      normal.set(s.normal.x, s.normal.y, s.normal.z);
+      anim.update(s, normal, 1 / 60, player.ground, player.timeToLand);
+      if (s.grab !== 'indy') continue;
+      bones[0]?.updateMatrixWorld(true);
+      const edge = new Vector3(-0.04, 0, STANCE.waistHalf).applyQuaternion(anim.boardQ).add(anim.boardPos);
+      const distance = boneWorld(bones[wrist] as never).distanceTo(edge);
+      // The wrist sits a hand width back from where the fingers touch the board.
+      if (distance < 0.12) frames++;
+    }
+    expect(frames).toBeGreaterThanOrEqual(4);
   });
 
   it('a standing rider at rest keeps the feet on the bindings and the pelvis above them', async () => {

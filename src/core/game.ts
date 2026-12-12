@@ -11,6 +11,8 @@ import type { Heightmap } from '../terrain/heightmap.ts';
 import type { StartSpot } from '../geospatial/startPoint.ts';
 import type { Hud } from '../ui/hud.ts';
 import { Autopilot, timeToLand } from '../physics/autopilot.ts';
+import { onCorduroy } from '../environment/groomed.ts';
+import { ungroomedSurface } from '../terrain/surface.ts';
 import { ChaseCamera } from '../camera/camera.ts';
 import { initialDiscipline, onDisciplineChange, playable, type Discipline } from './discipline.ts';
 import type { FrameView } from './interfaces.ts';
@@ -342,6 +344,11 @@ export class Game {
     this.input = input;
     this.homeNear = spot.terrain.near;
     this.sim = new GameSim(spot.terrain.near, start, spot.treeIndex);
+    const contact = { x: 0, y: 1, z: 0 };
+    this.sim.setSurfaces((x, z) => {
+      if (onCorduroy(x, z)) return 'groomed';
+      return ungroomedSurface(x, z, this.sim.near.normalAt(x, z, contact).y);
+    });
     this.view = new RiderFrame(this.sim.rider);
     this.autopilot = autopilot ? new Autopilot() : null;
     // The autopilot plans its speeds with the same physics tuning the sim rides on.

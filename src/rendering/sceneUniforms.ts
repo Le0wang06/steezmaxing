@@ -33,7 +33,7 @@ export const sceneUniforms = {
    * distance read as hard as the foreground; this lifts it about a tenth of the way to the sky's colour,
    * the near snow (tens of metres) barely at all. Scaled by uFog.w with the fog.
    */
-  uMidHaze: { value: new Vector2(0.2, 450) },
+  uMidHaze: { value: new Vector2(0.32, 560) },
   /**
    * Extra saturation of the haze (the aerial in-scatter and the low sky), for the path with no grade
    * pass (low), which has no blue lift after tone mapping (post.ts BLUE_LIFT): without it the distance and the

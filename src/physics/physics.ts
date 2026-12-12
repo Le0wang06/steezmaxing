@@ -119,6 +119,8 @@ export type RiderEvent =
        * The physics always sets it; optional so events built elsewhere (tests, replays) stay valid.
        */
       hard?: boolean;
+      /** Fraction of slope-tangent momentum carried through contact. */
+      retained?: number;
       /**
        * Phase 2 tricks contract. Signed flip (the body's somersault, + = front) rounded to the nearest 180 degrees,
        * signed roll (the cartwheel: on a board + = tamedog, - = wildcat; on skis + = to the right) the same way,
@@ -1497,7 +1499,13 @@ function stepGround(
   // A tuck holds a lower edge; while charging an ollie, steering winds up a spin instead.
   // A snowplough holds the skis' inside edges against each other: no carve.
   // Under a trick assist the steer held while charging is a spin wind-up, not a turn: it barely edges the board.
-  const edgeScale = (input.tuck ? 0.6 : 1) * (input.jump || s.popHold > 0 ? (input.assist !== undefined ? 0.08 : 0.25) : 1);
+  // Open the tuck into a stronger carve at speed. Keep the shallow edge for fine
+  // steering and on ice, where a deeper edge would just overload the snow.
+  const charging = input.jump || s.popHold > 0;
+  const drive = input.tuck && !charging && p.discipline === 'snowboard'
+    ? smoothstep(9, 24, speed) * smoothstep(0.35, 1, Math.abs(steer)) * smoothstep(0.45, 0.95, grip)
+    : 0;
+  const edgeScale = (input.tuck ? 0.6 + 0.265 * drive : 1) * (charging ? (input.assist !== undefined ? 0.08 : 0.25) : 1);
   // Press: the pitch on the snow shifts the weight onto the nose (+) or the tail (-). On a pressed end the edge
   // barely holds, so the board runs straight, and a steer pivots it round that end instead of carving: a butter.
   // A press begun while an ollie charges only picks the end the pop comes off.
@@ -1549,7 +1557,12 @@ function stepGround(
   } else {
     // Pivot steering at walking pace, where the sidecut alone barely turns the board.
     const pivot = steer * p.pivotRate * (1 - smoothstep(p.pivotFadeStart, p.pivotFadeEnd, speed));
-    yawRate += pivot * edgeScale;
+    // At walking pace a pivot still needs weight on the new edge. Avoid
+    // reversing the nose instantly while the feet are rolling through flat.
+    const pressure = p.discipline === 'snowboard' && !braking && !charging
+      ? smoothstep(0, 0.22, s.edge * s.stance * Math.sign(steer))
+      : 1;
+    yawRate += pivot * edgeScale * pressure;
   }
   // A steered snowplough turns slowly, by weighting one ski, at any speed.
   if (ploughing) yawRate += steer * s.stance * p.ploughTurn * s.plough;
@@ -1563,14 +1576,17 @@ function stepGround(
     const sign = Math.sign(vsNow * vf) || 1;
     yawRate += sign * p.alignRate * (slipNow - p.maxSkidSlip);
   }
+  if (braking || buttering) s.landSnap = 0;
   if (s.landSnap > 0) {
-    // A clean landing: the board snaps onto the travel line (forwards or switch, whichever is nearer), the last of
-    // it on the step the snap ends.
+    // Let the legs finish a clean alignment as they compress. The fraction
+    // remaining follows smoothstep, so neither endpoint kicks the nose.
     if (speed > 1) {
       const off = wrapAngle(2 * (Math.atan2(vz, vx) - s.heading)) / 2;
-      yawRate += off / Math.max(dt, s.landSnap);
+      const remaining = smoothstep(0, PHYS.landSnapS, s.landSnap);
+      const next = smoothstep(0, PHYS.landSnapS, s.landSnap - dt);
+      yawRate += (off / dt) * (1 - next / remaining);
     }
-    s.landSnap = Math.max(0, s.landSnap - dt);
+    s.landSnap = s.landSnap > dt + 1e-9 ? s.landSnap - dt : 0;
   }
   s.heading += yawRate * dt;
   groundTrickStep(s, trickOn, yawRate, vx, vz, dt, events, t);
@@ -2159,7 +2175,7 @@ function stepAir(
   // The rotation this step: the raw momentum model, or the trick assist's plan (docs/PHYSICS.md, "Trick control").
   const spinBefore = s.spinRate;
   const flipBefore = s.flipRate;
-  if (s.assist !== null) assistedAir(s, steer, pitch, input, toLand, dt, t);
+  if (s.assist !== null) assistedAir(s, steer, pitch, input, toLand, dt, t, ground);
   else rawAir(s, steer, pitch, pushing, spinGain0, flipGain0, input, toLand, dt, p, t);
   // Style: with no plan (Manual, the raw model) every change of rate in the air is a correction; Auto and Assisted
   // count their corrections in assistedAir.
@@ -2342,6 +2358,7 @@ function stepAir(
     grab,
     grabTime,
     impact,
+    retained: keep,
     hard,
     flipDeg,
     rollDeg,
@@ -2574,7 +2591,7 @@ function targetCut(before: number, after: number): number {
  * Manual has no targets in the air: the steer and pitch turn the rate directly. Then the landing magnetism (Auto and
  * Assisted) eases the last degrees, and re-aims the plan at the landable angle it eases onto so the two never fight.
  */
-function assistedAir(s: RiderState, steer: number, pitch: number, input: RiderInput, toLand: number, dt: number, t: Tuning): void {
+function assistedAir(s: RiderState, steer: number, pitch: number, input: RiderInput, toLand: number, dt: number, t: Tuning, ground: Ground): void {
   const mode = s.assist ?? 'assisted';
   const time = Math.max(dt, toLand);
   const steerDir = Math.abs(steer) > TRICK.intentMin ? Math.sign(steer) : 0;
@@ -2697,7 +2714,20 @@ function assistedAir(s: RiderState, steer: number, pitch: number, input: RiderIn
       // travel line is the spin in tier space (spin + spinAlign), to a half turn, so a plan's end can stand in for it.
       const spinAngle = s.spin + s.spinAlign;
       const spinEnd = plannedEnd(spinAngle, s.spinRate, s.spinTarget, checkSpin, toLand, aSpin, trim, PHYS.spinRate);
-      const off = wrapAngle(2 * (s.heading - s.shifty + (spinEnd - spinAngle) - Math.atan2(s.vel.z, s.vel.x))) / 2;
+      // A bank redirects the flight velocity when the legs absorb its normal
+      // component. Spot that projected travel line, not the airborne bearing.
+      // Aim the feet independently so this adjustment never earns extra spin.
+      const travel = Math.atan2(s.vel.z, s.vel.x);
+      const n = ground.normalAt(s.pos.x + s.vel.x * time, s.pos.z + s.vel.z * time, scratchAhead);
+      const impact = Math.max(0, PHYS.gravity * time * n.y - dot(s.vel, n));
+      const tx = s.vel.x + n.x * impact;
+      const tz = s.vel.z + n.z * impact;
+      const bank = Math.hypot(tx, tz) > 1 ? wrapAngle(Math.atan2(tz, tx) - travel) : 0;
+      const aim = Math.max(-0.42, Math.min(0.42, bank)) * smoothstep(0, TRICK.magnetS, TRICK.magnetS - time);
+      const feet = wrapAngle(2 * (s.heading - s.shifty - spinAngle - travel)) / 2;
+      const adjust = moveTowards(feet, aim, 1.65, dt) - feet;
+      s.heading += adjust;
+      const off = wrapAngle(2 * spinEnd) / 2;
       if (Math.abs(off) <= magnet + MAGNET_SLACK) {
         const e = Math.sign(off) * Math.min(Math.max(0, Math.abs(off) - deadband), most);
         s.heading -= e;

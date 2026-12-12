@@ -43,7 +43,15 @@ function dyeLines(k: Kicker): number[] {
 /** The dye colour (as a factor on the snow colour) at (u, v), or null for plain snow. */
 function dyeAt(k: Kicker, lines: readonly number[], u: number, v: number): Color | null {
   const p = k.bigAir;
-  if (!p) return null;
+  if (!p) {
+    // The same cobalt dye used in the park marks the takeoff edge on small
+    // jumps. Two narrow approach stripes converge toward the flat of the lip.
+    const toLip = k.rampLen - u;
+    if (toLip <= 0) return null;
+    if (toLip <= 0.62) return DYE;
+    const edge = k.halfWidth * (0.45 + 0.28 * toLip / k.rampLen);
+    return Math.abs(Math.abs(v) - edge) <= 0.26 ? DYE : null;
+  }
   // The lip band sits on the ramp side of the lip only, so the backside wall stays white.
   if (u >= k.rampLen - 2 * DYE_HALF_M - 1e-6 && u <= k.rampLen - 1e-3) return DYE;
   for (let i = 1; i < lines.length; i++) if (Math.abs(u - (lines[i] ?? 0)) <= DYE_HALF_M + 1e-6) return DYE;
@@ -59,7 +67,7 @@ function rows(k: Kicker): number[] {
   for (let u = 0; u < k.rampLen - 1e-6; u += RAMP_STEP_M) out.push(u);
   // The lip is two rows a hair apart: the top of the ramp and the top of the step down behind it (the wall between
   // them is the backside), then the long tail.
-  out.push(k.rampLen - 1e-3, k.rampLen);
+  out.push(k.rampLen - 0.60, k.rampLen - 1e-3, k.rampLen);
   for (let u = k.rampLen + TAIL_STEP_M; u < k.rampLen + k.tailLen - 1e-6; u += TAIL_STEP_M) out.push(u);
   out.push(k.rampLen + k.tailLen);
   return out;

@@ -832,6 +832,19 @@ const SIGHT_SAMPLES = [0.12, 0.2, 0.28, 0.36, 0.44, 0.52, 0.6, 0.68, 0.76, 0.84,
 
 /** The chase and first-person camera. One per game; `update` once per rendered frame with the frame view. */
 export class ChaseCamera {
+  // Free riding needs a sightline past the board to pick a route. Keep race framing
+  // tight for gates. Read the filtered pace, held through spins, so neither a
+  // takeoff nor a temporary loss of horizontal speed pumps the boom.
+  freeride = false;
+
+  private trailReach(speed: number): number {
+    return boomLength(speed) * (this.freeride ? 1.38 + 0.35 * smoothstep(5, 28, speed) : 1);
+  }
+
+  private get snowShare(): number {
+    return this.freeride ? 0.275 : CAMERA.fillSnow;
+  }
+
   // Chase state.
   private readonly ax = spring();
   private readonly ay = spring();
@@ -1012,9 +1025,9 @@ export class ChaseCamera {
     const fh = this.frameHeight();
     const solid = ground ? this.solid.over(ground) : null;
     const halfTan = Math.tan((this.fov.x * Math.PI) / 360);
-    const want = s.mode === 'air' ? CAMERA.fillAir : CAMERA.fillSnow;
+    const want = s.mode === 'air' ? CAMERA.fillAir : this.snowShare;
     for (let pass = 0; pass < 2; pass++) {
-      this.reach = boomLength(speed) * boomScale(this.stance.x) * this.fill.x;
+      this.reach = this.trailReach(speed) * boomScale(this.stance.x) * this.fill.x;
       const back = this.reach * Math.cos(elevation);
       const ex = s.pos.x - Math.cos(yaw) * back;
       const ez = s.pos.z - Math.sin(yaw) * back;
@@ -1402,14 +1415,14 @@ export class ChaseCamera {
     // The rider's size, held: last frame's measured height on screen against the target draws the boom in.
     // The air's smaller size holds until the landing nears; back on the snow the snow's size comes back quickly.
     this.sizeAir = ease(this.sizeAir, inAir ? 1 - this.land : 0, inAir ? CAMERA.frameIn : CAMERA.sizeOut, dt);
-    const fillWant = crashed ? 0 : CAMERA.fillSnow + (CAMERA.fillAir - CAMERA.fillSnow) * clamp(this.sizeAir, 0, 1);
+    const fillWant = crashed ? 0 : this.snowShare + (CAMERA.fillAir - this.snowShare) * clamp(this.sizeAir, 0, 1);
     const fillTo = fillWant > 0 && this.chaseShare > 0 ? fillTarget(this.fill.x, this.chaseShare, fillWant) : 1;
     // Held through the air, so the jump's pull-back is the boom's only move there, until the landing nears:
     // then the size eases to the snow's and the boom draws in before the touchdown rather than after it.
     if (inAir && this.land < 0.01) this.fill.v = 0;
     else springTo(this.fill, fillTo, fillTo, fillTo < this.fill.x ? CAMERA.fillIn : CAMERA.fillOut, 0, dt);
     this.debug.fill = this.fill.x;
-    this.reach = (boomLength(this.pace.x) * boomScale(this.stance.x) + CAMERA.airBack * pull) * this.fill.x + CAMERA.crashBack * this.crash.x;
+    this.reach = (this.trailReach(this.pace.x) * boomScale(this.stance.x) + CAMERA.airBack * pull) * this.fill.x + CAMERA.crashBack * this.crash.x;
 
     // The eye before collision: behind the chest along the boom, raised for a jump, dropped by the landing dip.
     const back = this.reach * Math.cos(elevation);
@@ -1534,7 +1547,9 @@ export class ChaseCamera {
     // Hard framing band: the rider never leaves it, whatever the springs are doing. While a landing is kept
     // in frame the rider may rise a little above the centre.
     const frameMin = CAMERA.frameMin + (CAMERA.frameLand - CAMERA.frameMin) * Math.max(this.land, this.spotW) * this.air;
-    const lo = sight + Math.atan(frameMin * halfTan);
+    // Bias the subject down the frame on open snow, freeing the skyline.
+    const room = this.freeride && !crashed ? 0.21 * (1 - this.air) : 0;
+    const lo = sight + Math.atan((frameMin + room) * halfTan);
     const hi = sight + Math.atan(CAMERA.frameMax * halfTan);
     if (this.pitch.x < lo || this.pitch.x > hi) settle(this.pitch, clamp(this.pitch.x, lo, hi));
 
@@ -1551,7 +1566,8 @@ export class ChaseCamera {
     // The hard floor on the rider's size: in along the line to the point framed, the view's direction kept, so
     // that point stays where it is on screen and the rider grows round it.
     // The air's floor holds until the touchdown (an eye moved in mid-air is a jolt), then the snow's comes back.
-    const hard = crashed ? 0 : CAMERA.fillHardSnow + (CAMERA.fillHardAir - CAMERA.fillHardSnow) * (s.mode === 'air' ? 1 : clamp(this.sizeAir, 0, 1));
+    const minSnow = this.freeride ? 0.24 : CAMERA.fillHardSnow;
+    const hard = crashed ? 0 : minSnow + (CAMERA.fillHardAir - minSnow) * (s.mode === 'air' ? 1 : clamp(this.sizeAir, 0, 1));
     this.debug.pullIn = 0;
     if (share > 0 && share < hard) {
       const q = 1 - share / hard;

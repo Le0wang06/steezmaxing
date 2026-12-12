@@ -13,7 +13,13 @@ npm install
 npm run dev        # http://localhost:5180
 ```
 
-Optional URL parameters: `?peak=mount-hood` (the id of any curated mountain, such as `whistler`, `matterhorn` or `aoraki`; the full list is in [docs/MOUNTAINS.md](docs/MOUNTAINS.md)) starts that mountain straight away, `?lat=46.5582&lon=8.5612` starts any spot, `?mode=free` rides without gates or a clock, `?discipline=ski` rides on skis, `?autopilot=1` lets the built-in autopilot ride, `?quality=low|medium|high|auto` fixes the graphics level (the default, `auto`, starts high, or low on a software renderer, and steps down if frames run long), and `?globe=1` opens the world map on load (the same as the menu's "Explore the globe"). `STEEZ_PORT=5182 npm run test:e2e` runs the browser tests against another port.
+### Whistler free ride
+
+[Start the local run](http://localhost:5180/?peak=whistler&mode=free&discipline=snowboard&quality=medium). Follow the orange flags over the crest. Hold W to tuck and use A or D to carve. Hold Space, then release at a blue lip. Release W before the pop for a level jump, or keep it held to flip. Hold J in the air for an Indy. Brake with S. Esc opens pause and landing settings.
+
+Free ride uses a wider chase view to show the next landing. Race keeps the closer gate view. The real mountain tiles require a network connection.
+
+Optional URL parameters: `?peak=mount-hood` (the id of any curated mountain, such as `whistler`, `matterhorn` or `aoraki`; the full list is in [docs/MOUNTAINS.md](docs/MOUNTAINS.md)) starts that mountain straight away, `?lat=46.5582&lon=8.5612` starts any spot, `?mode=free` rides without gates or finish penalties, `?discipline=ski` rides on skis, `?autopilot=1` lets the built-in autopilot ride, `?quality=low|medium|high|auto` fixes the graphics level (the default, `auto`, starts high, or low on a software renderer, and steps down if frames run long), and `?globe=1` opens the world map on load (the same as the menu's "Explore the globe"). `STEEZ_PORT=5182 npm run test:e2e` runs the browser tests against another port.
 
 ## How a run works
 

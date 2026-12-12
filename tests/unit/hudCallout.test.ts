@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { SCORING, TrickScorer, type Callout } from '../../src/gameplay/tricks.ts';
-import { isNewCallout, perfectPillOf } from '../../src/ui/hud.ts';
+import { isNewCallout, parsePopup, perfectPillOf } from '../../src/ui/hud.ts';
 import { land } from './trickCases.ts';
 
 const NATURAL = { discipline: 'snowboard', takeoffStance: 1 } as const;
@@ -51,4 +51,12 @@ describe('NEW on a landing callout', () => {
     expect(isNewCallout({ trick: 'Wall ride' }, seen)).toBe(false);
     expect(isNewCallout({ grade: 'sketchy' }, seen)).toBe(false);
   });
+});
+
+it('keeps the first landing in parts without repeating the new trick badge', () => {
+  const call = scorer().handle(perfect(360));
+  expect(call?.isNew).toBe(true);
+  const parts = parsePopup(call?.text ?? '');
+  expect(parts?.grade).toBe('PERFECT');
+  expect(parts?.style).toMatch(/^×[\d.]+$/);
 });

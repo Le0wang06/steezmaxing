@@ -113,3 +113,9 @@ Tests and recording specs drive the game through `window.__steez`. It reads the 
 ## Mountain data package (`src/geospatial/mountainTypes.ts`)
 
 `MountainData` is the record for each curated mountain: id, name, region, group, country, kind, aliases, the summit (lat, lon, elevation), the start (lat, lon, heading, vertical, slopes, line length), the terrain centre and the source. In phase 1 the geospatial agent (01) extends it with piste, lift and boundary data. Every new field is optional, so the existing 55 keep working.
+
+### Downhill replay version 8
+
+A landing may report `retained`, the fraction of velocity along the slope kept after impact. Clean exits above 94% earn a progressive style bonus up to 8%. Missing values leave legacy event scores unchanged. Tapes from earlier physics versions cannot reliably replay the new edge and landing behaviour. The tape loader ignores them without deleting personal bests.
+
+The starter line screens passive jumps at 14, 20 and 26 m/s against the local ground and trees. This estimates a straight approach without a charged pop. It does not guarantee clearance on a diagonal approach or with extra lift.

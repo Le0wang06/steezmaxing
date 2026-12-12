@@ -110,6 +110,8 @@ export const SCORING = {
    * let go on the lip, and styleTweak for a grab held through at least styleTweakShare of the air. 0.85..1.25.
    */
   styleBase: 0.85,
+  /** Clean exits retaining 94–100% of momentum earn up to eight percent. */
+  exitBonus: 0.08,
   styleSmooth: 0.2,
   styleTiming: 0.1,
   styleTweak: 0.1,
@@ -278,7 +280,8 @@ export function scoreTrick(e: LandEvent, trick: Trick, variety = 1): TrickScore 
         : hard
           ? SCORING.hardSketchyLanding
           : SCORING.sketchyLanding;
-  const style = styleFactor(e);
+  const exit = e.clean && e.retained !== undefined ? Math.max(0, Math.min(1, (num(e.retained) - 0.94) / 0.06)) : 0;
+  const style = styleFactor(e) * (1 + SCORING.exitBonus * exit);
   const mode = e.assist === 'manual' ? SCORING.manualFactor : 1;
   const multiplier = difficulty * landing * style * variety * mode;
   return { points: Math.round(base * multiplier), base, rotation, grab, air, difficulty, landing, style, variety, mode, multiplier, grade };

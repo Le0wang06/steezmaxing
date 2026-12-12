@@ -269,14 +269,19 @@ export class SnowSpray {
       // the rider's speed it drops behind. (It used to fly inwards and up at half the rider's
       // speed, so on hard turns it ran along with the rider and hid the body.) A carve throws a thin
       // rooster tail off the tail of the edge; a skid a wide sheet off the whole edge.
-      this.carry += sprayRate(s) * dt;
+      // Deep snow leaves a wake even on a flat base. Hard crust sheds only a fine mist.
+      const powder = s.surface === 'powder';
+      const hard = s.surface === 'ice' || s.surface === 'rock';
+      const wake = powder ? Math.min(95, speed * 4) : 0;
+      const rate = sprayRate(s) * (hard ? 0.32 : powder ? 1.45 : 1);
+      this.carry += (rate + wake) * dt;
       if (this.carry >= 1 && contacts.length > 0) {
         const sign = s.edge >= 0 ? 1 : -1;
         const sheet = sheetShare(lateralSlip(s).angle);
         const fan = SPRAY.tailFan + (SPRAY.sheetFan - SPRAY.tailFan) * sheet;
         const lift = SPRAY.lift + (SPRAY.sheetLift - SPRAY.lift) * sheet;
         const carry = SPRAY.carry + (SPRAY.sheetCarry - SPRAY.carry) * sheet;
-        const grow = 1 + (SPRAY.sheetSize - 1) * sheet;
+        const grow = (1 + (SPRAY.sheetSize - 1) * sheet) * (powder ? 1.55 : hard ? 0.7 : 1);
         const jitter = SPRAY.tailJitter + (SPRAY.sheetJitter - SPRAY.tailJitter) * sheet;
         while (this.carry >= 1) {
           this.carry -= 1;
